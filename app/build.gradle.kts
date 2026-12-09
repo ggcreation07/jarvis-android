@@ -12,11 +12,15 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "app.shilex.android"
+        applicationId = "app.lovehacker.android"
         minSdk = 29
         targetSdk = 36
         versionCode = 3
         versionName = "0.2.1"
+        val phonesOnly = providers.gradleProperty("phonesOnly").orNull == "true"
+        ndk {
+            abiFilters += if (phonesOnly) listOf("arm64-v8a", "armeabi-v7a") else listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
     }
 
     val releaseKeystore = System.getenv("SHILEX_KEYSTORE")
@@ -56,7 +60,11 @@ android {
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            if (releaseKeystore != null) signingConfig = signingConfigs.getByName("release")
+            signingConfig = when {
+                releaseKeystore != null -> signingConfigs.getByName("release")
+                localDebugKeystore.exists() -> signingConfigs.getByName("debugConfig")
+                else -> signingConfigs.getByName("debug")
+            }
         }
     }
     compileOptions {

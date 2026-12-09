@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       build_type:
-        description: "APK build type (debug works immediately without signing secrets)"
+        description: "APK build type"
         required: true
-        default: "debug"
+        default: "release"
         type: choice
         options:
-          - debug
           - release
+          - debug
       run_tests:
         description: "Run unit tests before building the APK"
         required: false
@@ -20,17 +20,19 @@ on:
     branches:
       - main
       - master
+    tags:
+      - "v*"
   pull_request:
     branches:
       - main
       - master
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
-    name: Build APK (${{ inputs.build_type || 'debug' }})
+    name: Build APK (${{ inputs.build_type || 'release' }})
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -54,8 +56,8 @@ jobs:
         if: ${{ inputs.run_tests != false }}
         run: ./gradlew testDebugUnitTest --no-daemon
 
-      - name: Prepare release signing keystore (if configured)
-        if: ${{ (inputs.build_type || 'debug') == 'release' }}
+      - name: Prepare signing keystore (if configured)
+        if: ${{ (inputs.build_type || 'release') == 'release' }}
         env:
           KEYSTORE_B64: ${{ secrets.SHILEX_KEYSTORE_BASE64 }}
         run: |
@@ -63,32 +65,79 @@ jobs:
             echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
             echo "SHILEX_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
           else
-            echo "::notice::SHILEX_KEYSTORE_BASE64 secret not set; building unsigned release APK."
+            echo "::notice::SHILEX_KEYSTORE_BASE64 not set; signing release APK with Android debug keystore so it installs directly on phones."
           fi
 
       - name: Build Debug APK
-        if: ${{ (inputs.build_type || 'debug') == 'debug' }}
-        run: ./gradlew assembleDebug --no-daemon
+        if: ${{ (inputs.build_type || 'release') == 'debug' }}
+        run: ./gradlew assembleDebug -PphonesOnly=true --no-daemon
 
       - name: Build Release APK
-        if: ${{ (inputs.build_type || 'debug') == 'release' }}
+        if: ${{ (inputs.build_type || 'release') == 'release' }}
         env:
           SHILEX_KEYSTORE_PASSWORD: ${{ secrets.SHILEX_KEYSTORE_PASSWORD }}
-        run: ./gradlew assembleRelease --no-daemon
+        run: ./gradlew assembleRelease -PphonesOnly=true --no-daemon
 
-      - name: Summarize APK output
+      - name: Package & verify APK
+        id: pkg
         run: |
-          echo "### Built APK Files" >> "$GITHUB_STEP_SUMMARY"
-          find app/build/outputs/apk -name "*.apk" -type f | while read -r apk; do
-            sha=$(sha256sum "$apk" | awk '{print $1}')
-            size=$(du -h "$apk" | awk '{print $1}')
-            echo "- \`$apk\` ($size) — SHA-256: \`$sha\`" >> "$GITHUB_STEP_SUMMARY"
-          done
+          BUILD_TYPE="${{ inputs.build_type || 'release' }}"
+          APK_SRC=$(find app/build/outputs/apk -name "*.apk" -type f | head -n 1)
+          if [ -z "$APK_SRC" ]; then
+            echo "::error::No APK file found!"
+            exit 1
+          fi
+          mkdir -p dist
+          APK_NAME="Love-Hacker-v0.2.1-${BUILD_TYPE}.apk"
+          cp "$APK_SRC" "dist/$APK_NAME"
+
+          APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose --print-certs "dist/$APK_NAME"
+          fi
+
+          SHA=$(sha256sum "dist/$APK_NAME" | awk '{print $1}')
+          SIZE=$(du -h "dist/$APK_NAME" | awk '{print $1}')
+          echo "apk_path=dist/$APK_NAME" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
+          echo "apk_sha=$SHA" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Built APK"
+            echo "- File: \`$APK_NAME\` ($SIZE)"
+            echo "- SHA-256: \`$SHA\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: love-hacker-android-${{ inputs.build_type || 'debug' }}-apk
-          path: app/build/outputs/apk/**/*.apk
+          name: Love-Hacker-${{ inputs.build_type || 'release' }}-APK
+          path: ${{ steps.pkg.outputs.apk_path }}
+          compression-level: 0
           retention-days: 30
           if-no-files-found: error
+
+      - name: Publish APK to GitHub Releases
+        if: ${{ github.event_name != 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          APK_PATH="${{ steps.pkg.outputs.apk_path }}"
+          APK_NAME="${{ steps.pkg.outputs.apk_name }}"
+          APK_SHA="${{ steps.pkg.outputs.apk_sha }}"
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
+            TAG="v0.2.1-b${GITHUB_RUN_NUMBER}"
+          else
+            TAG="latest"
+          fi
+          NOTES="Automated Android APK build (\`${APK_NAME}\`)\n\nSHA-256: \`${APK_SHA}\`\n\nDownload \`${APK_NAME}\` directly and tap to install on Android."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_PATH" --clobber
+            gh release edit "$TAG" --notes "$(printf '%b' "$NOTES")"
+          else
+            gh release create "$TAG" "$APK_PATH" \
+              --title "Love Hacker ($TAG)" \
+              --notes "$(printf '%b' "$NOTES")" \
+              --latest
+          fi
