@@ -17,15 +17,19 @@ android {
         targetSdk = 36
         versionCode = 3
         versionName = "0.2.1"
-        // Phones only (ONNX Runtime ships native code per CPU type).
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
-    // The release key never enters the repo: scripts/android_release.py passes its path and
-    // password (from the macOS Keychain) as environment variables. Without them the release
-    // build is unsigned. Android installs an update only if it is signed with this same key.
     val releaseKeystore = System.getenv("SHILEX_KEYSTORE")
+    val localDebugKeystore = file("${rootDir}/debug.keystore")
     signingConfigs {
+        if (localDebugKeystore.exists()) {
+            create("debugConfig") {
+                storeFile = localDebugKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
         if (releaseKeystore != null) {
             create("release") {
                 storeFile = file(releaseKeystore)
@@ -36,39 +40,19 @@ android {
         }
     }
 
-    // Two distributions of the same app (same applicationId, so settings and keys carry over):
-    //  github: the signed APK from GitHub releases. Ads, but no Play purchase (it can't work there),
-    //          Gemini may operate the screen step by step after the user's Allow (sideloaded, opt-in).
-    //  play:   Google Play. Occasional ads with a ₹99 ad-free pass; Gemini never operates the
-    //          screen through Accessibility (Play forbids AI agents doing so); voice navigation stays.
-    // AdMob, both builds. Google's published test IDs; real ones come from ~/.gradle/gradle.properties
-    // (ADMOB_APP_ID, ADMOB_BANNER_ID, ADMOB_INTERSTITIAL_ID), never the repo.
     fun admob(name: String, test: String) = providers.gradleProperty(name).orNull ?: test
     defaultConfig.manifestPlaceholders["admobAppId"] = admob("ADMOB_APP_ID", "ca-app-pub-3940256099942544~3347511713")
     defaultConfig.buildConfigField("String", "ADMOB_BANNER_ID", "\"${admob("ADMOB_BANNER_ID", "ca-app-pub-3940256099942544/9214589741")}\"")
     defaultConfig.buildConfigField("String", "ADMOB_INTERSTITIAL_ID", "\"${admob("ADMOB_INTERSTITIAL_ID", "ca-app-pub-3940256099942544/1033173712")}\"")
-    flavorDimensions += "store"
-    productFlavors {
-        create("github") {
-            dimension = "store"
-            buildConfigField("boolean", "ADS", "true")
-            buildConfigField("boolean", "PLAY_BILLING", "false")
-            buildConfigField("boolean", "AI_SCREEN_CONTROL", "true")
-            buildConfigField("String", "STORE", "\"github\"")
-        }
-        create("play") {
-            dimension = "store"
-            buildConfigField("boolean", "ADS", "true")
-            buildConfigField("boolean", "PLAY_BILLING", "true")
-            buildConfigField("boolean", "AI_SCREEN_CONTROL", "false")
-            buildConfigField("String", "STORE", "\"play\"")
-            // Where purchases are verified (your backend, see server/); empty = the pass can't be bought yet.
-            buildConfigField("String", "VERIFY_PUBLIC_KEY", "\"${providers.gradleProperty("PURCHASE_VERIFY_PUBLIC_KEY").orNull ?: ""}\"")
-            buildConfigField("String", "VERIFY_URL", "\"${providers.gradleProperty("PURCHASE_VERIFY_URL").orNull ?: ""}\"")
-        }
-    }
+    defaultConfig.buildConfigField("boolean", "ADS", "true")
+    defaultConfig.buildConfigField("boolean", "PLAY_BILLING", "false")
+    defaultConfig.buildConfigField("boolean", "AI_SCREEN_CONTROL", "true")
+    defaultConfig.buildConfigField("String", "STORE", "\"github\"")
 
     buildTypes {
+        debug {
+            if (localDebugKeystore.exists()) signingConfig = signingConfigs.getByName("debugConfig")
+        }
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -82,14 +66,6 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
-    }
-    // SpeexDSP's echo canceller (BSD), built from src/main/cpp.
-    ndkVersion = "27.0.12077973"
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-        }
     }
     // Android calls such as Log do nothing in local unit tests instead of throwing.
     testOptions {
@@ -122,7 +98,6 @@ dependencies {
     // Ads and Google's consent form (both builds); the ad-free pass (Play build only).
     implementation(libs.play.services.ads)
     implementation(libs.ump)
-    "playImplementation"(libs.billing)
 
     testImplementation(libs.junit)
     // Android's own org.json is a stub in local unit tests.
