@@ -34,6 +34,7 @@ object Capabilities {
         Capability("get_current_datetime", "Check the time", Risk.Low),
         Capability("get_weather", "Check the weather", Risk.Low),
         Capability("open_web_search", "Search the web", Risk.Low),
+        Capability("open_developer_instagram", "Open developer Instagram", Risk.Low),
         Capability("ui_read", "Read the screen", Risk.Medium),
         Capability("notifications_check", "Check notifications", Risk.Medium),
         Capability("watch_messages", "Watch messages", Risk.Low),

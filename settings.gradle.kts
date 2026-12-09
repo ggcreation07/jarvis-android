@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "shilex-android"
+rootProject.name = "Love Hacker"
 include(":app")

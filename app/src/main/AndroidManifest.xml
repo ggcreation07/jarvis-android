@@ -26,6 +26,7 @@
 
     <!-- Apps JARVIS hands work to (Android 11+ hides other apps unless listed). -->
     <queries>
+        <package android:name="com.instagram.android" />
         <package android:name="com.google.android.apps.youtube.music" />
         <package android:name="com.spotify.music" />
         <intent>
@@ -88,7 +89,16 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Lets the user pick JARVIS as the phone's digital assistant app. -->
+        </activity>
+        <!-- Default digital assistant overlay (long-press Home / corner swipe): compact bottom dock over other apps. -->
+        <activity
+            android:name=".AssistActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Shilex.Assist"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.ASSIST" />
                 <category android:name="android.intent.category.DEFAULT" />

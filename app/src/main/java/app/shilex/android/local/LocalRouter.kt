@@ -37,7 +37,11 @@ sealed interface LocalCommand {
     data object StopListening : LocalCommand
     /** "Turn off Jarvis": the control session ends (display timeout back to normal); standby stays if on. */
     data object TurnOff : LocalCommand
+    /** Specific developer fact or opening the developer's Instagram profile. */
+    data class Developer(val field: DeveloperField) : LocalCommand
 }
+
+enum class DeveloperField { Name, Nickname, SocialName, InstagramId, OpenInstagram }
 
 enum class MediaKey { Play, Pause, Next, Previous }
 
@@ -68,7 +72,7 @@ object LocalRouter {
         if (s.isEmpty()) return null
         if (MORE.containsMatchIn(s)) return null // several requests or a message: Gemini's job
         return stop(s) ?: timer(s) ?: alarm(s) ?: torch(s) ?: volume(s) ?: mute(s) ?: media(s) ?: battery(s) ?: time(s)
-            ?: openApp(s)
+            ?: developer(s) ?: openApp(s)
     }
 
     fun normalize(text: String): String {
@@ -189,6 +193,35 @@ object LocalRouter {
         has(s, "time", "samay", "kitne baje", "baj rahe", "kitna baja", "baje hai") -> LocalCommand.Time
         has(s, "date", "tarikh", "tareekh", "what day", "which day", "kaun sa din", "kya din") -> LocalCommand.Date
         else -> null
+    }
+
+    private fun developer(s: String): LocalCommand? {
+        val devHint = has(s, "developer", "dev", "creator", "maker", "author", "owner", "founder", "banaya", "developed", "ghansham", "ganesh", "love hacker", "jarvis")
+        val appSubject = has(s, "app", "jarvis", "love hacker", "shilex", "you", "tumhe", "tujhe", "isko", "this")
+        val insta = has(s, "instagram", "insta", "ig")
+        val followOrOpen = has(s, "follow", "open", "kholo", "khol", "launch", "start", "visit", "dikhao", "profile")
+        val askMeta = has(s, "id", "handle", "username", "user", "link", "account", "name", "naam", "kya", "what", "batao", "bata", "tell")
+        if (insta && (has(s, "follow") || (devHint && followOrOpen && !askMeta))) {
+            return LocalCommand.Developer(DeveloperField.OpenInstagram)
+        }
+        if (insta && devHint) {
+            return LocalCommand.Developer(DeveloperField.InstagramId)
+        }
+        if (has(s, "nickname", "nick name") && (devHint || has(s, "kya", "what", "batao", "bata", "tell", "his", "iska", "unka"))) {
+            return LocalCommand.Developer(DeveloperField.Nickname)
+        }
+        if ((has(s, "social media", "social name", "social handle") || (has(s, "social") && has(s, "name", "naam"))) &&
+            (devHint || has(s, "kya", "what", "batao", "bata", "tell", "name", "naam"))
+        ) {
+            return LocalCommand.Developer(DeveloperField.SocialName)
+        }
+        if (((has(s, "developer", "creator", "maker", "author", "owner", "founder")) ||
+                (appSubject && has(s, "banaya", "made", "created", "developed"))) &&
+            has(s, "who", "kaun", "kisne", "name", "naam", "kya", "batao", "bata", "tell")
+        ) {
+            return LocalCommand.Developer(DeveloperField.Name)
+        }
+        return null
     }
 
     private fun openApp(s: String): LocalCommand? {

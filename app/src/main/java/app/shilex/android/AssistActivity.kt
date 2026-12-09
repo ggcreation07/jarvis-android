@@ -1,0 +1,295 @@
+package app.shilex.android
+
+import android.Manifest
+import android.app.KeyguardManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings as AndroidSettings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.shilex.android.assistant.Phase
+import app.shilex.android.assistant.VoiceService
+import app.shilex.android.assistant.VoiceSession
+import app.shilex.android.local.LocalPhase
+import app.shilex.android.local.LocalTurn
+import app.shilex.android.orb.FloatingOrb
+import app.shilex.android.ui.Accent
+import app.shilex.android.ui.Muted
+import app.shilex.android.ui.Orb
+import app.shilex.android.ui.ShilexTheme
+import app.shilex.android.ui.Surface
+import app.shilex.android.ui.TypeField
+import app.shilex.android.ui.Warning
+
+/**
+ * Compact bottom assistant overlay launched when Love Hacker is the phone's Default Assistant
+ * (long-press Home / corner swipe). Keeps the current app visible above, animates the Orb at
+ * the bottom, and hands off to [FloatingOrb] over other apps so the conversation continues
+ * seamlessly while using other apps.
+ */
+class AssistActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        setContent {
+            ShilexTheme {
+                AssistBottomDock(
+                    onDismissKeepRunning = { finish() },
+                    onStopAndClose = {
+                        VoiceSession.get(this).stop("assist close")
+                        LocalTurn.get(this).stop()
+                        finish()
+                    },
+                    onOpenApp = {
+                        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        finish()
+                    },
+                    onRequestOverlay = {
+                        startActivity(
+                            Intent(
+                                AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:$packageName"),
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    },
+                )
+            }
+        }
+        activateAssistant()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        activateAssistant()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val running = VoiceSession.get(this).active || LocalTurn.get(this).active
+        if (running && FloatingOrb.allowed(this)) {
+            FloatingOrb.appVisible = false
+            FloatingOrb.sync(this)
+            finish()
+        }
+    }
+
+    private fun activateAssistant() {
+        val micAllowed = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!micAllowed) return
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        if (!keyguard.isKeyguardLocked) {
+            beginListening()
+            return
+        }
+        keyguard.requestDismissKeyguard(
+            this,
+            object : KeyguardManager.KeyguardDismissCallback() {
+                override fun onDismissSucceeded() = beginListening()
+            },
+        )
+    }
+
+    private fun beginListening() {
+        val session = VoiceSession.get(this)
+        val local = LocalTurn.get(this)
+        val started = when {
+            session.active || local.active -> true
+            session.state.value.hasKey -> {
+                session.start()
+                true
+            }
+            local.start(fromWake = false) -> true
+            else -> false
+        }
+        if (started && FloatingOrb.allowed(this)) {
+            FloatingOrb.appVisible = false
+            FloatingOrb.sync(this)
+            finish()
+        }
+    }
+}
+
+@Composable
+private fun AssistBottomDock(
+    onDismissKeepRunning: () -> Unit,
+    onStopAndClose: () -> Unit,
+    onOpenApp: () -> Unit,
+    onRequestOverlay: () -> Unit,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val session = remember { VoiceSession.get(context) }
+    val local = remember { LocalTurn.get(context) }
+    val state by session.state.collectAsStateWithLifecycle()
+    val localPhase by local.phase.collectAsStateWithLifecycle()
+    val level by session.level.collectAsStateWithLifecycle()
+    var micAllowed by remember {
+        mutableStateOf(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+    }
+    val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        micAllowed = granted
+        if (granted) {
+            when {
+                state.hasKey -> session.start()
+                else -> local.start(fromWake = false)
+            }
+        }
+    }
+
+    val phase = when {
+        state.phase != Phase.Off -> state.phase
+        localPhase == LocalPhase.Listening -> Phase.Listening
+        localPhase == LocalPhase.Doing -> Phase.Connecting
+        localPhase == LocalPhase.Speaking -> Phase.Speaking
+        else -> Phase.Off
+    }
+    val active = phase != Phase.Off
+    val latestLine = state.lines.lastOrNull()?.text
+    val statusText = when {
+        !micAllowed -> "Allow microphone to talk"
+        state.problem != null && !active -> state.problem!!
+        !state.hasKey && !active && local.recogniser() == null -> "Add your Gemini key in settings to chat"
+        phase == Phase.Connecting -> "Connecting…"
+        phase == Phase.Listening -> "Listening… keep talking across apps"
+        phase == Phase.Speaking -> "Speaking… tap orb to cut in"
+        else -> "Tap the circle to talk"
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .clickable(remember { MutableInteractionSource() }, indication = null) {
+                onDismissKeepRunning()
+            },
+    ) {
+        Column(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 12.dp, vertical = 12.dp)
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .shadow(16.dp, RoundedCornerShape(28.dp))
+                .background(Surface, RoundedCornerShape(28.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(28.dp))
+                .clickable(remember { MutableInteractionSource() }, indication = null) { /* consume touches on card */ }
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Orb(
+                    phase = phase,
+                    level = level,
+                    modifier = Modifier
+                        .size(76.dp)
+                        .testTag("assist_bottom_orb")
+                        .clickable(remember { MutableInteractionSource() }, indication = null) {
+                            when {
+                                !micAllowed -> askMic.launch(Manifest.permission.RECORD_AUDIO)
+                                phase == Phase.Speaking && session.active -> session.interrupt("assist orb")
+                                !active && state.hasKey -> session.start()
+                                !active && local.start(fromWake = false) -> Unit
+                                !state.hasKey -> onOpenApp()
+                                else -> session.stop("assist orb")
+                            }
+                        },
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        Branding.ASSISTANT_NAME,
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        latestLine ?: statusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (state.problem != null && !active) Warning else Muted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (active) {
+                    FilledIconButton(
+                        onClick = onStopAndClose,
+                        modifier = Modifier.size(48.dp).testTag("assist_stop_button"),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        ),
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = "Stop")
+                    }
+                }
+            }
+
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TypeField(Modifier.weight(1f))
+                if (!micAllowed) {
+                    TextButton(onClick = { askMic.launch(Manifest.permission.RECORD_AUDIO) }) {
+                        Text("Allow mic", color = Accent)
+                    }
+                } else if (!FloatingOrb.allowed(context)) {
+                    TextButton(
+                        onClick = onRequestOverlay,
+                        modifier = Modifier.testTag("assist_overlay_button"),
+                    ) {
+                        Text("Float over apps", color = Accent)
+                    }
+                } else if (!state.hasKey) {
+                    TextButton(onClick = onOpenApp) {
+                        Text("Add key", color = Accent)
+                    }
+                }
+            }
+        }
+    }
+}

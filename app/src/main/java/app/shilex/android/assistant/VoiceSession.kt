@@ -22,6 +22,7 @@ import app.shilex.android.live.LiveClient
 import app.shilex.android.live.LiveEvent
 import app.shilex.android.learn.Habits
 import app.shilex.android.live.LiveProtocol
+import app.shilex.android.orb.FloatingOrb
 import app.shilex.android.task.TaskTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -139,6 +140,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         Diag.i("session: start (headphones=${headphonesConnected(app)})")
         talkOver.reset(newConversation = true)
         VoiceService.start(app)
+        FloatingOrb.sync(app)
         ControlService.instance?.overlay?.stopped = false
         lastActivity = SystemClock.elapsedRealtime()
         startedAt = lastActivity
@@ -176,6 +178,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         wanted = false
         wave.watch(false)
         VoiceService.stop(app)
+        FloatingOrb.sync(app)
         musicPause.resume()
         tools.reset()
         ControlService.instance?.overlay?.cancelPending()
@@ -361,7 +364,11 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         val level = pcmLevel(pcm)
         _level.value = loudness(level)
         if (level > loudest) loudest = level
-        if (!replyStarted && level >= VOICE_LEVEL) voiceAt = SystemClock.elapsedRealtime()
+        if (!replyStarted && level >= VOICE_LEVEL) {
+            val now = SystemClock.elapsedRealtime()
+            voiceAt = now
+            lastActivity = now
+        }
         client.sendAudio(pcm)
     }
 
@@ -385,8 +392,8 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     }
 
     companion object {
-        private const val MAX_RETRIES = 3
-        private const val IDLE_MS = 3 * 60_000L
+        private const val MAX_RETRIES = 5
+        private const val IDLE_MS = 10 * 60_000L
         private const val LOUD_LEVEL = 3_000f // a clear voice near the phone
         private const val WATCH_MS = 3_000L
 

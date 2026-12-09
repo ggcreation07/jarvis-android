@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.PixelFormat
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings as AndroidSettings
 import android.view.Gravity
 import android.view.WindowManager
@@ -24,36 +26,49 @@ import app.shilex.android.MainActivity
 import app.shilex.android.assistant.Phase
 import app.shilex.android.assistant.VoiceSession
 import app.shilex.android.data.Settings
+import app.shilex.android.local.LocalPhase
+import app.shilex.android.local.LocalTurn
 import app.shilex.android.ui.Orb
 import app.shilex.android.ui.ShilexTheme
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * JARVIS's orb floating over every app, so it can be used without opening JARVIS: tap to talk
- * (tap again to stop, or to cut in while it speaks), double-tap to type, drag to move; it
- * settles at the nearest side. Hidden while JARVIS's own screen is open, which has the big orb.
+ * Animated circle Orb floating over other apps: defaults to bottom center so the user can keep
+ * using other apps while talking continuously. Tap to talk or cut in, double-tap to type,
+ * drag to move. Shown automatically whenever a voice conversation is active over other apps,
+ * or always when the "Floating orb" setting is on.
  */
 object FloatingOrb {
+    private val main = Handler(Looper.getMainLooper())
     private var host: OverlayHost? = null
     private var params: WindowManager.LayoutParams? = null
 
-    /** True while JARVIS's own screen is in front. */
+    /** True while MainActivity is in front (which already displays the full-screen orb). */
     @Volatile var appVisible = false
 
     fun allowed(context: Context) = AndroidSettings.canDrawOverlays(context)
 
-    /** Shows or hides the orb to match the setting, the permission and whether the app is open. */
+    /** Shows or hides the orb to match active sessions, setting, permission, and screen visibility. */
     fun sync(context: Context) {
         val app = context.applicationContext
-        val want = Settings(app).floatingOrb && allowed(app) && !appVisible
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { sync(app) }
+            return
+        }
+        val sessionActive = VoiceSession.get(app).active || LocalTurn.get(app).active
+        val want = (Settings(app).floatingOrb || sessionActive) && allowed(app) && !appVisible
         if (want && host == null) show(app) else if (!want && host != null) hide(app)
     }
 
     private fun show(context: Context) {
         val windows = context.getSystemService(WindowManager::class.java)
-        val size = (ORB_DP * context.resources.displayMetrics.density).roundToInt()
+        val density = context.resources.displayMetrics.density
+        val size = (ORB_DP * density).roundToInt()
         val settings = Settings(context)
         val screen = context.resources.displayMetrics
+        val defaultX = (screen.widthPixels - size) / 2
+        val defaultY = (screen.heightPixels - size - (BOTTOM_MARGIN_DP * density).roundToInt()).coerceAtLeast(0)
         val p = WindowManager.LayoutParams(
             size,
             size,
@@ -62,14 +77,23 @@ object FloatingOrb {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = settings.orbX.takeIf { it >= 0 } ?: (screen.widthPixels - size)
-            y = settings.orbY.takeIf { it >= 0 } ?: (screen.heightPixels * 0.6f).roundToInt()
+            x = settings.orbX.takeIf { it >= 0 } ?: defaultX
+            y = settings.orbY.takeIf { it >= 0 } ?: defaultY
         }
         val orb = OverlayHost(context)
         orb.open {
             val session = VoiceSession.get(context)
+            val local = LocalTurn.get(context)
             val state by session.state.collectAsStateWithLifecycle()
+            val localPhase by local.phase.collectAsStateWithLifecycle()
             val level by session.level.collectAsStateWithLifecycle()
+            val phase = when {
+                state.phase != Phase.Off -> state.phase
+                localPhase == LocalPhase.Listening -> Phase.Listening
+                localPhase == LocalPhase.Doing -> Phase.Connecting
+                localPhase == LocalPhase.Speaking -> Phase.Speaking
+                else -> Phase.Off
+            }
             ShilexTheme {
                 Box(
                     Modifier
@@ -88,7 +112,7 @@ object FloatingOrb {
                             )
                         },
                 ) {
-                    Orb(state.phase, Modifier.fillMaxSize(), level)
+                    Orb(phase, Modifier.fillMaxSize(), level)
                 }
             }
         }
@@ -113,12 +137,16 @@ object FloatingOrb {
 
     private fun tap(context: Context) {
         val session = VoiceSession.get(context)
+        val local = LocalTurn.get(context)
         val micAllowed = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         when {
-            !micAllowed || !session.state.value.hasKey -> openApp(context)
-            !session.active -> session.start()
-            session.state.value.phase == Phase.Speaking -> session.interrupt("orb")
-            else -> session.stop("orb tap")
+            !micAllowed -> openApp(context)
+            session.active && session.state.value.phase == Phase.Speaking -> session.interrupt("orb")
+            session.active -> session.stop("orb tap")
+            local.active -> local.stop()
+            session.state.value.hasKey -> session.start()
+            local.start(fromWake = false) -> Unit
+            else -> openApp(context)
         }
     }
 
@@ -130,11 +158,18 @@ object FloatingOrb {
         update(context, p)
     }
 
-    /** Slides to the nearest side and remembers the spot. */
+    /** Keeps bottom-center if placed there, otherwise slides to the nearest side and remembers the spot. */
     private fun settle(context: Context) {
         val p = params ?: return
-        val width = context.resources.displayMetrics.widthPixels
-        p.x = if (p.x + p.width / 2 < width / 2) 0 else width - p.width
+        val screen = context.resources.displayMetrics
+        val centerX = (screen.widthPixels - p.width) / 2
+        val inBottomBand = p.y > screen.heightPixels * 0.72f
+        val nearCenter = abs(p.x - centerX) < screen.widthPixels * 0.18f
+        p.x = when {
+            inBottomBand && nearCenter -> centerX
+            p.x + p.width / 2 < screen.widthPixels / 2 -> 0
+            else -> screen.widthPixels - p.width
+        }
         update(context, p)
         Settings(context).apply {
             orbX = p.x
@@ -152,5 +187,6 @@ object FloatingOrb {
         context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    private const val ORB_DP = 64
+    private const val ORB_DP = 80
+    private const val BOTTOM_MARGIN_DP = 28f
 }

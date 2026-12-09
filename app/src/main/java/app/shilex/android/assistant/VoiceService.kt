@@ -71,6 +71,7 @@ class VoiceService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 VoiceSession.get(this).stop("notification Stop")
+                LocalTurn.get(this).stop()
             }
             ACTION_WAKE_OFF -> {
                 Settings(this).apply {
@@ -183,7 +184,7 @@ class VoiceService : Service() {
 
     private fun sessionNotification() = builder(CHANNEL)
         .setContentTitle("${Branding.ASSISTANT_NAME} is listening")
-        .setContentText("Talk any time. It stops after 3 quiet minutes.")
+        .setContentText("Conversation continues across apps. Tap Stop to end.")
         .addAction(0, "Stop", action(ACTION_STOP, 1))
         .build()
 

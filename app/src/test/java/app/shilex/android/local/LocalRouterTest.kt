@@ -100,4 +100,36 @@ class LocalRouterTest {
     fun triesEveryAlternative() {
         assertEquals(OpenApp("youtube"), LocalRouter.match(listOf("you tube call", "youtube kholo")))
     }
+
+    @Test
+    fun developerQueriesMatchOnlyRequestedDetail() {
+        check(
+            LocalCommand.Developer(DeveloperField.Name),
+            "who developed this app",
+            "developer ka naam kya hai",
+            "is app ko kisne banaya",
+        )
+        check(
+            LocalCommand.Developer(DeveloperField.Nickname),
+            "developer ka nickname kya hai",
+            "what is his nickname",
+        )
+        check(
+            LocalCommand.Developer(DeveloperField.SocialName),
+            "developer ka social media name kya hai",
+            "what is social media name",
+        )
+        check(
+            LocalCommand.Developer(DeveloperField.InstagramId),
+            "developer ka instagram id kya hai",
+            "love hacker instagram handle batao",
+        )
+        check(
+            LocalCommand.Developer(DeveloperField.OpenInstagram),
+            "follow love hacker on instagram",
+            "instagram pe follow karna hai",
+            "open developer instagram",
+        )
+        check(OpenApp("instagram"), "open instagram", "instagram kholo")
+    }
 }

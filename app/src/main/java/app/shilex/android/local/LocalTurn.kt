@@ -16,6 +16,7 @@ import app.shilex.android.data.UsageStats
 import app.shilex.android.wake.WakePhrase
 import app.shilex.android.data.Settings
 import app.shilex.android.learn.Habits
+import app.shilex.android.orb.FloatingOrb
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -90,6 +91,7 @@ class LocalTurn private constructor(private val context: Context) {
         mediaUntrusted = false
         _phase.value = LocalPhase.Listening
         VoiceService.start(context) // stops the wake listener so the recogniser gets the mic
+        FloatingOrb.sync(context)
         musicPause.pause()
         warmUpVoice()
         if (fromWake) {
@@ -129,6 +131,7 @@ class LocalTurn private constructor(private val context: Context) {
     private fun begin(text: String, listenAfter: Boolean) {
         active = true; typedTurn = !listenAfter; followUp = listenAfter
         endAfterReply = false; freshNext = true; mediaUntrusted = false
+        FloatingOrb.sync(context)
         heardAt = SystemClock.elapsedRealtime().also { heardFrom = it }
         warmUpVoice()
         main.postDelayed({ handle(listOf(text)) }, if (voice.ready) 0 else ReplyVoice.WARMUP_MS)
@@ -138,6 +141,13 @@ class LocalTurn private constructor(private val context: Context) {
     fun speak(text: String) {
         main.removeCallbacksAndMessages(SHUTDOWN)
         voice.notice(text)
+    }
+
+    /** Ends an active local listening/speaking turn. */
+    fun stop() {
+        if (!active) return
+        voice.stop()
+        finish()
     }
 
     /**
@@ -358,6 +368,7 @@ class LocalTurn private constructor(private val context: Context) {
         _phase.value = LocalPhase.Idle
         musicPause.resume()
         VoiceService.stop(context) // back to the wake listener
+        FloatingOrb.sync(context)
         main.postDelayed(::shutDownVoice, SHUTDOWN, VOICE_IDLE_MS)
     }
 

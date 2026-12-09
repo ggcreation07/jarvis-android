@@ -9,9 +9,11 @@ import android.os.BatteryManager
 import android.provider.AlarmClock
 import android.provider.Settings
 import android.view.KeyEvent
+import app.shilex.android.Branding
 import app.shilex.android.Diag
 import app.shilex.android.control.ControlService
 import app.shilex.android.tools.AppMatch
+import app.shilex.android.tools.InfoTools
 import app.shilex.android.tools.InstalledApp
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -59,6 +61,7 @@ class LocalActions(private val context: Context) {
         LocalCommand.HideNumbers, is LocalCommand.TapNumber, is LocalCommand.PlayVideo, LocalCommand.HandsFreeOff, LocalCommand.SkipAd,
         is LocalCommand.TapLabel, LocalCommand.Help, LocalCommand.StopListening, LocalCommand.TurnOff,
         -> nav.run(command, heardFrom)
+        is LocalCommand.Developer -> developerInfo(command.field)
     }
 
     private fun setVolume(percent: Int): LocalResult {
@@ -156,6 +159,17 @@ class LocalActions(private val context: Context) {
         val app = matches.single()
         val intent = pm.getLaunchIntentForPackage(app.packageName) ?: return LocalResult("${app.label} can't be opened from outside.")
         return if (start(intent)) LocalResult("") else LocalResult("${app.label} didn't open.")
+    }
+
+    private fun developerInfo(field: DeveloperField): LocalResult = when (field) {
+        DeveloperField.Name -> LocalResult("The developer is ${Branding.DEVELOPER_NAME}.")
+        DeveloperField.Nickname -> LocalResult("The developer's nickname is ${Branding.DEVELOPER_NICKNAME}.")
+        DeveloperField.SocialName -> LocalResult("The developer's social media name is ${Branding.SOCIAL_NAME}.")
+        DeveloperField.InstagramId -> LocalResult("The developer's Instagram is @${Branding.INSTAGRAM_HANDLE}.")
+        DeveloperField.OpenInstagram -> {
+            val intent = InfoTools.developerInstagramIntent(context)
+            if (start(intent)) LocalResult("Opening ${Branding.SOCIAL_NAME} on Instagram.") else LocalResult("", handOff = true)
+        }
     }
 
     // Android lets apps with a running Accessibility service open other apps from the background.

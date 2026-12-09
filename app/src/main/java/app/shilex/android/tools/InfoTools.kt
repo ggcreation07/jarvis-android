@@ -1,7 +1,9 @@
 package app.shilex.android.tools
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import app.shilex.android.Branding
 import app.shilex.android.data.Settings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -13,9 +15,9 @@ import java.io.IOException
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-/** Date and time, weather, and opening a web search. */
+/** Date and time, weather, web search, and developer Instagram link. */
 object InfoTools {
-    fun all(): List<PhoneTool> = listOf(DateTime, GetWeather, OpenWebSearch)
+    fun all(): List<PhoneTool> = listOf(DateTime, GetWeather, OpenWebSearch, OpenDeveloperInstagram)
 
     private object DateTime : PhoneTool {
         override val name = "get_current_datetime"
@@ -67,6 +69,34 @@ object InfoTools {
             return host.openApp(intent, "browser", "The browser will open with results for \"$query\" after you speak.")
         }
     }
+
+    private object OpenDeveloperInstagram : PhoneTool {
+        override val name = "open_developer_instagram"
+
+        override fun declaration() = Schema.function(
+            name,
+            "Opens the developer's Instagram profile (@${Branding.INSTAGRAM_HANDLE}) in the Instagram app (or browser if not installed) when the user wants to follow or view it.",
+        )
+
+        override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
+            val intent = developerInstagramIntent(host.context)
+            return host.openApp(intent, "Instagram", "${Branding.SOCIAL_NAME}'s Instagram profile will open after you speak.")
+        }
+    }
+
+    /** Prefers the Instagram app so the profile opens natively when installed. */
+    fun developerInstagramIntent(context: Context): Intent {
+        val pm = context.packageManager
+        val appUrlIntent = Intent(Intent.ACTION_VIEW, Uri.parse(Branding.INSTAGRAM_URL))
+            .setPackage(INSTAGRAM_PACKAGE)
+        if (pm.resolveActivity(appUrlIntent, 0) != null) return appUrlIntent
+        val deepLinkIntent = Intent(Intent.ACTION_VIEW, Uri.parse("http://instagram.com/_u/${Branding.INSTAGRAM_HANDLE}"))
+            .setPackage(INSTAGRAM_PACKAGE)
+        if (pm.resolveActivity(deepLinkIntent, 0) != null) return deepLinkIntent
+        return Intent(Intent.ACTION_VIEW, Uri.parse(Branding.INSTAGRAM_URL))
+    }
+
+    private const val INSTAGRAM_PACKAGE = "com.instagram.android"
 }
 
 /** Open-Meteo, the same free source as desktop (non-commercial; see docs/PROVENANCE.md). */

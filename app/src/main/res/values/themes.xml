@@ -6,4 +6,14 @@
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowBackground">@color/background</item>
     </style>
+
+    <!-- Translucent overlay for Default Assistant (Home long-press / corner swipe). -->
+    <style name="Theme.Shilex.Assist" parent="android:Theme.DeviceDefault.DayNight">
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:colorBackgroundCacheHint">@null</item>
+    </style>
 </resources>

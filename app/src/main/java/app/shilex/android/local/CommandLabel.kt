@@ -28,4 +28,5 @@ val LocalCommand.label: String
         LocalCommand.Help -> "Help"
         LocalCommand.StopListening -> "Stop listening"
         LocalCommand.TurnOff -> "Jarvis off"
+        is LocalCommand.Developer -> "Developer"
     }
