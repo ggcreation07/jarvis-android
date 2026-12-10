@@ -13,10 +13,10 @@ android {
 
     defaultConfig {
         applicationId = "app.lovehacker.android"
-        minSdk = 29
+        minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.2.1"
+        versionCode = 4
+        versionName = "0.2.2"
         val phonesOnly = providers.gradleProperty("phonesOnly").orNull == "true"
         ndk {
             abiFilters += if (phonesOnly) listOf("arm64-v8a", "armeabi-v7a") else listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -26,12 +26,18 @@ android {
     val releaseKeystore = System.getenv("SHILEX_KEYSTORE")
     val localDebugKeystore = file("${rootDir}/debug.keystore")
     signingConfigs {
+        getByName("debug") {
+            enableV1Signing = true
+            enableV2Signing = true
+        }
         if (localDebugKeystore.exists()) {
             create("debugConfig") {
                 storeFile = localDebugKeystore
                 storePassword = "android"
                 keyAlias = "androiddebugkey"
                 keyPassword = "android"
+                enableV1Signing = true
+                enableV2Signing = true
             }
         }
         if (releaseKeystore != null) {
@@ -40,6 +46,8 @@ android {
                 storePassword = System.getenv("SHILEX_KEYSTORE_PASSWORD")
                 keyAlias = "jarvis"
                 keyPassword = System.getenv("SHILEX_KEYSTORE_PASSWORD")
+                enableV1Signing = true
+                enableV2Signing = true
             }
         }
     }

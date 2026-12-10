@@ -3,6 +3,7 @@ package app.shilex.android.ui
 import android.app.role.RoleManager
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -45,17 +46,26 @@ fun SettingsScreen(assistant: AssistantViewModel) {
     var networkOn by remember { mutableStateOf(assistant.networkSpeech) }
     var engine by remember { mutableStateOf(assistant.speechEngine) }
     var batteryExempt by remember { mutableStateOf(assistant.batteryExempt) }
-    val roleManager = remember { context.getSystemService(RoleManager::class.java) }
-    var isDefaultAssistant by remember { mutableStateOf(roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true) }
+    val roleManager = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) context.getSystemService(RoleManager::class.java) else null
+    }
+    var isDefaultAssistant by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true,
+        )
+    }
     LifecycleResumeEffect(Unit) {
         batteryExempt = assistant.batteryExempt
         engine = assistant.speechEngine
-        isDefaultAssistant = roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true
+        isDefaultAssistant = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true
         onPauseOrDispose { }
     }
     val open = { action: String -> context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     val askDefaultAssistant = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        isDefaultAssistant = roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true
+        isDefaultAssistant = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true
     }
 
     Column(
@@ -89,10 +99,14 @@ fun SettingsScreen(assistant: AssistantViewModel) {
                 TextButton(
                     modifier = Modifier.testTag("default_assistant_button"),
                     onClick = {
-                        val requested = roleManager?.takeIf { it.isRoleAvailable(RoleManager.ROLE_ASSISTANT) }
-                            ?.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT)
-                            ?.let { intent -> runCatching { askDefaultAssistant.launch(intent) }.isSuccess }
-                            ?: false
+                        val requested = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            roleManager?.takeIf { it.isRoleAvailable(RoleManager.ROLE_ASSISTANT) }
+                                ?.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT)
+                                ?.let { intent -> runCatching { askDefaultAssistant.launch(intent) }.isSuccess }
+                                ?: false
+                        } else {
+                            false
+                        }
                         if (!requested) {
                             runCatching { open(Settings.ACTION_VOICE_INPUT_SETTINGS) }
                                 .onFailure { open(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS) }
