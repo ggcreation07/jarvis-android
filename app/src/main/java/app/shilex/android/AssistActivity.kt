@@ -64,7 +64,7 @@ import app.shilex.android.ui.TypeField
 import app.shilex.android.ui.Warning
 
 /**
- * Compact bottom assistant overlay launched when Love Hacker is the phone's Default Assistant
+ * Compact bottom assistant overlay launched when JARVIS is the phone's Default Assistant
  * (long-press Home / corner swipe). Keeps the current app visible above, animates the Orb at
  * the bottom, and hands off to [FloatingOrb] over other apps so the conversation continues
  * seamlessly while using other apps.

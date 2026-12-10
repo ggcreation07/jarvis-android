@@ -88,7 +88,7 @@ jobs:
             exit 1
           fi
           mkdir -p dist
-          APK_NAME="Love-Hacker-v0.2.1-${BUILD_TYPE}.apk"
+          APK_NAME="JARVIS-v0.2.1-${BUILD_TYPE}.apk"
           cp "$APK_SRC" "dist/$APK_NAME"
 
           APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner | sort -V | tail -n 1)
@@ -110,7 +110,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Love-Hacker-${{ inputs.build_type || 'release' }}-APK
+          name: JARVIS-${{ inputs.build_type || 'release' }}-APK
           path: ${{ steps.pkg.outputs.apk_path }}
           compression-level: 0
           retention-days: 30
@@ -137,7 +137,7 @@ jobs:
             gh release edit "$TAG" --notes "$(printf '%b' "$NOTES")"
           else
             gh release create "$TAG" "$APK_PATH" \
-              --title "Love Hacker ($TAG)" \
+              --title "JARVIS ($TAG)" \
               --notes "$(printf '%b' "$NOTES")" \
               --latest
           fi

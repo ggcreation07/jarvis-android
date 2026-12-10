@@ -2,7 +2,7 @@ package app.shilex.android
 
 /** User-visible names and developer info. */
 object Branding {
-    const val ASSISTANT_NAME = "Love Hacker"
+    const val ASSISTANT_NAME = "JARVIS"
     const val DEVELOPER_NAME = "Ghansham Raut"
     const val DEVELOPER_NICKNAME = "Ganesh"
     const val SOCIAL_NAME = "Love Hacker"

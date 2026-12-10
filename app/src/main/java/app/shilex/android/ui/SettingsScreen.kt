@@ -1,8 +1,11 @@
 package app.shilex.android.ui
 
+import android.app.role.RoleManager
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -41,12 +45,18 @@ fun SettingsScreen(assistant: AssistantViewModel) {
     var networkOn by remember { mutableStateOf(assistant.networkSpeech) }
     var engine by remember { mutableStateOf(assistant.speechEngine) }
     var batteryExempt by remember { mutableStateOf(assistant.batteryExempt) }
+    val roleManager = remember { context.getSystemService(RoleManager::class.java) }
+    var isDefaultAssistant by remember { mutableStateOf(roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true) }
     LifecycleResumeEffect(Unit) {
         batteryExempt = assistant.batteryExempt
         engine = assistant.speechEngine
+        isDefaultAssistant = roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true
         onPauseOrDispose { }
     }
     val open = { action: String -> context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    val askDefaultAssistant = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        isDefaultAssistant = roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true
+    }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
@@ -68,8 +78,27 @@ fun SettingsScreen(assistant: AssistantViewModel) {
                     TextButton(onClick = { assistant.addingKey = true }) { Text("Add") }
                 }
             }
-            InfoRow("Default assistant", "Long-press Home or swipe from a corner to talk.") {
-                TextButton(onClick = { open(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS) }) { Text("Open") }
+            InfoRow(
+                "Default assistant",
+                if (isDefaultAssistant) {
+                    "Active — long-press Home or swipe from a corner to talk."
+                } else {
+                    "Not set. Choose ${Branding.ASSISTANT_NAME} as your Digital assistant app to activate from Home."
+                },
+            ) {
+                TextButton(
+                    modifier = Modifier.testTag("default_assistant_button"),
+                    onClick = {
+                        val requested = roleManager?.takeIf { it.isRoleAvailable(RoleManager.ROLE_ASSISTANT) }
+                            ?.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT)
+                            ?.let { intent -> runCatching { askDefaultAssistant.launch(intent) }.isSuccess }
+                            ?: false
+                        if (!requested) {
+                            runCatching { open(Settings.ACTION_VOICE_INPUT_SETTINGS) }
+                                .onFailure { open(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS) }
+                        }
+                    },
+                ) { Text(if (isDefaultAssistant) "Change" else "Set default") }
             }
         }
 
