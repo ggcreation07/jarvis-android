@@ -50,14 +50,7 @@ class ControlService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event != null && numbersLazy.isInitialized()) numbers.onScreenEvent(event)
-        // The microphone permission came back (it can't restart us by itself): resume listening.
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (now - micCheckAt > 10_000L && app.shilex.android.data.Settings(this).handsFree) { // at most every 10 s
-            micCheckAt = now
-            app.shilex.android.assistant.VoiceService.start(this)
-        }
     }
-    private var micCheckAt = 0L
 
     override fun onInterrupt() = Unit
 

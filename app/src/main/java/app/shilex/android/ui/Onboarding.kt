@@ -1,6 +1,7 @@
 package app.shilex.android.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -42,11 +43,11 @@ import app.shilex.android.assistant.Phase
 import app.shilex.android.wake.WakePhrase
 import app.shilex.android.wake.WakeWordModel
 
-private enum class Step { Welcome, Key, LocalCloud, Mic, Wake, Control, Done }
+private enum class Step { Welcome, Key, LocalCloud, Mic, Notify, Contacts, Wake, Control, Done }
 
 /**
  * First run: welcome, the user's Gemini key (required), what runs where, the microphone,
- * the wake word and the optional phone control. Optional steps can be skipped.
+ * notifications, contacts, the wake word and the optional phone control. Optional steps can be skipped.
  */
 @Composable
 fun Onboarding(assistant: AssistantViewModel, hasKey: Boolean, onFinished: () -> Unit) {
@@ -97,6 +98,8 @@ fun Onboarding(assistant: AssistantViewModel, hasKey: Boolean, onFinished: () ->
                         Primary("Continue", next)
                     }
                     Step.Mic -> MicStep(next)
+                    Step.Notify -> NotifyStep(next)
+                    Step.Contacts -> ContactsStep(next)
                     Step.Wake -> Page("Hands-free", "Say \"${WakePhrase.PHRASE}\" instead of touching the phone. It listens on the phone only; nothing is sent until you say it.") {
                         if (assistant.wakeWordAvailable && micAllowed()) {
                             var on by remember { mutableStateOf(assistant.wakeWordOn) }
@@ -116,7 +119,7 @@ fun Onboarding(assistant: AssistantViewModel, hasKey: Boolean, onFinished: () ->
                         Spacer(Modifier.height(24.dp))
                         Primary("Continue", next)
                     }
-                    Step.Control -> Page("Phone control (optional)", "Lets ${Branding.ASSISTANT_NAME} read the screen and tap for you, e.g. press Play or fill in a message. You can turn it on later in Settings.") {
+                    Step.Control -> Page("Accessibility (optional)", "Lets ${Branding.ASSISTANT_NAME} read the screen and tap for you, e.g. press Play or fill in a message. You can turn it on later in Settings.") {
                         ControlCard(showWhenOn = true)
                         Spacer(Modifier.height(24.dp))
                         Primary("Continue", next)
@@ -144,6 +147,44 @@ private fun MicStep(next: () -> Unit) {
             Primary("Continue", next)
         } else {
             Primary("Allow microphone") { ask.launch(Manifest.permission.RECORD_AUDIO) }
+            TextButton(onClick = next, modifier = Modifier.fillMaxWidth()) { Text("Not now") }
+        }
+    }
+}
+
+@Composable
+private fun NotifyStep(next: () -> Unit) {
+    val context = LocalContext.current
+    var allowed by remember { mutableStateOf(app.shilex.android.notify.NotificationWatch.allowed(context)) }
+    Page("Notifications (\"What did I miss?\")", "Allows JARVIS to read incoming messages and notify you when you ask. Stored in memory on this phone only.") {
+        if (allowed) {
+            Text("Notification access allowed.", color = Accent, style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(16.dp))
+            Primary("Continue", next)
+        } else {
+            Primary("Turn on notifications") {
+                context.startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                allowed = app.shilex.android.notify.NotificationWatch.allowed(context)
+            }
+            TextButton(onClick = next, modifier = Modifier.fillMaxWidth()) { Text("Not now") }
+        }
+    }
+}
+
+@Composable
+private fun ContactsStep(next: () -> Unit) {
+    val context = LocalContext.current
+    var allowed by remember {
+        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED)
+    }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed = it }
+    Page("Contacts (Calls & Messages)", "Allows JARVIS to look up contact names when you ask to make a call or send a WhatsApp/SMS.") {
+        if (allowed) {
+            Text("Contacts allowed.", color = Accent, style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(16.dp))
+            Primary("Continue", next)
+        } else {
+            Primary("Allow contacts") { ask.launch(Manifest.permission.READ_CONTACTS) }
             TextButton(onClick = next, modifier = Modifier.fillMaxWidth()) { Text("Not now") }
         }
     }

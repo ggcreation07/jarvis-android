@@ -43,7 +43,7 @@ fun ControlCard(modifier: Modifier = Modifier, showWhenOn: Boolean = false) {
     }
     if (enabled) {
         if (showWhenOn) {
-            InfoRow("Phone control", "On. Send, call, delete and pay still wait for your Allow.") {
+            InfoRow("Accessibility", "On. Send, call, delete and pay still wait for your Allow.") {
                 TextButton(onClick = {
                     context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }) { Text("Open") }
@@ -58,7 +58,7 @@ fun ControlCard(modifier: Modifier = Modifier, showWhenOn: Boolean = false) {
             .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
             .padding(12.dp),
     ) {
-        Text("Phone control is off", color = Accent, fontSize = 15.sp)
+        Text("Accessibility is off", color = Accent, fontSize = 15.sp)
         Text(
             if (app.shilex.android.BuildConfig.AI_SCREEN_CONTROL) {
                 "Turn it on so ${Branding.ASSISTANT_NAME} can read your screen and tap, type and scroll " +

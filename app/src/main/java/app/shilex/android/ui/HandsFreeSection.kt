@@ -28,8 +28,8 @@ fun HandsFreeSection(assistant: AssistantViewModel, wakeOn: Boolean) {
             "Hands-free mode",
             "For people who can't touch the phone. \"${WakePhrase.PHRASE}\" works in every app, then say: open YouTube, " +
                 "show numbers, tap five, tap Subscribe, scroll down, go back, go home, hide numbers, help, cancel. Hindi works " +
-                "too: नंबर दिखाओ, पांच दबाओ, नीचे स्क्रॉल करो, वापस जाओ. These run on the phone, without Gemini. Needs phone " +
-                "control (Permissions, below; a caregiver turns it on once in Android's Accessibility settings) and the " +
+                "too: नंबर दिखाओ, पांच दबाओ, नीचे स्क्रॉल करो, वापस जाओ. These run on the phone, without Gemini. Needs Accessibility " +
+                "(Permissions, below; turn it on once in Android's Accessibility settings) and the " +
                 "microphone. The wake phrase only starts listening; it doesn't prove who is speaking.",
             handsFree,
         ) {
@@ -45,7 +45,7 @@ fun HandsFreeSection(assistant: AssistantViewModel, wakeOn: Boolean) {
             "\"Stop listening\" closes listening; \"${WakePhrase.PHRASE}\" opens it again. \"Turn off Jarvis\" or \"Jarvis band " +
                 "karo\" also ends screen control, so the screen times out normally again. \"Microphone off\" (\"mic poora band " +
                 "karo\") stops all listening, even for \"${WakePhrase.PHRASE}\": then someone must tap \"Turn listening on\" on " +
-                "the Home screen. To remove phone control: Android " +
+                "the Home screen. To remove Accessibility: Android " +
                 "Settings → Accessibility → ${Branding.ASSISTANT_NAME} → off. The Home screen shows whether the wake word is " +
                 "really listening right now.",
         )
@@ -62,22 +62,5 @@ fun HandsFreeSection(assistant: AssistantViewModel, wakeOn: Boolean) {
                 onForget = assistant::forgetVoice,
             )
         }
-        InfoRow(
-            "Locked phone",
-            "With lock-screen use on (Settings → Lock screen), safe requests and voice-confirmed calls work while the phone " +
-                "is locked; otherwise \"${WakePhrase.PHRASE}\" opens the phone's own unlock. ${Branding.ASSISTANT_NAME} never " +
-                "unlocks the phone, and never reads, says or types a PIN, password or code. To unlock by voice, a caregiver " +
-                "can set up Google's Voice Access once.",
-        ) {
-            TextButton(onClick = {
-                runCatching {
-                    context.startActivity(
-                        Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$VOICE_ACCESS")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                }
-            }) { Text("Voice Access") }
-        }
     }
 }
-
-private const val VOICE_ACCESS = "com.google.android.apps.accessibility.voiceaccess"
