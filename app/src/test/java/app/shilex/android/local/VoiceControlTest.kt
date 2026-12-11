@@ -131,4 +131,14 @@ class VoiceControlTest {
         assertNull(m("show me the number of subscribers on this channel"))
         assertEquals(LocalCommand.ShowGrid, m("show grid"))
     }
+
+    @Test
+    fun offlineSpeechMergesMultiPauseSegments() {
+        assertEquals(emptyList<String>(), OfflineSpeech.mergeSegments(emptyList()))
+        assertEquals(listOf("open settings", "open setting"), OfflineSpeech.mergeSegments(listOf(listOf("open settings", "open setting"))))
+        assertEquals(
+            listOf("call rahul on whatsapp"),
+            OfflineSpeech.mergeSegments(listOf(listOf("call rahul"), listOf("on whatsapp"))),
+        )
+    }
 }

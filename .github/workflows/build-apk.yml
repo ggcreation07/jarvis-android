@@ -105,15 +105,25 @@ jobs:
             "$APKSIGNER" verify --verbose --print-certs "dist/$APK_NAME"
           fi
 
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
+            TAG="v0.2.2-b${GITHUB_RUN_NUMBER}"
+          else
+            TAG="latest"
+          fi
+
           SHA=$(sha256sum "dist/$APK_NAME" | awk '{print $1}')
           SIZE=$(du -h "dist/$APK_NAME" | awk '{print $1}')
           echo "apk_path=dist/$APK_NAME" >> "$GITHUB_OUTPUT"
           echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
           echo "apk_sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
           {
             echo "### Built APK"
             echo "- File: \`$APK_NAME\` ($SIZE)"
             echo "- SHA-256: \`$SHA\`"
+            echo "- Release tag: \`$TAG\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK artifact
@@ -127,26 +137,18 @@ jobs:
 
       - name: Publish APK to GitHub Releases
         if: ${{ github.event_name != 'pull_request' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.pkg.outputs.release_tag }}
+          name: JARVIS (${{ steps.pkg.outputs.release_tag }})
+          target_commitish: ${{ github.sha }}
+          body: |
+            Automated Android APK build (`${{ steps.pkg.outputs.apk_name }}`)
+
+            - SHA-256: `${{ steps.pkg.outputs.apk_sha }}`
+            - Download `${{ steps.pkg.outputs.apk_name }}` directly and tap to install on Android.
+          files: ${{ steps.pkg.outputs.apk_path }}
+          make_latest: true
+          fail_on_unmatched_files: true
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          APK_PATH="${{ steps.pkg.outputs.apk_path }}"
-          APK_NAME="${{ steps.pkg.outputs.apk_name }}"
-          APK_SHA="${{ steps.pkg.outputs.apk_sha }}"
-          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-          elif [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
-            TAG="v0.2.2-b${GITHUB_RUN_NUMBER}"
-          else
-            TAG="latest"
-          fi
-          NOTES="Automated Android APK build (\`${APK_NAME}\`)\n\nSHA-256: \`${APK_SHA}\`\n\nDownload \`${APK_NAME}\` directly and tap to install on Android."
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK_PATH" --clobber
-            gh release edit "$TAG" --notes "$(printf '%b' "$NOTES")"
-          else
-            gh release create "$TAG" "$APK_PATH" \
-              --title "JARVIS ($TAG)" \
-              --notes "$(printf '%b' "$NOTES")" \
-              --latest
-          fi
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

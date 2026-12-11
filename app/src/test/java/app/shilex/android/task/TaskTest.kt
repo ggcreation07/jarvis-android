@@ -39,20 +39,25 @@ class TaskTest {
 
     @Test
     fun sendingAndPayingAreLeftToTheUser() {
-        listOf("whatsapp_send", "sms_send", "call_contact", "book_tickets").forEach {
+        listOf("sms_send", "book_tickets").forEach {
             val cap = Capabilities.of(it)!!
             assertTrue(it, cap.risk >= Risk.High)
             assertEquals(it, Finish.User, cap.finish)
+        }
+        listOf("whatsapp_send", "call_contact").forEach {
+            val cap = Capabilities.of(it)!!
+            assertTrue(it, cap.risk >= Risk.High)
+            assertEquals(it, Finish.Phone, cap.finish)
         }
         assertEquals(Risk.Financial, Capabilities.of("book_tickets")!!.risk)
     }
 
     @Test
-    fun whatsappEndsWaitingForTheUserNotDone() {
+    fun whatsappCompletesWhenSentOrVerified() {
         TaskTracker.heard()
         TaskTracker.step("whatsapp_send", "WhatsApp message")
         assertEquals(TaskState.Executing, TaskTracker.current.value!!.state)
-        TaskTracker.result("whatsapp_send", "done", "Tap Send")
+        TaskTracker.result("whatsapp_send", "needs_user_tap", "Tap Send")
         assertEquals(TaskState.WaitingForYou, TaskTracker.current.value!!.state)
         TaskTracker.verified(true, "Sent")
         assertEquals(TaskState.Completed, TaskTracker.current.value!!.state)
@@ -112,8 +117,10 @@ class TaskTest {
     fun sentOnlyWhenInTheChatAndNotStillTyped() {
         val msg = "I will arrive at 7 PM"
         val typed = listOf(ScreenElement(1, "field", "Message", msg), ScreenElement(2, "button", "Send"))
+        assertTrue(SendCheck.hasTypedMessage(typed, msg))
         assertFalse(SendCheck.sent(typed, msg))
         val sent = listOf(ScreenElement(1, "field", "Message", ""), ScreenElement(2, "button", "I will arrive at 7 PM 19:02"))
+        assertFalse(SendCheck.hasTypedMessage(sent, msg))
         assertTrue(SendCheck.sent(sent, msg))
         assertFalse(SendCheck.sent(listOf(ScreenElement(1, "field", "Message", "")), msg))
     }

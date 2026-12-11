@@ -55,6 +55,7 @@ object Ads {
      * phone is never stuck behind it; no ads load until it is answered.
      */
     fun updateConsent(activity: Activity) {
+        if (!BuildConfig.ADS) return
         val info = UserMessagingPlatform.getConsentInformation(activity)
         canRequest.value = info.canRequestAds()
         info.requestConsentInfoUpdate(
@@ -70,11 +71,13 @@ object Ads {
     }
 
     fun privacyOptionsRequired(context: Context): Boolean =
-        UserMessagingPlatform.getConsentInformation(context).privacyOptionsRequirementStatus ==
+        BuildConfig.ADS &&
+            UserMessagingPlatform.getConsentInformation(context).privacyOptionsRequirementStatus ==
             ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED
 
     /** Settings → "Ad privacy choices" (or the first consent form where the law requires one). */
     fun showPrivacyOptions(activity: Activity) {
+        if (!BuildConfig.ADS) return
         val info = UserMessagingPlatform.getConsentInformation(activity)
         val done = { _: com.google.android.ump.FormError? -> canRequest.value = info.canRequestAds() }
         if (info.consentStatus == ConsentInformation.ConsentStatus.REQUIRED) {
@@ -93,6 +96,7 @@ object Ads {
      * a user action; shows a full-screen ad only when [PassRules.interstitialAllowed] says so.
      */
     fun naturalBreak(activity: Activity, handsFree: Boolean, adFree: Boolean) {
+        if (!BuildConfig.ADS) return
         val prefs = activity.getSharedPreferences("ads", Context.MODE_PRIVATE)
         val today = java.time.LocalDate.now().toEpochDay()
         if (prefs.getLong("full_day", 0) != today) prefs.edit().putLong("full_day", today).putInt("full_count", 0).apply()
@@ -146,6 +150,7 @@ object Ads {
      */
     @Composable
     fun Banner(quiet: Boolean, adFree: Boolean, modifier: Modifier = Modifier) {
+        if (!BuildConfig.ADS) return
         val context = LocalContext.current
         val allowedByConsent by canRequest.collectAsState()
         val prefs = remember { context.getSharedPreferences("ads", Context.MODE_PRIVATE) }

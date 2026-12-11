@@ -20,7 +20,7 @@ class Settings(context: Context) {
     /** "auto", "hinglish" or a language code (assistant/Languages), as on desktop. Old values
      *  "english"/"hindi" read as "en"/"hi"; unknown ones as "auto". */
     var replyLanguage: String
-        get() = Languages.normalize(prefs.getString("reply_language", Languages.AUTO))
+        get() = Languages.normalize(prefs.getString("reply_language", Languages.HINGLISH))
         set(value) = prefs.edit().putString("reply_language", Languages.normalize(value)).apply()
 
     /** Mute the mic while the assistant speaks, unless headphones are in use. */

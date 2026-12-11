@@ -11,9 +11,9 @@ class ControlRulesTest {
     fun moneyPasswordsAndItselfAreBlocked() {
         listOf(
             "com.phonepe.app", "net.one97.paytm", "com.google.android.apps.nbu.paisa.user",
-            "com.x8bit.bitwarden", "com.example.mybank", "app.shilex.android", "com.android.settings",
+            "com.x8bit.bitwarden", "com.example.mybank", "app.shilex.android", "app.lovehacker.android",
         ).forEach { assertTrue(it, ControlRules.blocked(it)) }
-        listOf("com.whatsapp", "com.google.android.apps.youtube.music", "com.instagram.android")
+        listOf("com.whatsapp", "com.google.android.apps.youtube.music", "com.instagram.android", "com.android.settings")
             .forEach { assertFalse(it, ControlRules.blocked(it)) }
     }
 

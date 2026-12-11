@@ -162,7 +162,7 @@ class LocalActions(private val context: Context) {
     }
 
     private fun developerInfo(field: DeveloperField): LocalResult = when (field) {
-        DeveloperField.Name -> LocalResult("The developer is ${Branding.DEVELOPER_NAME}.")
+        DeveloperField.Name -> LocalResult("The developer is ${Branding.SOCIAL_NAME}.")
         DeveloperField.Nickname -> LocalResult("The developer's nickname is ${Branding.DEVELOPER_NICKNAME}.")
         DeveloperField.SocialName -> LocalResult("The developer's social media name is ${Branding.SOCIAL_NAME}.")
         DeveloperField.InstagramId -> LocalResult("The developer's Instagram is @${Branding.INSTAGRAM_HANDLE}.")

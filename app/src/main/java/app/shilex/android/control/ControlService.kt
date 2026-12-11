@@ -229,6 +229,21 @@ class ControlService : AccessibilityService() {
         return tap(bounds.exactCenterX(), bounds.exactCenterY())
     }
 
+    /**
+     * Taps the WhatsApp / WhatsApp Business Send button for a user-initiated whatsapp_send
+     * tool call once the message text is already visible in the chat box.
+     */
+    fun autoSendWhatsAppClick(node: AccessibilityNodeInfo): Boolean {
+        if (locked()) return false
+        val pkg = node.packageName?.toString().orEmpty()
+        if (pkg != "com.whatsapp" && pkg != "com.whatsapp.w4b") return false
+        var target: AccessibilityNodeInfo? = node
+        while (target != null && !target.isClickable) target = target.parent
+        if (target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) return true
+        val bounds = Rect().also(node::getBoundsInScreen)
+        return tap(bounds.exactCenterX(), bounds.exactCenterY())
+    }
+
     fun type(node: AccessibilityNodeInfo, text: String): Boolean {
         val decision = ActionGate.type(
             node.packageName?.toString().orEmpty(), guardPackage(), node.isPassword,

@@ -71,21 +71,40 @@ class OfflineSpeech private constructor(private val context: Context) {
             val chunk = ShortArray(CHUNK)
             val start = SystemClock.elapsedRealtime()
             var speaking = false
+            var lastSpeechAt = start
+            val segments = mutableListOf<List<String>>()
             try {
                 while (true) {
                     val read = record.read(chunk, 0, chunk.size)
                     if (read <= 0) break
+                    val now = SystemClock.elapsedRealtime()
                     val ended = recognizer.acceptWaveForm(chunk, read)
-                    if (ended && speaking) break
-                    val elapsed = SystemClock.elapsedRealtime() - start
-                    if (!speaking) speaking = partial(recognizer.partialResult).isNotEmpty()
-                    if ((!speaking && elapsed > NO_SPEECH_MS) || elapsed > MAX_MS) break
+                    if (ended) {
+                        val segment = alternatives(recognizer.result)
+                        if (segment.isNotEmpty()) {
+                            segments += segment
+                            speaking = true
+                            lastSpeechAt = now
+                        }
+                    } else if (partial(recognizer.partialResult).isNotEmpty()) {
+                        speaking = true
+                        lastSpeechAt = now
+                    }
+                    val elapsed = now - start
+                    if ((!speaking && elapsed > NO_SPEECH_MS) ||
+                        (speaking && now - lastSpeechAt > END_SILENCE_MS) ||
+                        elapsed > MAX_MS
+                    ) {
+                        break
+                    }
                 }
             } finally {
                 record.stop()
                 record.release()
             }
-            alternatives(recognizer.finalResult)
+            val tail = alternatives(recognizer.finalResult)
+            if (tail.isNotEmpty()) segments += tail
+            mergeSegments(segments)
         }
     }
 
@@ -129,9 +148,18 @@ class OfflineSpeech private constructor(private val context: Context) {
         private const val ASSETS = "vosk"
         private const val MODEL_DIR = "vosk-small-en-in-0.4"
         private const val CHUNK = 1600 // 100 ms
-        private const val NO_SPEECH_MS = 5_000L
-        private const val MAX_MS = 8_000L
+        private const val NO_SPEECH_MS = 6_000L
+        private const val END_SILENCE_MS = 1_800L
+        private const val MAX_MS = 25_000L
         private const val BUFFER_S = 4 // covers loading the model (about 0.8 s on the test phone)
+
+        /** Joins consecutive Vosk segments into full utterance candidates, best first. */
+        fun mergeSegments(segments: List<List<String>>): List<String> {
+            if (segments.isEmpty()) return emptyList()
+            if (segments.size == 1) return segments.first()
+            val primary = segments.joinToString(" ") { it.first() }.trim()
+            return if (primary.isEmpty()) emptyList() else listOf(primary)
+        }
 
         /** Vosk's alternatives JSON → texts, best first, blanks dropped. */
         fun alternatives(json: String): List<String> = runCatching {

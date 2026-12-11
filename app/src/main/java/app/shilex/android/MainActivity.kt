@@ -31,8 +31,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent { ShilexApp(assistant) }
         if (savedInstanceState == null) listenIfAsked(intent)
-        runCatching { app.shilex.android.store.Store.updateConsent(this) }
-        watchForBreaks()
+        if (app.shilex.android.store.Store.ADS) {
+            runCatching { app.shilex.android.store.Store.updateConsent(this) }
+            watchForBreaks()
+        }
         // During a voice-control session this screen keeps the display on while it's visible
         // (in other apps the "JARVIS active" chip does it); standby uses the normal timeout.
         lifecycleScope.launch {

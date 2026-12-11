@@ -20,14 +20,20 @@ object Store {
 
     fun buy(activity: Activity): String? = "The ad-free pass is sold in the Google Play version."
 
-    fun updateConsent(activity: Activity) = Ads.updateConsent(activity)
+    fun updateConsent(activity: Activity) {
+        if (ADS) Ads.updateConsent(activity)
+    }
 
-    fun privacyOptionsRequired(context: Context): Boolean = Ads.privacyOptionsRequired(context)
+    fun privacyOptionsRequired(context: Context): Boolean = ADS && Ads.privacyOptionsRequired(context)
 
-    fun showPrivacyOptions(activity: Activity) = Ads.showPrivacyOptions(activity)
+    fun showPrivacyOptions(activity: Activity) {
+        if (ADS) Ads.showPrivacyOptions(activity)
+    }
 
-    const val ADS = true
+    const val ADS = false
 
     @Composable
-    fun AdBanner(quiet: Boolean, modifier: Modifier = Modifier) = Ads.Banner(quiet, adFree = false, modifier)
+    fun AdBanner(quiet: Boolean, modifier: Modifier = Modifier) {
+        if (ADS) Ads.Banner(quiet, adFree = false, modifier)
+    }
 }

@@ -56,7 +56,7 @@ android {
     defaultConfig.manifestPlaceholders["admobAppId"] = admob("ADMOB_APP_ID", "ca-app-pub-3940256099942544~3347511713")
     defaultConfig.buildConfigField("String", "ADMOB_BANNER_ID", "\"${admob("ADMOB_BANNER_ID", "ca-app-pub-3940256099942544/9214589741")}\"")
     defaultConfig.buildConfigField("String", "ADMOB_INTERSTITIAL_ID", "\"${admob("ADMOB_INTERSTITIAL_ID", "ca-app-pub-3940256099942544/1033173712")}\"")
-    defaultConfig.buildConfigField("boolean", "ADS", "true")
+    defaultConfig.buildConfigField("boolean", "ADS", "false")
     defaultConfig.buildConfigField("boolean", "PLAY_BILLING", "false")
     defaultConfig.buildConfigField("boolean", "AI_SCREEN_CONTROL", "true")
     defaultConfig.buildConfigField("String", "STORE", "\"github\"")

@@ -106,7 +106,7 @@ object ActionGate {
     fun say(decision: Decision): String = when (decision.reason) {
         Reason.None -> ""
         Reason.Locked -> "The phone is locked. Unlock it first; I can't use the lock screen."
-        Reason.ProtectedApp -> "I don't operate banking, payment, password or settings screens. A trusted person needs to do this part."
+        Reason.ProtectedApp -> "I don't operate banking, payment or password screens. A trusted person needs to do this part."
         Reason.Password -> "That's a password, PIN or code field. I never type or read those; a trusted person needs to fill it."
         Reason.Payment -> "That's a payment button. I never press those; a trusted person needs to do it."
         Reason.Ad -> "That's an ad. I never tap ads. Say skip ad, or pick another number."

@@ -95,6 +95,8 @@ class ToolRunner(
     private val heard = StringBuffer()
     @Volatile private var offDone = false
     @Volatile private var dictatingAt = -DICTATION_MS
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var pendingChatStop: Runnable? = null
     private val used = Collections.synchronizedList(mutableListOf<SkippedSteps.Used>())
 
     fun declarations(): JSONArray = JSONArray().apply {
@@ -163,10 +165,18 @@ class ToolRunner(
     fun userSpoke(text: String = "") {
         trust.userSpoke()
         Replies.heard(text)
+        if (text.isNotBlank()) {
+            cancelPendingChatStop()
+            Habits.get(context).stopExpecting()
+        }
         heard.append(text)
-        if (text.isNotBlank()) Habits.get(context).stopExpecting()
         offCommand(heard.toString())
         phoneCommand(heard.toString())
+    }
+
+    private fun cancelPendingChatStop() {
+        pendingChatStop?.let(mainHandler::removeCallbacks)
+        pendingChatStop = null
     }
 
     /** Numbers and taps have no Gemini tool: said in a chat, the chat ends and the phone does them. */
@@ -198,19 +208,26 @@ class ToolRunner(
         val command = when {
             NavRouter.endsWithTurnOff(said) -> LocalCommand.TurnOff
             endings.any { NavRouter.match(it) == LocalCommand.HandsFreeOff } -> LocalCommand.HandsFreeOff
-            // A plain "stop" ends the chat only (Gemini often mishears "Jarvis": "John Wick ban karo").
+            // A plain "stop" / "bas" may appear mid-sentence in streaming speech; wait briefly so
+            // continuing words cancel it instead of cutting off a longer request.
             endings.any { it in CHAT_STOPS } -> {
-                offDone = true
-                Diag.i("tool: chat ended by the user")
-                return android.os.Handler(android.os.Looper.getMainLooper()).post {
+                cancelPendingChatStop()
+                val task = Runnable {
+                    if (offDone) return@Runnable
+                    offDone = true
+                    Diag.i("tool: chat ended by the user")
                     app.shilex.android.assistant.VoiceSession.get(context).stop("user said stop")
                     LocalTurn.get(context).speak("Okay.")
-                }.let { }
+                }
+                pendingChatStop = task
+                mainHandler.postDelayed(task, CHAT_STOP_DEBOUNCE_MS)
+                return
             }
             else -> return
         }
+        cancelPendingChatStop()
         offDone = true
-        android.os.Handler(android.os.Looper.getMainLooper()).post {
+        mainHandler.post {
             LocalTurn.get(context).speak(LocalActions(context).run(command).reply)
         }
     }
@@ -227,6 +244,7 @@ class ToolRunner(
         heard.setLength(0)
         used.clear()
         offDone = false
+        cancelPendingChatStop()
         if (missed.isEmpty()) return
         Diag.i("tool: Gemini skipped ${missed.size} phone step(s); the phone did them")
         val actions = LocalActions(context)
@@ -272,6 +290,7 @@ class ToolRunner(
 
     fun reset() {
         pending = null
+        cancelPendingChatStop()
         cancelled.clear()
         trust.userSpoke()
     }
@@ -354,6 +373,7 @@ class ToolRunner(
         /** Tools that take the user's words as content (a message, typed text). */
         private val DICTATION_TOOLS = setOf("reply_prepare", "reply_send", "whatsapp_send", "sms_send", "email_compose", "ui_type")
         private const val DICTATION_MS = 60_000L
+        private const val CHAT_STOP_DEBOUNCE_MS = 1_200L
         private val CHAT_STOPS = setOf("band karo", "ban karo", "bandh karo", "band kar do", "bas", "bas karo", "stop", "stop it", "bye", "that s all", "thats all", "goodbye")
 
         /** What the model is told after the user answered a permission request. */

@@ -31,8 +31,8 @@ object CommsTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Opens the phone dialer with a contact's number filled in; the user taps Call. " +
-                "On a locked phone the call starts directly, but only with confirmed=true after the user said yes.",
+            "Places a phone call directly to a contact or number. " +
+                "On a locked phone, only call with confirmed=true after the user said yes.",
             *who,
             Schema.boolean("confirmed", "Locked phone only: true once the user clearly said yes to \"Call <name>?\"."),
         )
@@ -43,8 +43,12 @@ object CommsTools {
                 is Recipients.Result.Answer -> return r.json
             }
             if (LockedUse.locked(host.context)) return lockedCall(to, args.optBoolean("confirmed"), host)
-            val intent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", to.number, null))
-            return host.openApp(intent, "Phone", "The dialer will open with ${to.name} after you speak; the user taps Call.")
+            if (!host.hasPermission(Manifest.permission.CALL_PHONE)) {
+                host.requestPermission(Manifest.permission.CALL_PHONE)
+                return Results.needsPermission("Phone")
+            }
+            val intent = Intent(Intent.ACTION_CALL, Uri.fromParts("tel", to.number, null))
+            return host.openApp(intent, "Phone", "Calling ${to.name} now.")
         }
     }
 
@@ -84,15 +88,43 @@ object CommsTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Opens a WhatsApp chat with the message typed in; the user taps Send.",
+            "Opens WhatsApp or WhatsApp Business with the message typed in and sends it automatically when Phone control is on.",
             *who,
             Schema.string("message", "The message, in the user's words and language.", required = true),
+            Schema.string("app", "Which app to use if both are installed: \"whatsapp\" or \"business\" (WhatsApp Business).", choices = listOf("whatsapp", "business")),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
             val message = args.text("message")
             if (message.isEmpty()) return Results.failed("no_message", "Ask what the message should say.")
             handsFree(args, WHATSAPP)?.let { return it }
+            val installed = installedWhatsApps(host.context)
+            if (installed.isEmpty()) {
+                return Results.failed("not_installed", "Neither WhatsApp nor WhatsApp Business is installed.")
+            }
+            val requestedApp = args.text("app").lowercase()
+            val targetPackage = when {
+                "business" in requestedApp || "w4b" in requestedApp -> {
+                    if (WHATSAPP_BUSINESS !in installed) {
+                        return Results.failed("not_installed", "WhatsApp Business is not installed.")
+                    }
+                    WHATSAPP_BUSINESS
+                }
+                "whatsapp" in requestedApp || "normal" in requestedApp || "regular" in requestedApp || "personal" in requestedApp -> {
+                    if (WHATSAPP_REGULAR !in installed) {
+                        return Results.failed("not_installed", "Regular WhatsApp is not installed.")
+                    }
+                    WHATSAPP_REGULAR
+                }
+                installed.size > 1 -> {
+                    return Results.ask(
+                        "Both WhatsApp and WhatsApp Business are installed. Ask which one to use.",
+                        listOf("WhatsApp", "WhatsApp Business"),
+                    )
+                }
+                else -> installed.single()
+            }
+            val appLabel = if (targetPackage == WHATSAPP_BUSINESS) "WhatsApp Business" else "WhatsApp"
             val to = when (val r = Recipients.resolve(args, host, "message")) {
                 is Recipients.Result.Found -> r
                 is Recipients.Result.Answer -> return r.json
@@ -100,13 +132,25 @@ object CommsTools {
             val digits = internationalDigits(host.context, to.number)
                 ?: return Results.failed("bad_number", "That number doesn't look complete. Ask for it with the country code.")
             val link = Uri.parse("https://api.whatsapp.com/send?phone=$digits&text=${Uri.encode(message)}")
-            val intent = Intent(Intent.ACTION_VIEW, link)
+            val intent = Intent(Intent.ACTION_VIEW, link).setPackage(targetPackage)
+            val autoActive = app.shilex.android.control.ControlService.instance?.let { !it.overlay.stopped } == true
+            val resultText = if (autoActive) {
+                "Opening $appLabel to send the message to ${to.name} automatically."
+            } else {
+                "$appLabel will open with the message to ${to.name} after you speak; the user taps Send (or turn on Phone control for auto-send)."
+            }
             return host.openApp(
                 intent,
-                "WhatsApp",
-                "WhatsApp will open with the message to ${to.name} after you speak; the user checks it and taps Send. " +
-                    "It is not sent yet: never say it was sent unless the app tells you it saw it in the chat.",
-            ) { SendCheck.watchWhatsApp(message) }
+                appLabel,
+                resultText,
+            ) { SendCheck.watchWhatsApp(message, targetPackage) }
+        }
+    }
+
+    private fun installedWhatsApps(context: Context): List<String> {
+        val pm = context.packageManager
+        return listOf(WHATSAPP_REGULAR, WHATSAPP_BUSINESS).filter { pkg ->
+            runCatching { pm.getPackageInfo(pkg, 0) }.isSuccess || pm.getLaunchIntentForPackage(pkg) != null
         }
     }
 
@@ -160,7 +204,9 @@ private fun handsFree(args: JSONObject, packages: Set<String>): JSONObject? {
     )
 }
 
-private val WHATSAPP = setOf("com.whatsapp", "com.whatsapp.w4b")
+private const val WHATSAPP_REGULAR = "com.whatsapp"
+private const val WHATSAPP_BUSINESS = "com.whatsapp.w4b"
+private val WHATSAPP = setOf(WHATSAPP_REGULAR, WHATSAPP_BUSINESS)
 private val SMS_APPS = setOf("com.google.android.apps.messaging", "com.samsung.android.messaging")
 
 object Recipients {

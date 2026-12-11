@@ -54,8 +54,8 @@ object Capabilities {
         Capability("ui_scroll", "Scroll", Risk.Low),
         Capability("ui_key", "Press a key", Risk.Low),
         Capability("hand_to_user", "Your turn", Risk.Low),
-        Capability("call_contact", "Call", Risk.High, Finish.User, "Tap Call in the dialer."),
-        Capability("whatsapp_send", "WhatsApp message", Risk.High, Finish.User, "Check the message, then tap Send in WhatsApp."),
+        Capability("call_contact", "Call", Risk.High, Finish.Phone),
+        Capability("whatsapp_send", "WhatsApp message", Risk.High, Finish.Phone),
         Capability("email_compose", "Email", Risk.High, Finish.User, "Check the email, then tap Send in the email app."),
         Capability("sms_send", "Text message", Risk.High, Finish.User, "Check the message, then tap Send in Messages."),
         Capability(

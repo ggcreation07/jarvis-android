@@ -64,8 +64,13 @@ fun SettingsScreen(assistant: AssistantViewModel) {
     }
     val open = { action: String -> context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     val askDefaultAssistant = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        isDefaultAssistant = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+        val held = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
             roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true
+        isDefaultAssistant = held
+        if (!held) {
+            runCatching { open(Settings.ACTION_VOICE_INPUT_SETTINGS) }
+                .onFailure { runCatching { open(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS) } }
+        }
     }
 
     Column(

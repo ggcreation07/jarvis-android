@@ -8,7 +8,7 @@ object ControlRules {
     /** Apps JARVIS never reads or touches: money, passwords, its own screens, app installs. */
     private val BLOCKED_PACKAGES = setOf(
         "app.shilex.android",
-        "com.android.settings", // phone settings get their own tools; keeps Accessibility off-limits
+        "app.lovehacker.android",
         "com.android.vending",
         "com.google.android.apps.nbu.paisa.user", "net.one97.paytm", "com.phonepe.app",
         "in.org.npci.upiapp", "in.amazon.mShop.android.shopping.pay", "com.mobikwik_new",
@@ -21,9 +21,9 @@ object ControlRules {
 
     fun blocked(packageName: String): Boolean =
         // JARVIS's own app is never operated, except its practice screen while it's in front.
-        (packageName in BLOCKED_PACKAGES && !(packageName == OWN && Practice.active)) || BLOCKED_WORDS.containsMatchIn(packageName)
+        (packageName in BLOCKED_PACKAGES && !(packageName in OWN_PACKAGES && Practice.active)) || BLOCKED_WORDS.containsMatchIn(packageName)
 
-    private const val OWN = "app.shilex.android"
+    private val OWN_PACKAGES = setOf("app.shilex.android", "app.lovehacker.android")
 
     enum class Risk { Safe, Outgoing, Destructive, Money }
 

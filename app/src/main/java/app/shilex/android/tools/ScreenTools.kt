@@ -44,7 +44,7 @@ object ScreenTools {
 
     private fun blocked(app: String) = Results.failed(
         "blocked",
-        "${Branding.ASSISTANT_NAME} doesn't read or touch $app (money, passwords, app store or settings). The user does this part.",
+        "${Branding.ASSISTANT_NAME} doesn't read or touch $app (money, passwords or app store). The user does this part.",
     )
 
     /** Paying is always the user's: a pay or buy tap is refused, not offered on the Allow card. */

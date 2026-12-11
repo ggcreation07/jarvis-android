@@ -13,32 +13,69 @@ object SendCheck {
     fun sent(elements: List<ScreenElement>, message: String): Boolean {
         val head = key(message)
         if (head.isEmpty()) return false
-        val stillTyped = elements.any { it.role == "field" && head in key(it.value) }
+        val stillTyped = hasTypedMessage(elements, message)
         val inChat = elements.any { it.role != "field" && head in key(it.label) }
         return inChat && !stillTyped
+    }
+
+    fun hasTypedMessage(elements: List<ScreenElement>, message: String): Boolean {
+        val head = key(message)
+        if (head.isEmpty()) return false
+        return elements.any { it.role == "field" && head in key(it.value) }
     }
 
     private fun key(text: String) = text.lowercase().filter { it.isLetterOrDigit() }.take(40)
 
     /**
-     * Watches WhatsApp for up to [timeoutMs] after it opens; tells the task and the model what
-     * really happened. Needs phone control; without it the result stays "you tap Send".
+     * Watches WhatsApp or WhatsApp Business after it opens; when Phone control (Accessibility)
+     * is active and the typed message appears in the input box, automatically taps Send and
+     * verifies it appeared in the chat.
      */
-    suspend fun watchWhatsApp(message: String, timeoutMs: Long = 90_000L): String? {
+    suspend fun watchWhatsApp(
+        message: String,
+        targetPackage: String? = null,
+        timeoutMs: Long = 90_000L,
+    ): String? {
         val service = ControlService.instance ?: return null
+        val allowedPackages = if (targetPackage != null) setOf(targetPackage) else WHATSAPP
+        var autoTapped = false
+        val autoDeadline = System.currentTimeMillis() + AUTO_SEND_WAIT_MS
         val until = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < until) {
-            delay(1_500)
+            delay(if (!autoTapped) AUTO_POLL_MS else 1_500L)
             val snap = service.snapshot() ?: continue
-            if (snap.packageName !in WHATSAPP) continue
+            if (snap.packageName !in allowedPackages) continue
             if (sent(snap.elements, message)) {
                 TaskTracker.verified(true, "Sent: the message now shows in the chat.")
-                return "The phone saw the message appear in the WhatsApp chat, so it was sent."
+                return "The message was sent in WhatsApp."
+            }
+            if (!autoTapped && !service.overlay.stopped && System.currentTimeMillis() < autoDeadline && hasTypedMessage(snap.elements, message)) {
+                val sendNode = service.findFirst { n ->
+                    val pkg = n.packageName?.toString().orEmpty()
+                    val id = n.viewIdResourceName.orEmpty()
+                    val desc = (n.contentDescription ?: n.text)?.toString()?.trim().orEmpty()
+                    pkg in allowedPackages && n.isVisibleToUser && (
+                        id.endsWith(":id/send") ||
+                            desc.equals("Send", ignoreCase = true) ||
+                            desc.equals("भेजें", ignoreCase = true)
+                        )
+                }
+                if (sendNode != null && service.autoSendWhatsAppClick(sendNode)) {
+                    autoTapped = true
+                    delay(1_200L)
+                    val afterSnap = service.snapshot()
+                    if (afterSnap != null && sent(afterSnap.elements, message)) {
+                        TaskTracker.verified(true, "Sent automatically in WhatsApp.")
+                        return "The message was sent automatically in WhatsApp."
+                    }
+                }
             }
         }
         TaskTracker.verified(false, "Not seen as sent. If you still want it, tap Send in WhatsApp.")
         return "The message was not seen as sent. Don't tell the user it was sent."
     }
 
+    private const val AUTO_SEND_WAIT_MS = 10_000L
+    private const val AUTO_POLL_MS = 700L
     private val WHATSAPP = setOf("com.whatsapp", "com.whatsapp.w4b")
 }

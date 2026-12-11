@@ -64,7 +64,8 @@ object LiveProtocol {
                     // A quiet or distant voice (the user can't lean in) lost its first words at the
                     // default sensitivity: "torch off, then what time is it" arrived as "then what time is it".
                     JSONObject().put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
-                        .put("prefixPaddingMs", 200).put("silenceDurationMs", 700),
+                        .put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
+                        .put("prefixPaddingMs", 300).put("silenceDurationMs", 2000),
                 ),
             )
         return JSONObject().put("setup", body).toString()
