@@ -38,30 +38,36 @@ class ControlService : AccessibilityService() {
     @Volatile private var lastNodes: Map<Int, AccessibilityNodeInfo> = emptyMap()
 
     override fun onServiceConnected() {
-        instance = this
-        Diag.i("control: on")
-        androidx.core.content.ContextCompat.registerReceiver(
-            this, screenOff, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
-        // After a reboot or an update Android reconnects phone control by itself; hands-free
-        // listening comes back with it, so nobody has to open the app by touch.
-        if (app.shilex.android.data.Settings(this).handsFree) app.shilex.android.assistant.VoiceService.start(this)
+        runCatching {
+            instance = this
+            Diag.i("control: on")
+            androidx.core.content.ContextCompat.registerReceiver(
+                this, screenOff, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            if (app.shilex.android.data.Settings(this).handsFree) app.shilex.android.assistant.VoiceService.start(this)
+        }.onFailure { Diag.w("control: onServiceConnected error: ${it.message}") }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event != null && numbersLazy.isInitialized()) numbers.onScreenEvent(event)
+        runCatching {
+            if (event != null && numbersLazy.isInitialized()) numbers.onScreenEvent(event)
+        }.onFailure { Diag.w("control: onAccessibilityEvent error: ${it.message}") }
     }
 
-    override fun onInterrupt() = Unit
+    override fun onInterrupt() {
+        runCatching { Diag.i("control: interrupt") }
+    }
 
     override fun onDestroy() {
-        if (instance === this) instance = null
-        ControlSession.end("phone control stopped")
-        runCatching { unregisterReceiver(screenOff) }
-        if (indicatorLazy.isInitialized()) indicator.hide()
-        if (overlayLazy.isInitialized()) overlay.hideAll()
-        if (numbersLazy.isInitialized()) numbers.hide()
-        Diag.i("control: off")
+        runCatching {
+            if (instance === this) instance = null
+            ControlSession.end("phone control stopped")
+            runCatching { unregisterReceiver(screenOff) }
+            if (indicatorLazy.isInitialized()) indicator.hide()
+            if (overlayLazy.isInitialized()) overlay.hideAll()
+            if (numbersLazy.isInitialized()) numbers.hide()
+            Diag.i("control: off")
+        }
         super.onDestroy()
     }
 
@@ -77,11 +83,9 @@ class ControlService : AccessibilityService() {
      * keyboard, an overlay, a system bar) while YouTube changes between an ad and the video,
      * and reading that instead made "skip ad" and the numbers see no YouTube at all.
      */
-    fun appRoot(): AccessibilityNodeInfo? {
+    fun appRoot(): AccessibilityNodeInfo? = runCatching {
         val active = rootInActiveWindow
         val activePkg = active?.packageName?.toString()
-        // JARVIS's own app windows only while its practice screen is open; its overlays (the Allow
-        // card, the orb) are never application windows, so they are never read or numbered.
         val own = { pkg: String? -> pkg == packageName && !Practice.active }
         if (active != null && !own(activePkg) && activeIsApp()) return active
         val top = runCatching {
@@ -92,15 +96,15 @@ class ControlService : AccessibilityService() {
         if (top?.packageName?.toString() != activePkg) {
             Diag.i("control: active window is ${activePkg ?: "none"}, reading the app ${top?.packageName ?: "none"}")
         }
-        return top ?: active
-    }
+        top ?: active
+    }.getOrNull()
 
     private fun activeIsApp(): Boolean = runCatching {
         windows.firstOrNull { it.isActive }?.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
     }.getOrDefault(true)
 
     /** Reads the app in front. Blocked apps come back without their contents. */
-    fun snapshot(): Snapshot? {
+    fun snapshot(): Snapshot? = runCatching {
         val root = appRoot() ?: return null
         val pkg = root.packageName?.toString().orEmpty()
         val label = runCatching {
@@ -114,29 +118,33 @@ class ControlService : AccessibilityService() {
         val nodes = mutableMapOf<Int, AccessibilityNodeInfo>()
         var more = false
         fun visit(node: AccessibilityNodeInfo, insideTappable: Boolean) {
-            if (!node.isVisibleToUser) return
-            if (node.isScrollable) more = true
-            val tappable = node.isClickable || node.isEditable || node.isCheckable
-            val own = ownLabel(node)
-            val include = when {
-                tappable -> true
-                own.isNotEmpty() && !insideTappable -> true
-                else -> false
-            }
-            if (include && elements.size < ScreenText.MAX_ELEMENTS) {
-                val text = own.ifEmpty { childText(node) }.ifEmpty { node.viewIdResourceName?.substringAfterLast('/').orEmpty() }
-                if (text.isNotEmpty() || node.isEditable) {
-                    val number = elements.size + 1
-                    elements += ScreenElement(number, role(node), text, if (node.isEditable) node.text?.toString().orEmpty() else "")
-                    nodes[number] = node
+            runCatching {
+                if (!node.isVisibleToUser) return
+                if (node.isScrollable) more = true
+                val tappable = node.isClickable || node.isEditable || node.isCheckable
+                val own = ownLabel(node)
+                val include = when {
+                    tappable -> true
+                    own.isNotEmpty() && !insideTappable -> true
+                    else -> false
+                }
+                if (include && elements.size < ScreenText.MAX_ELEMENTS) {
+                    val text = own.ifEmpty { childText(node) }.ifEmpty { node.viewIdResourceName?.substringAfterLast('/').orEmpty() }
+                    if (text.isNotEmpty() || node.isEditable) {
+                        val number = elements.size + 1
+                        elements += ScreenElement(number, role(node), text, if (node.isEditable) node.text?.toString().orEmpty() else "")
+                        nodes[number] = node
+                    }
+                }
+                for (i in 0 until node.childCount) {
+                    runCatching { node.getChild(i)?.let { visit(it, insideTappable || tappable) } }
                 }
             }
-            for (i in 0 until node.childCount) node.getChild(i)?.let { visit(it, insideTappable || tappable) }
         }
         visit(root, false)
         lastNodes = nodes
-        return Snapshot(pkg, label, elements, more || elements.size >= ScreenText.MAX_ELEMENTS)
-    }
+        Snapshot(pkg, label, elements, more || elements.size >= ScreenText.MAX_ELEMENTS)
+    }.getOrNull()
 
     fun node(number: Int): AccessibilityNodeInfo? = lastNodes[number]?.takeIf { it.refresh() }
 

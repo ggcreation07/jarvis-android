@@ -1,6 +1,7 @@
 package app.shilex.android.assistant
 
 import android.app.Application
+import android.content.Intent
 import android.os.PowerManager
 import androidx.lifecycle.AndroidViewModel
 import app.shilex.android.data.Settings
@@ -35,12 +36,12 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     val localPhase: StateFlow<LocalPhase> = local.phase
 
-    private val _wakeWord = MutableStateFlow(settings.wakeWord || settings.handsFree)
+    private val _wakeWord = MutableStateFlow(settings.wakeWord)
 
     /** The wake-word setting, live (Settings screen or the notification's Turn off). */
     val wakeWord: StateFlow<Boolean> = _wakeWord.asStateFlow()
     // Android holds preference listeners weakly, so keep this one referenced.
-    private val watcher = settings.watch { _wakeWord.value = settings.wakeWord || settings.handsFree }
+    private val watcher = settings.watch { _wakeWord.value = settings.wakeWord }
 
     override fun onCleared() {
         settings.unwatch(watcher)
@@ -137,7 +138,12 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         set(value) {
             settings.handsFree = value
             UsageStats.handsFree(getApplication(), value)
-            VoiceService.start(getApplication())
+            val app = getApplication<Application>()
+            if (!value && !settings.wakeWord) {
+                app.stopService(Intent(app, VoiceService::class.java))
+            } else {
+                VoiceService.start(app)
+            }
         }
 
     var analyticsConsent: Boolean?
@@ -175,8 +181,15 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Call while the screen is visible: turning it on starts the listening service. */
     fun setWakeWord(on: Boolean) {
-        Settings(getApplication()).wakeWord = on
-        VoiceService.start(getApplication())
+        val app = getApplication<Application>()
+        val s = Settings(app)
+        s.wakeWord = on
+        if (!on) s.handsFree = false
+        if (!on && !s.handsFree) {
+            app.stopService(Intent(app, VoiceService::class.java))
+        } else {
+            VoiceService.start(app)
+        }
     }
 
     private companion object {

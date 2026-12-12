@@ -107,12 +107,6 @@ class AssistActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        val running = VoiceSession.get(this).active || LocalTurn.get(this).active
-        if (running && FloatingOrb.allowed(this)) {
-            FloatingOrb.appVisible = false
-            FloatingOrb.sync(this)
-            finish()
-        }
     }
 
     private fun activateAssistant() {
@@ -142,11 +136,6 @@ class AssistActivity : ComponentActivity() {
             }
             local.start(fromWake = false) -> true
             else -> false
-        }
-        if (started && FloatingOrb.allowed(this)) {
-            FloatingOrb.appVisible = false
-            FloatingOrb.sync(this)
-            finish()
         }
     }
 }
@@ -227,7 +216,7 @@ private fun AssistBottomDock(
                     phase = phase,
                     level = level,
                     modifier = Modifier
-                        .size(96.dp)
+                        .size(140.dp)
                         .testTag("assist_bottom_orb")
                         .clickable(remember { MutableInteractionSource() }, indication = null) {
                             when {

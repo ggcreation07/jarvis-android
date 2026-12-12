@@ -79,6 +79,8 @@ class VoiceService : Service() {
                     handsFree = false
                 }
                 Diag.i("wake: turned off from the notification")
+                stopSelf()
+                return START_NOT_STICKY
             }
         }
         update()
