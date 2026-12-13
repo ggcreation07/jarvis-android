@@ -139,7 +139,6 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         musicAsked = false
         Diag.i("session: start (headphones=${headphonesConnected(app)})")
         talkOver.reset(newConversation = true)
-        VoiceService.start(app)
         FloatingOrb.sync(app)
         ControlService.instance?.overlay?.stopped = false
         lastActivity = SystemClock.elapsedRealtime()
@@ -164,7 +163,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                     stop("music playing")
                 } else if (SystemClock.elapsedRealtime() - lastActivity > IDLE_MS) {
                     stop("idle for 3 minutes")
-                    _state.update { it.copy(problem = VoiceService.IDLE_PROBLEM) }
+                    _state.update { it.copy(problem = "Stopped listening after 3 quiet minutes.") }
                 }
             }
         }
@@ -177,7 +176,6 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         if (wanted && lastActivity > startedAt) UsageStats.geminiDone(app, reason, SystemClock.elapsedRealtime() - startedAt)
         wanted = false
         wave.watch(false)
-        VoiceService.stop(app)
         FloatingOrb.sync(app)
         musicPause.resume()
         tools.reset()

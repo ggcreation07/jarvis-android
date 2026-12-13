@@ -93,7 +93,8 @@ fun ControlCard(modifier: Modifier = Modifier, showWhenOn: Boolean = false) {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Text(
-                "If the switch is grey: App info → ⋮ (top right) → Allow restricted settings, then try again.",
+                "If the switch is grey: App info → ⋮ (top right) → Allow restricted settings, then try again.\n" +
+                "On Vivo / Android 14+: If Accessibility turns off automatically, set Battery to Unrestricted and enable Autostart for JARVIS.",
                 color = Muted,
                 fontSize = 12.sp,
             )
