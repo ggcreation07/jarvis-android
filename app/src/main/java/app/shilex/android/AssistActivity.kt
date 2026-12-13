@@ -216,7 +216,7 @@ private fun AssistBottomDock(
                     phase = phase,
                     level = level,
                     modifier = Modifier
-                        .size(140.dp)
+                        .size(130.dp)
                         .testTag("assist_bottom_orb")
                         .clickable(remember { MutableInteractionSource() }, indication = null) {
                             when {

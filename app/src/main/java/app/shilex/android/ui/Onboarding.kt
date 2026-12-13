@@ -43,7 +43,7 @@ import app.shilex.android.assistant.Phase
 import app.shilex.android.wake.WakePhrase
 import app.shilex.android.wake.WakeWordModel
 
-private enum class Step { Welcome, Key, LocalCloud, Mic, Notify, Contacts, Wake, Control, Done }
+private enum class Step { Welcome, Key, LocalCloud, Mic, Notify, Contacts, Control, Done }
 
 /**
  * First run: welcome, the user's Gemini key (required), what runs where, the microphone,
@@ -100,32 +100,13 @@ fun Onboarding(assistant: AssistantViewModel, hasKey: Boolean, onFinished: () ->
                     Step.Mic -> MicStep(next)
                     Step.Notify -> NotifyStep(next)
                     Step.Contacts -> ContactsStep(next)
-                    Step.Wake -> Page("Hands-free", "Say \"${WakePhrase.PHRASE}\" instead of touching the phone. It listens on the phone only; nothing is sent until you say it.") {
-                        if (assistant.wakeWordAvailable && micAllowed()) {
-                            var on by remember { mutableStateOf(assistant.wakeWordOn) }
-                            Section(null) {
-                                SwitchRow("Wake word", "Uses a little battery while it waits.", on) {
-                                    on = it
-                                    assistant.setWakeWord(it)
-                                }
-                                if (assistant.voiceSamplesAvailable) VoiceSetupRow(assistant.voiceSaved, assistant::recordVoiceSample, assistant::saveVoice, assistant::forgetVoice)
-                            }
-                        } else {
-                            Text(
-                                if (assistant.wakeWordAvailable) "Allow the microphone first (Settings → Permissions)." else "Not in this build yet.",
-                                color = Muted,
-                            )
-                        }
-                        Spacer(Modifier.height(24.dp))
-                        Primary("Continue", next)
-                    }
                     Step.Control -> Page("Accessibility (optional)", "Lets ${Branding.ASSISTANT_NAME} read the screen and tap for you, e.g. press Play or fill in a message. You can turn it on later in Settings.") {
                         ControlCard(showWhenOn = true)
                         Spacer(Modifier.height(24.dp))
                         Primary("Continue", next)
                         TextButton(onClick = next, modifier = Modifier.fillMaxWidth()) { Text("Skip for now") }
                     }
-                    Step.Done -> Page("You're set", "Say \"${WakePhrase.PHRASE}\" or tap the mic. Settings has everything you chose here.") {
+                    Step.Done -> Page("You're set", "Tap the mic or use the Home button. Settings has everything you chose here.") {
                         Spacer(Modifier.height(16.dp))
                         Primary("Start", onFinished)
                     }

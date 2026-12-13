@@ -349,18 +349,6 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
 
     private fun onMicChunk(raw: ByteArray) {
         val pcm = talkOver.clean(raw)
-        // Without headphones the mic would hear the reply and answer itself.
-        val echoRisk = settings.halfDuplex && !headphonesConnected(app)
-        if (echoRisk && speaker.isAudible()) {
-            val voice = if (settings.talkOver) talkOver.duringReply(raw, pcm) else null
-            if (voice == null) {
-                mutedChunks++
-                return
-            }
-            interrupt("you talked over it")
-            voice.forEach(client::sendAudio)
-            return
-        }
         val level = pcmLevel(pcm)
         _level.value = loudness(level)
         if (level > loudest) loudest = level
