@@ -18,6 +18,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -44,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -71,51 +73,55 @@ class MiniMapActivity : ComponentActivity() {
     private var mode by mutableStateOf("driving")
     private var mapUrl by mutableStateOf("")
     private var inPip by mutableStateOf(false)
-    private var gpsOnly = false
+    private var gpsOnly by mutableStateOf(false)
     private var webView: WebView? = null
-
-    private val askLocation = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        if (gpsOnly) {
-            MiniMapWindow.refreshLocation(this)
-            finish()
-        } else {
-            reloadUrl()
-        }
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         readIntent(intent)
-        if (gpsOnly) {
-            askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-            return
-        }
-        if (!MiniMapWindow.hasLocationPermission(this)) {
-            askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-        }
         setContent {
-            ShilexTheme {
-                MiniMapScreen(
-                    destination = destination,
-                    mode = mode,
-                    url = mapUrl,
-                    inPip = inPip,
-                    canOverlay = MiniMapWindow.canShowOverlay(this),
-                    onEnterPip = ::enterSmallWindow,
-                    onOpenOverlaySettings = {
-                        startActivity(
-                            Intent(AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                    },
-                    onOpenFullMaps = {
-                        startActivity(MiniMapWindow.nativeNavigationIntent(this, destination, mode))
-                        finish()
-                    },
-                    onClose = { finish() },
-                    onWebViewCreated = { webView = it },
-                )
+            val askLocation = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+                if (gpsOnly) {
+                    MiniMapWindow.refreshLocation(this)
+                    finish()
+                } else {
+                    reloadUrl()
+                }
+            }
+            LaunchedEffect(gpsOnly) {
+                if (gpsOnly || !MiniMapWindow.hasLocationPermission(this@MiniMapActivity)) {
+                    askLocation.launch(
+                        arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION,
+                        ),
+                    )
+                }
+            }
+            if (!gpsOnly) {
+                ShilexTheme {
+                    MiniMapScreen(
+                        destination = destination,
+                        mode = mode,
+                        url = mapUrl,
+                        inPip = inPip,
+                        canOverlay = MiniMapWindow.canShowOverlay(this),
+                        onEnterPip = ::enterSmallWindow,
+                        onOpenOverlaySettings = {
+                            startActivity(
+                                Intent(AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        },
+                        onOpenFullMaps = {
+                            startActivity(MiniMapWindow.nativeNavigationIntent(this, destination, mode))
+                            finish()
+                        },
+                        onClose = { finish() },
+                        onWebViewCreated = { webView = it },
+                    )
+                }
             }
         }
     }
