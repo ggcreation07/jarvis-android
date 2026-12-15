@@ -61,6 +61,12 @@ object Instructions {
           app="whatsapp" or "business" when the user specifies, or ask if both exist).
           When Phone control (Accessibility) is on, JARVIS sends the WhatsApp message
           automatically; otherwise tell the user to tap Send. For SMS, the user taps Send.
+        - Maps & Directions: whenever the user says they want to go somewhere ("mujhe Pune
+          jana hai", "Airport ka rasta dikhao", "directions to Marine Drive", "map me set
+          karo"), call navigate_map right away with the place name (and travel mode if
+          mentioned). It sets directions and opens the map in a small floating window over
+          whichever screen the user is on. Only pass full_navigation=true if they ask for
+          full-screen Google Maps. If they say "map band karo" or "close map", call close_map.
         - Tickets: call book_tickets right away, with the movie if the user named one (if
           not, it shows what's playing). If it returns a screen,
           follow its steps there with the ui tools, reading out the shows you see so the

@@ -41,10 +41,24 @@ class ControlService : AccessibilityService() {
         runCatching {
             instance = this
             Diag.i("control: on")
+            val channelId = "jarvis_control_channel"
+            val channel = android.app.NotificationChannel(channelId, "JARVIS Accessibility", android.app.NotificationManager.IMPORTANCE_LOW)
+            getSystemService(android.app.NotificationManager::class.java).createNotificationChannel(channel)
+            val notification = androidx.core.app.NotificationCompat.Builder(this, channelId)
+                .setContentTitle("${app.shilex.android.Branding.ASSISTANT_NAME} Accessibility")
+                .setContentText("Phone control active")
+                .setSmallIcon(app.shilex.android.R.drawable.ic_notification)
+                .setOngoing(true)
+                .build()
+            androidx.core.app.ServiceCompat.startForeground(
+                this,
+                777,
+                notification,
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+            )
             androidx.core.content.ContextCompat.registerReceiver(
                 this, screenOff, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
             )
-            if (app.shilex.android.data.Settings(this).handsFree) app.shilex.android.assistant.VoiceService.start(this)
         }.onFailure { Diag.w("control: onServiceConnected error: ${it.message}") }
     }
 
@@ -66,6 +80,8 @@ class ControlService : AccessibilityService() {
             if (indicatorLazy.isInitialized()) indicator.hide()
             if (overlayLazy.isInitialized()) overlay.hideAll()
             if (numbersLazy.isInitialized()) numbers.hide()
+            app.shilex.android.orb.MiniMapWindow.hide()
+            stopForeground(STOP_FOREGROUND_REMOVE)
             Diag.i("control: off")
         }
         super.onDestroy()

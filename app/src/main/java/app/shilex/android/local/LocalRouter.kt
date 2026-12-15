@@ -39,6 +39,10 @@ sealed interface LocalCommand {
     data object TurnOff : LocalCommand
     /** Specific developer fact or opening the developer's Instagram profile. */
     data class Developer(val field: DeveloperField) : LocalCommand
+    /** Set directions to [destination] in the floating mini-map window. */
+    data class NavigateMap(val destination: String, val mode: String = "driving") : LocalCommand
+    /** Close the floating mini-map window. */
+    data object CloseMap : LocalCommand
 }
 
 enum class DeveloperField { Name, Nickname, SocialName, InstagramId, OpenInstagram }
@@ -72,7 +76,7 @@ object LocalRouter {
         if (s.isEmpty()) return null
         if (MORE.containsMatchIn(s)) return null // several requests or a message: Gemini's job
         return stop(s) ?: timer(s) ?: alarm(s) ?: torch(s) ?: volume(s) ?: mute(s) ?: media(s) ?: battery(s) ?: time(s)
-            ?: developer(s) ?: openApp(s)
+            ?: developer(s) ?: mapCommand(s) ?: openApp(s)
     }
 
     fun normalize(text: String): String {
@@ -224,6 +228,27 @@ object LocalRouter {
         return null
     }
 
+    private fun mapCommand(s: String): LocalCommand? {
+        if (s in MAP_CLOSES) return LocalCommand.CloseMap
+        val mode = when {
+            has(s, "walking", "walk", "paidal") -> "walking"
+            has(s, "bike", "scooter", "two wheeler") -> "two_wheeler"
+            has(s, "bus", "train", "metro", "transit") -> "transit"
+            else -> "driving"
+        }
+        val raw = MAP_NAV_PREFIX.matchEntire(s)?.groupValues?.get(2)
+            ?: MAP_JANA.matchEntire(s)?.groupValues?.get(1)
+            ?: MAP_RASTA.matchEntire(s)?.groupValues?.get(1)
+            ?: return null
+        val place = raw
+            .replace(Regex("\\b(by|on|se)\\s+(car|bike|scooter|walk|walking|bus|train|metro|foot|paidal)\\b"), "")
+            .replace(Regex("\\b(map\\s+(me|mein|par|pe)|direction\\s+set|directions\\s+set|rasta|route|dikhao|dikha|batao|set|lagao|open|kholo)\\b"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (place.isEmpty()) return null
+        return LocalCommand.NavigateMap(place, mode)
+    }
+
     private fun openApp(s: String): LocalCommand? {
         val name = OPEN_FIRST.matchEntire(s)?.groupValues?.get(2) ?: OPEN_LAST.matchEntire(s)?.groupValues?.get(1) ?: return null
         val clean = name.split(" ").filterNot { it in setOf("app", "the", "my", "mera", "meri", "application") }.joinToString(" ")
@@ -259,6 +284,10 @@ object LocalRouter {
     )
     private val MORE = Regex("\\b(and|aur|then|phir|message|msg|call|bhejo|send|search|whatsapp pe|on whatsapp)\\b.*\\b\\w+")
     private val NOT_APPS = setOf("timer", "alarm", "music", "torch", "flashlight", "song", "gaana")
+    private val MAP_CLOSES = setOf("close map", "close mini map", "hide map", "map band", "mini map band", "map close", "map hatao")
+    private val MAP_NAV_PREFIX = Regex("^(navigate to|directions? to|show directions? to|route to|show route to|take me to|go to|walk to|drive to|map for|map me|map mein)\\s+(.+)$")
+    private val MAP_JANA = Regex("^(?:mujhe|muje|humko|hamko|i want to go to)?\\s*(.+?)\\s+(?:jana hai|jaana hai|jana he|jaana he|le chalao)$")
+    private val MAP_RASTA = Regex("^(.+?)\\s+(?:ka rasta|ke liye rasta|ki direction|ka direction|ke liye direction|ka route|ke liye route)(?:\\s+.*)?$")
     private val OPEN_FIRST = Regex("^(open|launch|start|kholo|khol)\\s+(.+)$")
     private val OPEN_LAST = Regex("^(.+?)\\s+(kholo|khol|kholiye|open|chalu|chalao|start|launch)$")
 }

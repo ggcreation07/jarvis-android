@@ -12,6 +12,8 @@ import android.view.KeyEvent
 import app.shilex.android.Branding
 import app.shilex.android.Diag
 import app.shilex.android.control.ControlService
+import app.shilex.android.orb.MiniMapActivity
+import app.shilex.android.orb.MiniMapWindow
 import app.shilex.android.tools.AppMatch
 import app.shilex.android.tools.InfoTools
 import app.shilex.android.tools.InstalledApp
@@ -62,6 +64,11 @@ class LocalActions(private val context: Context) {
         is LocalCommand.TapLabel, LocalCommand.Help, LocalCommand.StopListening, LocalCommand.TurnOff,
         -> nav.run(command, heardFrom)
         is LocalCommand.Developer -> developerInfo(command.field)
+        is LocalCommand.NavigateMap -> openMiniMap(command.destination, command.mode)
+        LocalCommand.CloseMap -> {
+            MiniMapWindow.hide(context)
+            LocalResult("Map band kar diya.")
+        }
     }
 
     private fun setVolume(percent: Int): LocalResult {
@@ -169,6 +176,18 @@ class LocalActions(private val context: Context) {
         DeveloperField.OpenInstagram -> {
             val intent = InfoTools.developerInstagramIntent(context)
             if (start(intent)) LocalResult("Opening ${Branding.SOCIAL_NAME} on Instagram.") else LocalResult("", handOff = true)
+        }
+    }
+
+    private fun openMiniMap(destination: String, mode: String): LocalResult {
+        if (MiniMapWindow.show(context, destination, mode)) {
+            return LocalResult("${destination} ka direction small map window mein open kar diya.")
+        }
+        val fallback = MiniMapActivity.intent(context, destination, mode)
+        return if (start(fallback)) {
+            LocalResult("${destination} ka map open kar diya.")
+        } else {
+            LocalResult("", handOff = true)
         }
     }
 

@@ -29,4 +29,6 @@ val LocalCommand.label: String
         LocalCommand.StopListening -> "Stop listening"
         LocalCommand.TurnOff -> "Jarvis off"
         is LocalCommand.Developer -> "Developer"
+        is LocalCommand.NavigateMap -> "Directions: ${command.destination}"
+        LocalCommand.CloseMap -> "Close map"
     }

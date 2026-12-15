@@ -93,8 +93,12 @@ fun ControlCard(modifier: Modifier = Modifier, showWhenOn: Boolean = false) {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Text(
-                "If the switch is grey: App info → ⋮ (top right) → Allow restricted settings, then try again.\n" +
-                "On Vivo / Android 14+: If Accessibility turns off automatically, set Battery to Unrestricted and enable Autostart for JARVIS.",
+                "If the switch is grey: App info → ⋮ (top right) → Allow restricted settings, then try again.\n\n" +
+                "📱 VIVO / FUNTOUCH OS FIX (Important):\n" +
+                "Vivo phones automatically turn off Accessibility for sideloaded apps when cleaning RAM. To fix this permanently:\n" +
+                "1. Open Recent Apps (Overview screen), find JARVIS, tap the app icon/menu dropdown and select LOCK (Lock in memory).\n" +
+                "2. iManager (System Manager) → App Manager → Autostart → Turn ON for JARVIS.\n" +
+                "3. Settings → Apps → JARVIS → Battery → Unrestricted.",
                 color = Muted,
                 fontSize = 12.sp,
             )

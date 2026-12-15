@@ -144,24 +144,14 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         lastActivity = SystemClock.elapsedRealtime()
         startedAt = lastActivity
         connect()
+        if (!mic.start()) {
+            Diag.w("session: mic busy on start")
+        }
+        _state.update { it.copy(phase = Phase.Listening, problem = null) }
         watchdog = scope.launch {
-            var musicChecks = 0
-            var repaused = false
             while (isActive) {
                 delay(WATCH_MS)
-                // Music sounds like speech and keeps a session open forever. YouTube Music sometimes resumes by itself
-                // after pausing, so pause it once more; if it plays again the user wants it, so end and let "Hey Jarvis" listen.
-                musicChecks = if (musicPause.othersPlaying() && !speaker.isAudible(tailMs = 1_500)) musicChecks + 1 else 0
-                if (musicAsked) {
-                    musicChecks = 0
-                } else if (musicChecks >= 1 && !repaused) {
-                    repaused = true
-                    musicChecks = 0
-                    Diag.i("audio: music resumed by itself, pausing again")
-                    musicPause.pause()
-                } else if (musicChecks >= 2) {
-                    stop("music playing")
-                } else if (SystemClock.elapsedRealtime() - lastActivity > IDLE_MS) {
+                if (SystemClock.elapsedRealtime() - lastActivity > IDLE_MS) {
                     stop("idle for 3 minutes")
                     _state.update { it.copy(problem = "Stopped listening after 3 quiet minutes.") }
                 }
@@ -255,11 +245,6 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             LiveEvent.SetupComplete -> {
                 Diag.i("socket: ready in ${SystemClock.elapsedRealtime() - connectAt} ms")
                 retries = 0
-                if (!mic.start()) {
-                    stop("mic busy")
-                    _state.update { it.copy(problem = "Another app is using the microphone.") }
-                    return
-                }
                 _state.update { it.copy(phase = Phase.Listening) }
                 pendingText?.let {
                     pendingText = null

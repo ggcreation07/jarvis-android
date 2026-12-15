@@ -132,4 +132,27 @@ class LocalRouterTest {
         )
         check(OpenApp("instagram"), "open instagram", "instagram kholo")
     }
+
+    @Test
+    fun mapDirectionsAndCloseMap() {
+        check(
+            LocalCommand.NavigateMap("mumbai airport", "driving"),
+            "navigate to mumbai airport",
+            "directions to mumbai airport",
+            "mujhe mumbai airport jana hai",
+            "mumbai airport ka rasta dikhao",
+            "mumbai airport ke liye rasta batao",
+        )
+        check(
+            LocalCommand.NavigateMap("india gate", "walking"),
+            "walk to india gate",
+        )
+        check(
+            LocalCommand.CloseMap,
+            "close map",
+            "close mini map",
+            "map band karo",
+            "hide map",
+        )
+    }
 }

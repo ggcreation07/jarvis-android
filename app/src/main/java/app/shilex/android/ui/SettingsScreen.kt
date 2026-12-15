@@ -1,5 +1,6 @@
 package app.shilex.android.ui
 
+import android.Manifest
 import android.app.role.RoleManager
 import android.content.Intent
 import android.net.Uri
@@ -35,6 +36,7 @@ import app.shilex.android.data.Settings as AppSettings
 import app.shilex.android.memory.MemoryStore
 import app.shilex.android.notify.NotificationWatch
 import app.shilex.android.orb.FloatingOrb
+import app.shilex.android.orb.MiniMapWindow
 import app.shilex.android.wake.WakePhrase
 import app.shilex.android.wake.WakeWordModel
 
@@ -234,6 +236,38 @@ fun SettingsScreen(assistant: AssistantViewModel) {
 
         Section("Permissions") {
             ControlCard(Modifier.padding(vertical = 8.dp), showWhenOn = true)
+            var locationOn by remember { mutableStateOf(MiniMapWindow.hasLocationPermission(context)) }
+            val askLocation = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+                locationOn = MiniMapWindow.hasLocationPermission(context)
+            }
+            LifecycleResumeEffect(Unit) {
+                locationOn = MiniMapWindow.hasLocationPermission(context)
+                onPauseOrDispose { }
+            }
+            InfoRow(
+                "Location (Mini Map)",
+                if (locationOn) {
+                    "Allowed. Directions in the small floating map start from your live GPS location."
+                } else {
+                    "Allow GPS so JARVIS can set live directions from your current location in the small map window."
+                },
+            ) {
+                if (!locationOn) {
+                    TextButton(
+                        modifier = Modifier.testTag("location_permission_button"),
+                        onClick = {
+                            askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                        },
+                    ) { Text("Allow") }
+                } else {
+                    TextButton(onClick = {
+                        context.startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }) { Text("Open") }
+                }
+            }
             InfoRow("Background running", if (batteryExempt) "Allowed. The phone won't stop the wake word." else "The phone may stop the wake word to save battery. Allow ${Branding.ASSISTANT_NAME} under Battery → Unrestricted.") {
                 TextButton(onClick = { open(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS) }) { Text("Open") }
             }
