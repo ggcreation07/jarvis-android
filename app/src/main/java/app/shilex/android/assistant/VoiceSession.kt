@@ -15,6 +15,7 @@ import app.shilex.android.audio.headphonesConnected
 import app.shilex.android.audio.pcmLevel
 import app.shilex.android.data.KeyCheckResult
 import app.shilex.android.data.KeyVault
+import app.shilex.android.data.Network
 import app.shilex.android.data.Settings
 import app.shilex.android.data.UsageStats
 import app.shilex.android.data.checkGeminiKey
@@ -22,6 +23,7 @@ import app.shilex.android.live.LiveClient
 import app.shilex.android.live.LiveEvent
 import app.shilex.android.learn.Habits
 import app.shilex.android.live.LiveProtocol
+import app.shilex.android.local.LocalTurn
 import app.shilex.android.orb.FloatingOrb
 import app.shilex.android.task.TaskTracker
 import kotlinx.coroutines.CoroutineScope
@@ -50,8 +52,8 @@ data class UiState(
 )
 
 /**
- * Voice session: mic → Gemini Live → speaker, with reconnects and an idle timeout. One per
- * process, so it keeps running in VoiceService after the user leaves the app.
+ * Voice session: mic → Gemini Live → speaker, with seamless reconnects and continuous background
+ * operation via [VoiceService] until the user explicitly stops it.
  */
 class VoiceSession private constructor(private val app: Application) : LiveClient.Listener {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -88,6 +90,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     val level: StateFlow<Float> = _level.asStateFlow()
 
     @Volatile private var wanted = false; @Volatile private var startedAt = 0L
+    @Volatile private var socketReady = false
     @Volatile private var musicAsked = false // a tool started music: don't pause it again
     @Volatile private var pendingText: String? = null
 
@@ -96,7 +99,15 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     @Volatile private var resumeHandle: String? = null
     @Volatile private var droppingReply = false
     @Volatile private var lastActivity = 0L
-    private var retries = 0; private var watchdog: Job? = null
+    private var retries = 0
+    private var reconnectJob: Job? = null
+    private var micRetryJob: Job? = null
+
+    // Holds opening speech spoken while the WebSocket finishes SetupComplete so it isn't lost
+    // or sent prematurely before Gemini is ready.
+    private val preRollLock = Any()
+    private val preRoll = ArrayDeque<ByteArray>()
+    private var preRollHasSpeech = false
 
     // Timings for the diagnostic log (never the words themselves).
     private var connectAt = 0L
@@ -126,37 +137,33 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     fun start(firstText: String? = null) {
         // Typed during a session (floating orb): send now, or once connected.
         if (wanted && firstText != null) return tools.userSpoke(firstText).also {
-            if (_state.value.phase == Phase.Connecting) pendingText = firstText else client.send(LiveProtocol.userTextMessage(firstText))
+            if (!socketReady || _state.value.phase == Phase.Connecting) pendingText = firstText else client.send(LiveProtocol.userTextMessage(firstText))
         }
         pendingText = firstText
-        // Music playing would drown the user's voice; it resumes when the session ends.
+        // Stop any local speech turn first so nothing else holds the microphone.
+        if (LocalTurn.get(app).active) LocalTurn.get(app).stop()
+        // Music playing is allowed concurrently (MusicPause is a no-op).
         musicPause.pause()
         if (wanted) return
         wanted = true
+        socketReady = false
         retries = 0
         resumeHandle = null
+        clearPreRoll()
+        reconnectJob?.cancel()
+        micRetryJob?.cancel()
         resetTurnLog()
         musicAsked = false
         Diag.i("session: start (headphones=${headphonesConnected(app)})")
         talkOver.reset(newConversation = true)
+        // Start the microphone foreground service while in foreground so background listening never stops.
+        VoiceService.start(app)
         FloatingOrb.sync(app)
         ControlService.instance?.overlay?.stopped = false
         lastActivity = SystemClock.elapsedRealtime()
         startedAt = lastActivity
         connect()
-        if (!mic.start()) {
-            Diag.w("session: mic busy on start")
-        }
-        _state.update { it.copy(phase = Phase.Listening, problem = null) }
-        watchdog = scope.launch {
-            while (isActive) {
-                delay(WATCH_MS)
-                if (SystemClock.elapsedRealtime() - lastActivity > IDLE_MS) {
-                    stop("idle for 3 minutes")
-                    _state.update { it.copy(problem = "Stopped listening after 3 quiet minutes.") }
-                }
-            }
-        }
+        ensureMicStarted()
     }
 
     /** Ends the session; [reason] goes to the diagnostic log. */
@@ -165,32 +172,31 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         // One Gemini conversation in which the user was heard counts as one task (opt-in usage counts).
         if (wanted && lastActivity > startedAt) UsageStats.geminiDone(app, reason, SystemClock.elapsedRealtime() - startedAt)
         wanted = false
+        socketReady = false
+        clearPreRoll()
+        reconnectJob?.cancel()
+        reconnectJob = null
+        micRetryJob?.cancel()
+        micRetryJob = null
         wave.watch(false)
         FloatingOrb.sync(app)
         musicPause.resume()
         tools.reset()
         ControlService.instance?.overlay?.cancelPending()
-        watchdog?.cancel()
         mic.stop()
         client.close()
         speaker.flush()
         transcript.endTurn()
+        VoiceService.stop(app)
         _state.update { it.copy(phase = Phase.Off) }
         _level.value = 0f
     }
 
     private fun loudness(level: Int) = (level / LOUD_LEVEL).coerceIn(0f, 1f)
 
-    /** Ends the session once the reply in progress has been spoken. */
+    /** Keep listening even after music starts; the user decides when to stop JARVIS. */
     private fun endAfterReply() {
         musicAsked = true
-        scope.launch {
-            delay(300)
-            while (speaker.isAudible(tailMs = 0) || _state.value.phase == Phase.Connecting) delay(100)
-            if (wanted) {
-                stop("music started")
-            }
-        }
     }
 
     /** Tap while it speaks: silence the rest of this reply. */
@@ -207,7 +213,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     fun permissionAnswered(granted: Boolean) {
         val permission = _state.value.permissionNeeded ?: return
         _state.update { it.copy(permissionNeeded = null) }
-        if (wanted) client.send(LiveProtocol.appNoteMessage(ToolRunner.permissionNote(permission, granted)))
+        if (wanted && socketReady) client.send(LiveProtocol.appNoteMessage(ToolRunner.permissionNote(permission, granted)))
     }
 
     fun micUnavailable() {
@@ -215,13 +221,41 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         _state.update { it.copy(problem = "The microphone is needed to talk. Allow it in the app's settings.") }
     }
 
+    private fun ensureMicStarted() {
+        if (!wanted) return
+        if (mic.start()) return
+        Diag.w("session: mic busy, retrying shortly")
+        micRetryJob?.cancel()
+        micRetryJob = scope.launch {
+            var attempts = 0
+            while (isActive && wanted && attempts < MIC_RETRY_LIMIT) {
+                delay(MIC_RETRY_MS)
+                attempts++
+                if (mic.start()) {
+                    Diag.i("session: mic acquired on retry $attempts")
+                    return@launch
+                }
+            }
+            if (wanted) Diag.w("session: mic still busy after $attempts retries")
+        }
+    }
+
+    private fun clearPreRoll() = synchronized(preRollLock) {
+        preRoll.clear()
+        preRollHasSpeech = false
+    }
+
     private fun connect() {
         val key = vault.read(KeyVault.GEMINI_KEY)
         if (key == null) {
             wanted = false
+            socketReady = false
+            VoiceService.stop(app)
+            FloatingOrb.sync(app)
             _state.update { it.copy(hasKey = false, phase = Phase.Off) }
             return
         }
+        socketReady = false
         _state.update { it.copy(phase = Phase.Connecting, problem = null) }
         connectAt = SystemClock.elapsedRealtime()
         Diag.i("socket: connecting (try ${retries + 1}, resume=${resumeHandle != null}, model=${settings.model})")
@@ -241,11 +275,21 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     }
 
     override fun onEvent(event: LiveEvent) {
+        if (!wanted) return
         when (event) {
             LiveEvent.SetupComplete -> {
                 Diag.i("socket: ready in ${SystemClock.elapsedRealtime() - connectAt} ms")
                 retries = 0
-                _state.update { it.copy(phase = Phase.Listening) }
+                ensureMicStarted()
+                val buffered = synchronized(preRollLock) {
+                    val out = if (preRollHasSpeech) preRoll.toList() else emptyList()
+                    preRoll.clear()
+                    preRollHasSpeech = false
+                    socketReady = true
+                    out
+                }
+                buffered.forEach { client.sendAudio(it) }
+                _state.update { it.copy(phase = Phase.Listening, problem = null) }
                 pendingText?.let {
                     pendingText = null
                     client.send(LiveProtocol.userTextMessage(it))
@@ -307,6 +351,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             is LiveEvent.ResumeHandle -> resumeHandle = event.handle
             LiveEvent.GoAway -> if (wanted) {
                 Diag.i("socket: server asked to reconnect")
+                socketReady = false
                 client.close()
                 connect()
             }
@@ -314,31 +359,76 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     }
 
     override fun onClosed(problem: String?) {
-        mic.stop()
-        if (!wanted) return
-        if (retries < MAX_RETRIES) {
-            retries++
-            Diag.w("socket: lost, retry $retries of $MAX_RETRIES")
-            scope.launch {
-                delay(1_000L * retries)
-                if (wanted) connect()
+        socketReady = false
+        if (!wanted) {
+            mic.stop()
+            return
+        }
+        if (isFatalConfigProblem(problem)) {
+            Diag.w("socket: fatal config error ($problem)")
+            stop("config error")
+            _state.update { it.copy(problem = problem) }
+            return
+        }
+        val cleanReset = problem == "Gemini ended the session."
+        retries = if (cleanReset) 0 else retries + 1
+        val waitMs = if (cleanReset) 300L else (1_000L * retries).coerceAtMost(MAX_RETRY_DELAY_MS)
+        Diag.w("socket: lost (${problem ?: "closed"}), reconnecting in $waitMs ms (try $retries)")
+        _state.update { it.copy(phase = Phase.Connecting) }
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            delay(waitMs)
+            while (isActive && wanted && !Network.online(app)) {
+                delay(OFFLINE_WAIT_MS)
             }
-        } else {
-            Diag.w("socket: giving up after $MAX_RETRIES retries")
-            stop("connection lost")
-            _state.update { it.copy(problem = problem ?: "Lost the connection to Gemini.") }
+            if (isActive && wanted) {
+                if (retries > 2) resumeHandle = null // stale resume handle: open a fresh session
+                connect()
+            }
         }
     }
 
+    private fun isFatalConfigProblem(problem: String?): Boolean {
+        val p = problem?.lowercase() ?: return false
+        return "rejected the key" in p || "model wasn't found" in p
+    }
+
     private fun onMicChunk(raw: ByteArray) {
+        if (!wanted) return
         val pcm = talkOver.clean(raw)
         val level = pcmLevel(pcm)
+        val audible = speaker.isAudible()
+        // Prevent speaker echo from feeding back into Gemini and cutting off JARVIS's own reply.
+        if (audible && !headphonesConnected(app) && settings.halfDuplex) {
+            if (settings.talkOver && talkOver.available) {
+                val cut = talkOver.duringReply(raw, pcm)
+                if (cut == null) {
+                    mutedChunks++
+                    return
+                }
+                interrupt("talk-over")
+                if (socketReady) cut.forEach(client::sendAudio)
+                return
+            }
+            mutedChunks++
+            return
+        }
         _level.value = loudness(level)
         if (level > loudest) loudest = level
         if (!replyStarted && level >= VOICE_LEVEL) {
             val now = SystemClock.elapsedRealtime()
             voiceAt = now
             lastActivity = now
+        }
+        if (!socketReady) {
+            synchronized(preRollLock) {
+                if (!socketReady) {
+                    if (preRoll.size >= PRE_ROLL_CHUNKS) preRoll.removeFirst()
+                    preRoll.addLast(pcm)
+                    if (level >= VOICE_LEVEL) preRollHasSpeech = true
+                    return
+                }
+            }
         }
         client.sendAudio(pcm)
     }
@@ -363,10 +453,12 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     }
 
     companion object {
-        private const val MAX_RETRIES = 5
-        private const val IDLE_MS = 10 * 60_000L
+        private const val MAX_RETRY_DELAY_MS = 12_000L
+        private const val OFFLINE_WAIT_MS = 2_000L
+        private const val MIC_RETRY_MS = 350L
+        private const val MIC_RETRY_LIMIT = 15
+        private const val PRE_ROLL_CHUNKS = 25 // up to 2.5 s while SetupComplete finishes
         private const val LOUD_LEVEL = 3_000f // a clear voice near the phone
-        private const val WATCH_MS = 3_000L
 
         @Volatile private var instance: VoiceSession? = null
 

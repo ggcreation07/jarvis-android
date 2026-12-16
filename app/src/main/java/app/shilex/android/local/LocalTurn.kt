@@ -46,7 +46,8 @@ class LocalTurn private constructor(private val context: Context) {
     private val personal = Personal(context, main, actions)
     private val briefer = app.shilex.android.notify.Briefer(context)
     private val wifi = WifiOffer(context, main, { reply(it) }, { handOff(it) })
-    private val window = ListenWindow({ settings.listenSeconds * 1000L }, SystemClock::elapsedRealtime)
+    // Keep listening continuously until the user explicitly stops JARVIS.
+    private val window = ListenWindow({ 0L }, SystemClock::elapsedRealtime)
     private val expire = Runnable { listener.close().also { windowClosed() } }
     private var kind: String? = null
     private var freshNext = true
@@ -179,8 +180,8 @@ class LocalTurn private constructor(private val context: Context) {
     private fun next(step: ListenWindow.Next) {
         when (step) {
             is ListenWindow.Next.Rearm -> kind?.let { k -> main.postDelayed({ if (active) listen(k) }, step.afterMs) } ?: finish()
-            ListenWindow.Next.Expire -> windowClosed()
-            ListenWindow.Next.GiveUp -> reply(LocalResult("I can't hear you right now. Say Hey Jarvis to try again.")).also { endAfterReply = true }
+            ListenWindow.Next.Expire -> kind?.let { k -> main.postDelayed({ if (active) listen(k) }, ListenWindow.REARM_MS) } ?: finish()
+            ListenWindow.Next.GiveUp -> kind?.let { k -> main.postDelayed({ if (active) listen(k) }, 2_000L) } ?: finish()
         }
     }
 
@@ -274,7 +275,7 @@ class LocalTurn private constructor(private val context: Context) {
             return
         }
         if (locked && !LockedUse.allows(command)) return unlockFirst()
-        if (command in ENDS || command is LocalCommand.PlayVideo || command == LocalCommand.SkipAd || command == LocalCommand.Media(MediaKey.Play)) endAfterReply = true
+        if (command in ENDS) endAfterReply = true
         // A number the recogniser isn't sure about ("3" or "13"?) is asked again, never guessed.
         if (command is LocalCommand.TapNumber && LocalRouter.unsureNumber(texts)) {
             Diag.i("local: number unclear, asking again")

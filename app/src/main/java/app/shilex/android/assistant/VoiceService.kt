@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import app.shilex.android.control.ControlSession
 import app.shilex.android.control.LockScreen
@@ -54,6 +55,7 @@ class VoiceService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var wake: WakeListener
     private var foreground = false
+    private var wakeLock: PowerManager.WakeLock? = null
 
     // Voice setup records with its own mic; the wake listener waits meanwhile.
     @Volatile private var setupActive = false
@@ -79,23 +81,26 @@ class VoiceService : Service() {
                     handsFree = false
                 }
                 Diag.i("wake: turned off from the notification")
+                releaseWakeLock()
                 stopSelf()
                 return START_NOT_STICKY
             }
         }
         update()
-        return START_NOT_STICKY
+        val active = VoiceSession.get(this).active || LocalTurn.get(this).active
+        return if (active) START_STICKY else START_NOT_STICKY
     }
 
     override fun onDestroy() {
         _wakeState.value = WakeState.Off
         wake.stop()
+        releaseWakeLock()
         scope.cancel()
         if (instance === this) instance = null
         super.onDestroy()
     }
 
-    /** Session running → session mode; else wake word if it's on; else stop. */
+    /** Session running → stay foreground with wake lock until user stops; else stop cleanly. */
     fun update() {
         if (setupActive) {
             wake.stop()
@@ -103,21 +108,30 @@ class VoiceService : Service() {
         }
         if (VoiceSession.get(this).active || LocalTurn.get(this).active) {
             wake.stop()
+            acquireWakeLock()
             show(sessionNotification())
             return
         }
-        if (wakeWordWanted(this)) {
-            show(wakeNotification(wake.state.value))
-            // Let the session's mic close before the wake listener opens its own.
-            main.postDelayed({
-                // Checked again: "microphone off" or a new turn may have come in meanwhile.
-                val still = wakeWordWanted(this) && !VoiceSession.get(this).active && !LocalTurn.get(this).active && !setupActive
-                if (still && !wake.start()) Diag.w("wake: couldn't start")
-            }, MIC_HANDOVER_MS)
-            return
-        }
         wake.stop()
+        releaseWakeLock()
         stopSelf()
+    }
+
+    private fun acquireWakeLock() {
+        runCatching {
+            val lock = wakeLock ?: getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jarvis:voice_session")
+                .apply { setReferenceCounted(false) }
+                .also { wakeLock = it }
+            if (!lock.isHeld) lock.acquire()
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            wakeLock?.takeIf { it.isHeld }?.release()
+        }
+        wakeLock = null
     }
 
     private fun onWake() {
@@ -247,10 +261,8 @@ class VoiceService : Service() {
 
         @Volatile private var instance: VoiceService? = null
 
-        fun wakeWordWanted(context: Context): Boolean =
-            Settings(context).let { it.wakeWord || it.handsFree } &&
-                WakeEngine.available(context) &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        /** Wake word is disabled; VoiceService runs only for active user-started sessions. */
+        fun wakeWordWanted(context: Context): Boolean = false
 
         /**
          * Starts the service, or updates it if it's already running. A fresh start must

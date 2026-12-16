@@ -109,6 +109,11 @@ class AssistActivity : ComponentActivity() {
         super.onResume()
     }
 
+    override fun onStop() {
+        super.onStop()
+        FloatingOrb.sync(this)
+    }
+
     private fun activateAssistant() {
         val micAllowed = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (!micAllowed) return

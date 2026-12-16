@@ -20,11 +20,14 @@ class LiveClient(private val http: OkHttpClient) {
     }
 
     @Volatile private var socket: WebSocket? = null
+    @Volatile private var ready = false
+
+    val isReady: Boolean get() = ready && socket != null
 
     fun connect(apiKey: String, setup: LiveProtocol.Setup, listener: Listener) {
         close()
         LiveModels.refreshIfDue(http, apiKey)
-        var ready = false
+        ready = false
         // The key goes in a header, not the URL, so it never shows up in logs.
         val request = Request.Builder()
             .url(URL)
@@ -32,15 +35,16 @@ class LiveClient(private val http: OkHttpClient) {
             .build()
         socket = http.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (socket !== webSocket) return
                 webSocket.send(LiveProtocol.setupMessage(setup))
             }
 
-            override fun onMessage(webSocket: WebSocket, text: String) = deliver(text)
+            override fun onMessage(webSocket: WebSocket, text: String) = deliver(webSocket, text)
 
-            override fun onMessage(webSocket: WebSocket, bytes: ByteString) = deliver(bytes.utf8())
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) = deliver(webSocket, bytes.utf8())
 
-            private fun deliver(text: String) {
-                if (socket == null) return
+            private fun deliver(webSocket: WebSocket, text: String) {
+                if (socket !== webSocket) return
                 val events = LiveProtocol.parse(text)
                 if (!ready && LiveEvent.SetupComplete in events) {
                     ready = true
@@ -55,37 +59,44 @@ class LiveClient(private val http: OkHttpClient) {
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (socket !== webSocket) return
+                val wasReady = ready
                 socket = null
+                ready = false
                 Diag.w("socket closed by server: code=$code reason=${Diag.clean(reason)}")
-                if (!ready && code != 1000) LiveModels.failed(setup.model)
+                if (!wasReady && code != 1000) LiveModels.failed(setup.model)
                 listener.onClosed(LiveProtocol.describeClose(code, reason))
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (socket !== webSocket) return
+                val wasReady = ready
                 socket = null
+                ready = false
                 Diag.w(
                     "socket failed: ${t.javaClass.simpleName} ${Diag.clean(t.message)} " +
                         "http=${response?.code ?: "-"} ${Diag.clean(response?.message)}",
                 )
                 // A refused model (HTTP 4xx) moves to the next one; a network drop doesn't.
-                if (!ready && response?.code in MODEL_REFUSED) LiveModels.failed(setup.model)
+                if (!wasReady && response?.code in MODEL_REFUSED) LiveModels.failed(setup.model)
                 listener.onClosed(LiveProtocol.describeClose(response?.code ?: -1, response?.message.orEmpty()))
             }
         })
     }
 
     fun send(message: String) {
+        if (!ready) return
         socket?.send(message)
     }
 
     fun sendAudio(pcm: ByteArray) {
+        if (!ready) return
         socket?.send(LiveProtocol.audioMessage(pcm))
     }
 
     fun close() {
         val current = socket ?: return
         socket = null
+        ready = false
         current.close(1000, null)
     }
 

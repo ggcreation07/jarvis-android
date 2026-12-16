@@ -8,7 +8,7 @@ import android.speech.tts.TextToSpeech
  * replies and read-out messages). Only JARVIS gets quieter; videos and music keep their volume.
  */
 object VoiceVolume {
-    const val LEVEL = 0.3f
+    const val LEVEL = 0.85f
 
     /** Pass to [TextToSpeech.speak] so the phone's built-in voice uses [LEVEL]. */
     fun ttsParams(): Bundle = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, LEVEL) }

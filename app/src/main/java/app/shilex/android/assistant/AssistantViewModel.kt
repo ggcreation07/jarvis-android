@@ -116,10 +116,14 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     /** The mic button: Gemini with a key; without one, a phone-only command turn. */
     fun start() {
         if (!state.value.hasKey && local.start()) return
+        if (local.active) local.stop()
         session.start()
     }
 
-    fun stop() = session.stop("Stop button")
+    fun stop() {
+        session.stop("Stop button")
+        local.stop()
+    }
 
     fun interrupt() = session.interrupt()
 
