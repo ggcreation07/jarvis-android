@@ -142,6 +142,9 @@ class LocalRouterTest {
             "mujhe mumbai airport jana hai",
             "mumbai airport ka rasta dikhao",
             "mumbai airport ke liye rasta batao",
+            "mumbai airport ki location laga do",
+            "location laga do mumbai airport",
+            "google map me mumbai airport lagao",
         )
         check(
             LocalCommand.NavigateMap("india gate", "walking"),
@@ -152,7 +155,53 @@ class LocalRouterTest {
             "close map",
             "close mini map",
             "map band karo",
+            "google map band karo",
+            "navigation band karo",
             "hide map",
         )
+    }
+
+    @Test
+    fun callAndMessageCommands() {
+        check(
+            LocalCommand.CallControl(accept = true),
+            "call uthao",
+            "call utha lo",
+            "answer call",
+            "answer the call",
+            "pick up call",
+            "call pick karo",
+            "phone uthao",
+        )
+        check(
+            LocalCommand.CallControl(accept = false),
+            "call cut karo",
+            "call kaat do",
+            "reject call",
+            "decline call",
+            "end call",
+            "hang up",
+            "phone cut karo",
+        )
+        check(
+            LocalCommand.ReadMessage,
+            "message padho",
+            "read message",
+            "read the message",
+            "message sunao",
+            "kya message aaya hai",
+            "kiska message aaya",
+        )
+        check(
+            LocalCommand.ReplyMessage("main 5 minute me aa raha hu"),
+            "reply karo main 5 minute me aa raha hu",
+            "Hey Jarvis, reply karo main 5 minute me aa raha hu",
+        )
+        check(
+            LocalCommand.ReplyMessage("ok coming"),
+            "reply ok coming",
+        )
+        assertNull(LocalRouter.match("call mom"))
+        assertNull(LocalRouter.match("open WhatsApp and message Rahul I'm late"))
     }
 }

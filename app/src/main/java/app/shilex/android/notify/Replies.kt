@@ -45,6 +45,15 @@ object Replies {
         }?.key
     }
 
+    /** Most recent fresh notification reply id, for "reply karo ..." without repeating the sender's name. */
+    @Synchronized
+    fun latestId(now: Long = System.currentTimeMillis()): Int? =
+        targets.entries.lastOrNull { (_, t) -> now - t.at < FRESH_MS }?.key
+
+    /** Returns target info (sender, app) for [id], or null if no longer cached. */
+    @Synchronized
+    fun targetInfo(id: Int): Pair<String, String>? = targets[id]?.let { it.who to it.app }
+
     /** "Mom" matches "Mom", and "rahul" matches "Rahul Sharma" (whole words). */
     fun sameName(who: String, wanted: String): Boolean =
         who == wanted || who.split(Regex("\\s+")).containsAll(wanted.split(Regex("\\s+")))

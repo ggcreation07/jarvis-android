@@ -1,10 +1,10 @@
 package app.shilex.android.tools
 
-import app.shilex.android.orb.MiniMapActivity
-import app.shilex.android.orb.MiniMapWindow
+import app.shilex.android.control.ControlService
+import app.shilex.android.control.GoogleMapsPip
 import org.json.JSONObject
 
-/** Voice-triggered directions in a floating mini-map window over any screen. */
+/** Voice-triggered Google Maps turn-by-turn navigation that shrinks directly into Google Maps's PiP small window. */
 object MapTools {
     fun all(): List<PhoneTool> = listOf(NavigateMap, CloseMap)
 
@@ -13,11 +13,11 @@ object MapTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Sets directions to a place and opens the map in a small floating window over any screen on the phone. " +
-                "Use whenever the user says they want to go somewhere, asks for directions, route, rasta, or navigation to a place.",
+            "Sets directions in Google Maps and automatically puts Google Maps into its small floating Picture-in-Picture (PiP) window, " +
+                "without leaving Google Maps in full screen. Use whenever the user asks for directions, route, rasta, navigation, or location to go somewhere.",
             Schema.string("destination", "Destination place name or address, e.g. Pune Railway Station, India Gate, nearest petrol pump.", required = true),
             Schema.string("mode", "Travel mode: driving, two_wheeler, walking, or transit. Defaults to driving.", choices = listOf("driving", "two_wheeler", "walking", "transit")),
-            Schema.boolean("full_navigation", "Set true only if the user explicitly asks to open full-screen Google Maps navigation instead of the small floating window."),
+            Schema.boolean("full_navigation", "Set true only if the user explicitly asks to keep Google Maps open in full screen instead of the small window."),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
@@ -25,26 +25,34 @@ object MapTools {
             if (destination.isEmpty()) {
                 return Results.failed("no_destination", "Ask the user where they want to go.")
             }
-            val mode = MiniMapWindow.normalizeMode(args.text("mode"))
+            val mode = GoogleMapsPip.normalizeMode(args.text("mode"))
             val fullNav = args.optBoolean("full_navigation", false)
-            if (fullNav) {
-                MiniMapWindow.hide(host.context)
-                val intent = MiniMapWindow.nativeNavigationIntent(host.context, destination, mode)
-                return host.openApp(intent, "Google Maps", "Starting Google Maps navigation to $destination after you speak.")
+            val intent = GoogleMapsPip.navigationIntent(host.context, destination, mode)
+
+            if (fullNav || mode == "transit") {
+                return host.openApp(intent, "Google Maps", "Opening Google Maps directions to $destination after you speak.")
             }
-            if (MiniMapWindow.show(host.context, destination, mode)) {
-                val gpsNote = if (MiniMapWindow.hasLocationPermission(host.context)) {
-                    ""
-                } else {
-                    " They can tap Allow GPS on the mini map for live starting location."
-                }
-                return Results.done("Opened directions to $destination (${MiniMapWindow.modeLabel(mode)}) in a small floating map window on screen.$gpsNote")
+
+            val returnTo = GoogleMapsPip.captureReturnTarget(host.context)
+            val hasControl = ControlService.instance != null
+            val doneNote = if (hasControl) {
+                "Starting Google Maps navigation to $destination (${GoogleMapsPip.modeLabel(mode)}) and shrinking Google Maps into its small PiP window automatically after you speak."
+            } else {
+                "Opening Google Maps navigation to $destination (${GoogleMapsPip.modeLabel(mode)}). Tell the user that Phone control (Accessibility) is off, so they can press Home once to put Google Maps into its small window (or turn on Phone control for automatic small-window mode)."
             }
-            val fallback = MiniMapActivity.intent(host.context, destination, mode)
+
             return host.openApp(
-                fallback,
-                "Mini Map",
-                "Opening directions to $destination in a small map window after you speak.",
+                intent,
+                "Google Maps",
+                doneNote,
+                then = if (hasControl) {
+                    {
+                        GoogleMapsPip.shrinkToPip(host.context, returnTo, mode)
+                        null
+                    }
+                } else {
+                    null
+                },
             )
         }
     }
@@ -54,15 +62,20 @@ object MapTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Closes the small floating map window if it is currently open on screen.",
+            "Stops and closes active Google Maps navigation / PiP small window.",
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
-            if (!MiniMapWindow.isShowing) {
-                return Results.done("The mini map window is already closed.")
+            val service = ControlService.instance
+                ?: return Results.failed("control_off", "Phone control is off. Tell the user to tap the Google Maps small window and press close.")
+            if (!service.isGoogleMapsOpen()) {
+                return Results.done("Google Maps isn't open right now.")
             }
-            MiniMapWindow.hide(host.context)
-            return Results.done("Closed the mini map window.")
+            return if (service.exitGoogleMapsNavigation()) {
+                Results.done("Closed Google Maps navigation.")
+            } else {
+                Results.done("Tell the user to tap the Google Maps small window and tap close to exit navigation.")
+            }
         }
     }
 }

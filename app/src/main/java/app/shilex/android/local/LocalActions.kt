@@ -12,8 +12,11 @@ import android.view.KeyEvent
 import app.shilex.android.Branding
 import app.shilex.android.Diag
 import app.shilex.android.control.ControlService
-import app.shilex.android.orb.MiniMapActivity
-import app.shilex.android.orb.MiniMapWindow
+import app.shilex.android.control.GoogleMapsPip
+import app.shilex.android.notify.IncomingFormatter
+import app.shilex.android.notify.IncomingMonitor
+import app.shilex.android.notify.NotificationWatch
+import app.shilex.android.notify.Replies
 import app.shilex.android.tools.AppMatch
 import app.shilex.android.tools.InfoTools
 import app.shilex.android.tools.InstalledApp
@@ -25,7 +28,12 @@ import kotlin.math.roundToInt
 
 /** What a local command did: a short reply, or "let Gemini handle it" ([handOff]). */
 /** [followUp]: listen again at once (no wake word), e.g. for the next number. */
-data class LocalResult(val reply: String, val handOff: Boolean = false, val followUp: Boolean = false)
+data class LocalResult(
+    val reply: String,
+    val handOff: Boolean = false,
+    val followUp: Boolean = false,
+    val awaitingConsent: Boolean = false,
+)
 
 /** Carries out [LocalCommand]s on the phone. No network, no Gemini. */
 class LocalActions(private val context: Context) {
@@ -64,11 +72,11 @@ class LocalActions(private val context: Context) {
         is LocalCommand.TapLabel, LocalCommand.Help, LocalCommand.StopListening, LocalCommand.TurnOff,
         -> nav.run(command, heardFrom)
         is LocalCommand.Developer -> developerInfo(command.field)
-        is LocalCommand.NavigateMap -> openMiniMap(command.destination, command.mode)
-        LocalCommand.CloseMap -> {
-            MiniMapWindow.hide(context)
-            LocalResult("Map band kar diya.")
-        }
+        is LocalCommand.NavigateMap -> openGoogleMapsPip(command.destination, command.mode)
+        LocalCommand.CloseMap -> closeGoogleMaps()
+        is LocalCommand.CallControl -> handleCallControl(command.accept)
+        LocalCommand.ReadMessage -> handleReadMessage()
+        is LocalCommand.ReplyMessage -> handleReplyMessage(command.text)
     }
 
     private fun setVolume(percent: Int): LocalResult {
@@ -179,16 +187,57 @@ class LocalActions(private val context: Context) {
         }
     }
 
-    private fun openMiniMap(destination: String, mode: String): LocalResult {
-        if (MiniMapWindow.show(context, destination, mode)) {
-            return LocalResult("${destination} ka direction small map window mein open kar diya.")
+    private fun openGoogleMapsPip(destination: String, mode: String): LocalResult {
+        val normalized = GoogleMapsPip.normalizeMode(mode)
+        val returnTo = GoogleMapsPip.captureReturnTarget(context)
+        val intent = GoogleMapsPip.navigationIntent(context, destination, normalized)
+        if (!canOpenApps()) {
+            return LocalResult("", handOff = true)
         }
-        val fallback = MiniMapActivity.intent(context, destination, mode)
-        return if (start(fallback)) {
-            LocalResult("${destination} ka map open kar diya.")
-        } else {
-            LocalResult("", handOff = true)
+        if (!start(intent)) {
+            return LocalResult("Google Maps open nahi ho paya.")
         }
+        if (ControlService.instance != null && normalized != "transit") {
+            GoogleMapsPip.shrinkToPipAsync(context, returnTo, normalized)
+            return LocalResult("Google Maps mein $destination ki direction laga di hai, abhi small window mein aa jayega.")
+        }
+        return LocalResult("Google Maps mein $destination ki direction laga di hai. Small window ke liye Home button dabayein ya Phone control on karein.")
+    }
+
+    private fun closeGoogleMaps(): LocalResult {
+        val service = ControlService.instance
+        return when {
+            service != null && service.exitGoogleMapsNavigation() -> LocalResult("Google Maps navigation band kar di.")
+            service != null && !service.isGoogleMapsOpen() -> LocalResult("Google Maps pehle se band hai.")
+            else -> LocalResult("Google Maps ke small window par tap karke close kar dein.")
+        }
+    }
+
+    private fun handleCallControl(accept: Boolean): LocalResult {
+        val outcome = if (accept) IncomingMonitor.answerCall(context) else IncomingMonitor.rejectCall(context)
+        return when (outcome) {
+            is IncomingMonitor.CallOutcome.Done -> LocalResult(outcome.message)
+            is IncomingMonitor.CallOutcome.NeedsPermission -> LocalResult(
+                "Call control ke liye Settings mein Phone permission allow karein.",
+            )
+            is IncomingMonitor.CallOutcome.Failed -> LocalResult(outcome.message)
+        }
+    }
+
+    private fun handleReadMessage(): LocalResult {
+        if (!NotificationWatch.allowed(context)) {
+            return LocalResult("Message padhne ke liye Settings mein Notification access on karein.")
+        }
+        val entry = IncomingMonitor.latestMessage()
+            ?: return LocalResult("Abhi koi naya message nahi mila hai.")
+        IncomingMonitor.markRead(entry.id)
+        return LocalResult(IncomingFormatter.readMessageText(entry.sender, entry.app, entry.text, isCode = entry.isCode))
+    }
+
+    private fun handleReplyMessage(text: String): LocalResult {
+        val id = IncomingMonitor.latestReplyId() ?: return LocalResult("", handOff = true)
+        val readBack = Replies.prepare(id, text, System.currentTimeMillis()) ?: return LocalResult("", handOff = true)
+        return LocalResult(readBack, awaitingConsent = true)
     }
 
     // Android lets apps with a running Accessibility service open other apps from the background.

@@ -43,6 +43,12 @@ sealed interface LocalCommand {
     data class NavigateMap(val destination: String, val mode: String = "driving") : LocalCommand
     /** Close the floating mini-map window. */
     data object CloseMap : LocalCommand
+    /** Answer (accept=true) or reject/end (accept=false) an incoming or active call. */
+    data class CallControl(val accept: Boolean) : LocalCommand
+    /** Read the latest incoming message aloud. */
+    data object ReadMessage : LocalCommand
+    /** Reply to the latest incoming message with [text]. */
+    data class ReplyMessage(val text: String) : LocalCommand
 }
 
 enum class DeveloperField { Name, Nickname, SocialName, InstagramId, OpenInstagram }
@@ -72,8 +78,11 @@ object LocalRouter {
 
     fun match(text: String): LocalCommand? {
         NavRouter.match(text)?.let { return it }
-        val s = normalize(HindiWords.latin(text))
+        val rawLatin = HindiWords.latin(text)
+        val s = normalize(rawLatin)
         if (s.isEmpty()) return null
+        callCommand(s)?.let { return it }
+        messageCommand(s, rawLatin)?.let { return it }
         if (MORE.containsMatchIn(s)) return null // several requests or a message: Gemini's job
         return stop(s) ?: timer(s) ?: alarm(s) ?: torch(s) ?: volume(s) ?: mute(s) ?: media(s) ?: battery(s) ?: time(s)
             ?: developer(s) ?: mapCommand(s) ?: openApp(s)
@@ -242,11 +251,44 @@ object LocalRouter {
             ?: return null
         val place = raw
             .replace(Regex("\\b(by|on|se)\\s+(car|bike|scooter|walk|walking|bus|train|metro|foot|paidal)\\b"), "")
-            .replace(Regex("\\b(map\\s+(me|mein|par|pe)|direction\\s+set|directions\\s+set|rasta|route|dikhao|dikha|batao|set|lagao|open|kholo)\\b"), "")
+            .replace(Regex("\\b((google\\s+)?maps?\\s+(me|mein|par|pe)|direction\\s+set|directions\\s+set|location\\s+(set|laga\\s+do|lagao|laga)|rasta|route|dikhao|dikha|batao|set|laga\\s+do|lagao|laga|open|kholo)\\b"), "")
             .replace(Regex("\\s+"), " ")
             .trim()
         if (place.isEmpty()) return null
         return LocalCommand.NavigateMap(place, mode)
+    }
+
+    private fun callCommand(s: String): LocalCommand? {
+        val hasCallWord = has(s, "call", "phone", "incoming")
+        if (!hasCallWord && s !in setOf("pick up", "hang up", "hangup", "uthao", "utha lo")) return null
+        if (has(s, "uthao", "utha", "uthalo", "answer", "pick", "receive", "accept")) {
+            return LocalCommand.CallControl(accept = true)
+        }
+        if (has(s, "reject", "decline", "cut", "kaat", "kat", "kato", "end", "hang", "hangup", "band", "dismiss", "disconnect")) {
+            return LocalCommand.CallControl(accept = false)
+        }
+        return null
+    }
+
+    private fun messageCommand(s: String, rawLatin: String): LocalCommand? {
+        val replyMatch = REPLY_PREFIX.matchEntire(s)
+        if (replyMatch != null) {
+            // Preserve the user's words after "reply (karo)" without filler-stripping from normalize().
+            val body = rawReplyBody(rawLatin) ?: replyMatch.groupValues[1]
+            val clean = body.trim()
+            if (clean.isNotEmpty()) return LocalCommand.ReplyMessage(clean)
+        }
+        if (has(s, "send", "bhejo", "and", "aur", "then", "whatsapp", "open", "kholo")) return null
+        val isRead = s in READ_MESSAGE_EXACT ||
+            (has(s, "message", "msg") && has(s, "read", "padho", "padh", "sunao", "batao", "kya", "kiska", "kisne", "aaya", "latest", "naya"))
+        return if (isRead) LocalCommand.ReadMessage else null
+    }
+
+    private fun rawReplyBody(rawLatin: String): String? {
+        val trimmed = rawLatin.trim()
+            .replace(Regex("^(hey|hi|ok|okay)?\\s*jarvis[,\\s]*", RegexOption.IGNORE_CASE), "")
+            .trim()
+        return RAW_REPLY_PREFIX.matchEntire(trimmed)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     private fun openApp(s: String): LocalCommand? {
@@ -284,10 +326,20 @@ object LocalRouter {
     )
     private val MORE = Regex("\\b(and|aur|then|phir|message|msg|call|bhejo|send|search|whatsapp pe|on whatsapp)\\b.*\\b\\w+")
     private val NOT_APPS = setOf("timer", "alarm", "music", "torch", "flashlight", "song", "gaana")
-    private val MAP_CLOSES = setOf("close map", "close mini map", "hide map", "map band", "mini map band", "map close", "map hatao")
-    private val MAP_NAV_PREFIX = Regex("^(navigate to|directions? to|show directions? to|route to|show route to|take me to|go to|walk to|drive to|map for|map me|map mein)\\s+(.+)$")
+    private val MAP_CLOSES = setOf(
+        "close map", "close mini map", "hide map", "map band", "mini map band", "map close", "map hatao",
+        "google map band", "google maps band", "navigation band", "navigation close", "stop navigation", "exit navigation",
+    )
+    private val MAP_NAV_PREFIX = Regex("^(navigate to|directions? to|show directions? to|route to|show route to|take me to|go to|walk to|drive to|map for|map me|map mein|google maps? me|google maps? mein|location for|location laga do|location lagao|location laga|location set)\\s+(.+)$")
     private val MAP_JANA = Regex("^(?:mujhe|muje|humko|hamko|i want to go to)?\\s*(.+?)\\s+(?:jana hai|jaana hai|jana he|jaana he|le chalao)$")
-    private val MAP_RASTA = Regex("^(.+?)\\s+(?:ka rasta|ke liye rasta|ki direction|ka direction|ke liye direction|ka route|ke liye route)(?:\\s+.*)?$")
+    private val MAP_RASTA = Regex("^(.+?)\\s+(?:ka rasta|ke liye rasta|ki direction|ka direction|ke liye direction|ka route|ke liye route|ki location|ka location|ke liye location|ka map|ki navigation|ka navigation)(?:\\s+.*)?$")
+    private val READ_MESSAGE_EXACT = setOf(
+        "read message", "read the message", "read latest message", "read my message", "read it",
+        "message padho", "message padh ke sunao", "message sunao", "message batao",
+        "kya message aaya", "kya message aaya hai", "kiska message aaya", "kiska message aaya hai",
+    )
+    private val REPLY_PREFIX = Regex("^(?:message\\s+)?reply(?:\\s+(?:to\\s+(?:the\\s+)?message|karo|kar\\s+do|kardo|kar|bolo|saying|that))?\\s+(.+)$")
+    private val RAW_REPLY_PREFIX = Regex("^(?:please\\s+|zara\\s+|jara\\s+)?(?:message\\s+)?reply(?:\\s+(?:to\\s+(?:the\\s+)?message|karo|kar\\s+do|kardo|kar|bolo|saying|that))?\\s+(.+)$", RegexOption.IGNORE_CASE)
     private val OPEN_FIRST = Regex("^(open|launch|start|kholo|khol)\\s+(.+)$")
     private val OPEN_LAST = Regex("^(.+?)\\s+(kholo|khol|kholiye|open|chalu|chalao|start|launch)$")
 }

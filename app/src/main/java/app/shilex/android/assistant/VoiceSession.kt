@@ -99,6 +99,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     @Volatile private var resumeHandle: String? = null
     @Volatile private var droppingReply = false
     @Volatile private var lastActivity = 0L
+    @Volatile private var inActiveCall = false
     private var retries = 0
     private var reconnectJob: Job? = null
     private var micRetryJob: Job? = null
@@ -207,6 +208,28 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         droppingReply = true
         speaker.flush()
         _state.update { it.copy(phase = Phase.Listening) }
+    }
+
+    /** Flushes any current spoken output immediately (e.g. when answering a phone call). */
+    fun silenceOutput() {
+        wave.watch(false)
+        speaker.flush()
+        if (wanted && _state.value.phase == Phase.Speaking) {
+            _state.update { it.copy(phase = Phase.Listening) }
+        }
+    }
+
+    /** Pauses sending mic audio while the user is actively talking on a phone call. */
+    fun setInActiveCall(inCall: Boolean) {
+        inActiveCall = inCall
+        if (inCall) silenceOutput()
+    }
+
+    /** Injects a proactive real-time note into the active Gemini session; returns false if socket isn't ready. */
+    fun notifyIncoming(noteText: String): Boolean {
+        if (!wanted || !socketReady || inActiveCall) return false
+        client.send(LiveProtocol.appNoteMessage(noteText))
+        return true
     }
 
     /** The user answered a tool's permission request; tell the model so it can carry on. */
@@ -394,7 +417,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     }
 
     private fun onMicChunk(raw: ByteArray) {
-        if (!wanted) return
+        if (!wanted || inActiveCall) return
         val pcm = talkOver.clean(raw)
         val level = pcmLevel(pcm)
         val audible = speaker.isAudible()

@@ -48,4 +48,14 @@ class ContactsTest {
         assertEquals("022 4000 1234", (Recipients.pick(book[1], "work") as Recipients.Result.Found).number)
         assertEquals("98111 22233", (Recipients.pick(book[1], "2233") as Recipients.Result.Found).number)
     }
+
+    @Test
+    fun looksLikePhoneNumberDetectsRawNumbers() {
+        org.junit.Assert.assertTrue(ContactMatch.looksLikePhoneNumber("+91 98765 43210"))
+        org.junit.Assert.assertTrue(ContactMatch.looksLikePhoneNumber("9876543210"))
+        org.junit.Assert.assertTrue(ContactMatch.looksLikePhoneNumber("(555) 123-4567"))
+        org.junit.Assert.assertFalse(ContactMatch.looksLikePhoneNumber("Rahul Sharma"))
+        org.junit.Assert.assertFalse(ContactMatch.looksLikePhoneNumber("Airtel 5G"))
+        org.junit.Assert.assertFalse(ContactMatch.looksLikePhoneNumber("123"))
+    }
 }

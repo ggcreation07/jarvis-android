@@ -19,6 +19,13 @@ object HindiWords {
         "स्किप" to "skip", "स्कीप" to "skip", "ऐड" to "ad", "एड" to "ad", "ऐड्स" to "ads", "एड्स" to "ads", "विज्ञापन" to "vigyapan",
         "सुनना" to "sunna", "मत" to "mat", "सुनो" to "suno", "चुनो" to "chuno",
         "हो" to "ho", "बन्द" to "band", "फिर" to "phir", "फ़िर" to "phir", "उसके" to "uske", "बाद" to "baad",
+        "कॉल" to "call", "काल" to "call", "फ़ोन" to "phone", "फोन" to "phone",
+        "उठाओ" to "uthao", "उठाइए" to "uthao", "उठा" to "utha", "लो" to "lo",
+        "काटो" to "kato", "काट" to "kat", "कट" to "cut", "रिजेक्ट" to "reject", "आंसर" to "answer", "पिक" to "pick",
+        "मैसेज" to "message", "मेसेज" to "message", "संदेश" to "message",
+        "पढ़ो" to "padho", "पढो" to "padho", "पढ़" to "padh", "पढ" to "padh",
+        "रिप्लाई" to "reply", "बोलो" to "bolo", "सुनाओ" to "sunao", "बताओ" to "batao",
+        "आया" to "aaya", "आए" to "aaye", "आई" to "aayi", "क्या" to "kya", "किसका" to "kiska", "किसने" to "kisne",
     )
 
     /** Hindi number words, Latin and Devanagari. "do" (2) is handled by the number matcher only. */

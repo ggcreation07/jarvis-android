@@ -55,6 +55,7 @@ class LocalTurn private constructor(private val context: Context) {
     private var endAfterReply = false
     private var followUp = false // false until the first request after "Hey Jarvis" was heard
     private var wifiFor: String? = null // a request waiting for the answer to "Shall I turn on Wi-Fi?"
+    private var pendingReplyConsent = false
     @Volatile private var mediaUntrusted = false
     private var afterSpeech: () -> Unit = {}
 
@@ -131,7 +132,7 @@ class LocalTurn private constructor(private val context: Context) {
 
     private fun begin(text: String, listenAfter: Boolean) {
         active = true; typedTurn = !listenAfter; followUp = listenAfter
-        endAfterReply = false; freshNext = true; mediaUntrusted = false
+        endAfterReply = false; freshNext = true; mediaUntrusted = false; pendingReplyConsent = false
         FloatingOrb.sync(context)
         heardAt = SystemClock.elapsedRealtime().also { heardFrom = it }
         warmUpVoice()
@@ -232,6 +233,16 @@ class LocalTurn private constructor(private val context: Context) {
             wifiFor = null
             if (wifi.answer(texts, pending)) return
         }
+        if (pendingReplyConsent) {
+            pendingReplyConsent = false
+            texts.firstOrNull()?.let { app.shilex.android.notify.Replies.heard(it) }
+            val outcome = app.shilex.android.notify.Replies.send(context, System.currentTimeMillis())
+            val msg = when (outcome) {
+                is app.shilex.android.notify.Replies.Outcome.Sent -> "${outcome.who} ko ${outcome.app} par reply bhej diya."
+                is app.shilex.android.notify.Replies.Outcome.Refused -> "Theek hai, reply nahi bheja."
+            }
+            return reply(LocalResult(msg))
+        }
         personal.before(texts)?.let { return reply(LocalResult(it)) }
         briefer.request(texts)?.let { return speakBriefing(it) }
         _phase.value = LocalPhase.Doing
@@ -294,6 +305,10 @@ class LocalTurn private constructor(private val context: Context) {
         }
         Diag.i("local: ${command.javaClass.simpleName} done in ${SystemClock.elapsedRealtime() - heardAt} ms")
         record(command, result)
+        if (result.awaitingConsent) {
+            pendingReplyConsent = true
+            return reply(result)
+        }
         val question = personal.after(command, ok = !result.reply.startsWith("Sorry") && command !in ENDS)
         reply(if (question == null) result else result.copy(reply = question)) // the question alone: short, then listen
     }

@@ -80,7 +80,6 @@ class ControlService : AccessibilityService() {
             if (indicatorLazy.isInitialized()) indicator.hide()
             if (overlayLazy.isInitialized()) overlay.hideAll()
             if (numbersLazy.isInitialized()) numbers.hide()
-            app.shilex.android.orb.MiniMapWindow.hide()
             stopForeground(STOP_FOREGROUND_REMOVE)
             Diag.i("control: off")
         }
@@ -421,6 +420,183 @@ class ControlService : AccessibilityService() {
         else -> "text"
     }
 
+
+    data class MapsUiState(
+        val inActiveNav: Boolean,
+        val startButton: AccessibilityNodeInfo?,
+        val hasChooserOrError: Boolean,
+    )
+
+    /** Inspects Google Maps's current screen to tell active turn-by-turn navigation from route preview. */
+    fun inspectMapsScreen(): MapsUiState {
+        val root = appRoot()
+        if (root?.packageName?.toString() != GoogleMapsPip.MAPS_PACKAGE) {
+            return MapsUiState(inActiveNav = false, startButton = null, hasChooserOrError = false)
+        }
+        var navSignals = 0
+        var startBtn: AccessibilityNodeInfo? = null
+        var chooserOrError = false
+
+        fun visit(node: AccessibilityNodeInfo) {
+            if (!node.isVisibleToUser) return
+            val own = ownLabel(node).lowercase()
+            val full = if (node.isClickable && own.isEmpty()) childText(node).lowercase() else own
+            val viewId = node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty()
+
+            if (startBtn == null && (node.isClickable || hasClickableParent(node))) {
+                val isStart = own == "start" ||
+                    own == "start navigation" ||
+                    own == "शुरू करें" ||
+                    own == "नेविगेशन शुरू करें" ||
+                    full == "start" ||
+                    full == "start navigation" ||
+                    viewId == "start_button" ||
+                    "start_navigation" in viewId
+                if (isStart) startBtn = node
+            }
+
+            if (
+                "exit navigation" in full ||
+                "close navigation" in full ||
+                "stop navigation" in full ||
+                "re-center" in full ||
+                "recenter" in full ||
+                "route overview" in full ||
+                "search along route" in full ||
+                "mute voice" in full ||
+                "alerts only" in full ||
+                "नेविगेशन बंद" in full ||
+                "नेविगेशन से बाहर" in full ||
+                "recenter" in viewId ||
+                "close_navigation" in viewId ||
+                "exit_navigation" in viewId ||
+                "nav_close" in viewId ||
+                "route_overview" in viewId ||
+                "navigation_eta" in viewId ||
+                "turn_card" in viewId
+            ) {
+                navSignals++
+            }
+
+            if (
+                "did you mean" in full ||
+                "choose a destination" in full ||
+                "choose destination" in full ||
+                "no route found" in full ||
+                "can't find a way" in full ||
+                "couldn't find" in full
+            ) {
+                chooserOrError = true
+            }
+
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let(::visit)
+            }
+        }
+        visit(root)
+        return MapsUiState(
+            inActiveNav = navSignals > 0 && startBtn == null,
+            startButton = startBtn,
+            hasChooserOrError = chooserOrError,
+        )
+    }
+
+    /** True if Google Maps has an open window (foreground or PiP) right now. */
+    fun isGoogleMapsOpen(): Boolean = runCatching {
+        foregroundPackage() == GoogleMapsPip.MAPS_PACKAGE ||
+            windows.any { it.root?.packageName?.toString() == GoogleMapsPip.MAPS_PACKAGE }
+    }.getOrDefault(false)
+
+    /** Attempts to close/exit active Google Maps navigation (foreground or PiP window). */
+    fun exitGoogleMapsNavigation(): Boolean {
+        val mapsRoots = buildList {
+            appRoot()?.takeIf { it.packageName?.toString() == GoogleMapsPip.MAPS_PACKAGE }?.let(::add)
+            runCatching {
+                windows.sortedByDescending { it.layer }.mapNotNull { w ->
+                    w.root?.takeIf { it.packageName?.toString() == GoogleMapsPip.MAPS_PACKAGE }
+                }
+            }.getOrDefault(emptyList()).forEach(::add)
+        }
+        for (root in mapsRoots) {
+            val target = findExitNode(root)
+            if (target != null && click(target)) return true
+        }
+        return false
+    }
+
+    private fun findExitNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (!node.isVisibleToUser) return null
+        val label = labelOf(node).lowercase()
+        val viewId = node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty()
+        val matches = "exit navigation" in label ||
+            "close navigation" in label ||
+            "stop navigation" in label ||
+            label == "exit" ||
+            label == "close" ||
+            "close_navigation" in viewId ||
+            "exit_navigation" in viewId ||
+            "nav_close" in viewId ||
+            "dismiss_pip" in viewId
+        if (matches && (node.isClickable || hasClickableParent(node))) return node
+        for (i in 0 until node.childCount) {
+            node.getChild(i)?.let(::findExitNode)?.let { return it }
+        }
+        return null
+    }
+
+    /** Fallback for answering or declining/ending an incoming or active call when TelecomManager needs UI help (e.g. VoIP/OEM dialers). */
+    fun tapCallButton(accept: Boolean): Boolean {
+        val roots = buildList {
+            appRoot()?.let(::add)
+            runCatching {
+                windows.sortedByDescending { it.layer }.mapNotNull { it.root }
+            }.getOrDefault(emptyList()).forEach { if (it !in this) add(it) }
+        }
+        for (root in roots) {
+            val target = findCallControlNode(root, accept) ?: continue
+            var clickable: AccessibilityNodeInfo? = target
+            while (clickable != null && !clickable.isClickable) clickable = clickable.parent
+            if (clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) return true
+            val bounds = Rect().also(target::getBoundsInScreen)
+            if (!bounds.isEmpty && tap(bounds.exactCenterX(), bounds.exactCenterY())) return true
+        }
+        return false
+    }
+
+    private fun findCallControlNode(node: AccessibilityNodeInfo, accept: Boolean): AccessibilityNodeInfo? {
+        if (!node.isVisibleToUser) return null
+        val pkg = node.packageName?.toString().orEmpty()
+        if (pkg == packageName) return null
+        val label = labelOf(node).lowercase()
+        val viewId = node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty()
+        val matches = if (accept) {
+            val bad = "decline" in label || "reject" in label || "end" in label || "sms" in label || "message" in label
+            !bad && (
+                label == "answer" || label == "accept" || label == "pick up" || label == "receive" ||
+                    "answer call" in label || "accept call" in label || "उत्तर दें" in label || "स्वीकार" in label ||
+                    "answer" in viewId || "accept" in viewId
+                )
+        } else {
+            label == "decline" || label == "reject" || label == "dismiss" || label == "end" ||
+                "end call" in label || "hang up" in label || "decline call" in label || "reject call" in label ||
+                "काटें" in label || "अस्वीकार" in label ||
+                "decline" in viewId || "reject" in viewId || "end_call" in viewId || "hangup" in viewId
+        }
+        if (matches && (node.isClickable || hasClickableParent(node))) return node
+        for (i in 0 until node.childCount) {
+            node.getChild(i)?.let { findCallControlNode(it, accept) }?.let { return it }
+        }
+        return null
+    }
+
+    private fun hasClickableParent(node: AccessibilityNodeInfo): Boolean {
+        var p = node.parent
+        while (p != null) {
+            if (p.isClickable) return true
+            p = p.parent
+        }
+        return false
+    }
 
     companion object {
         private const val CARD_SHARE = 0.12 // a control bigger than this part of the screen is content

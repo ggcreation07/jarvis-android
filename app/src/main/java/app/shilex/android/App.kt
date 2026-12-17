@@ -1,6 +1,10 @@
 package app.shilex.android
 
 import android.app.Application
+import android.content.IntentFilter
+import android.telephony.TelephonyManager
+import androidx.core.content.ContextCompat
+import app.shilex.android.notify.PhoneStateReceiver
 import app.shilex.android.orb.FloatingOrb
 
 /**
@@ -9,10 +13,20 @@ import app.shilex.android.orb.FloatingOrb
  * restarts phone control and notification access, which starts the process).
  */
 class App : Application() {
+    private val phoneStateReceiver = PhoneStateReceiver()
+
     override fun onCreate() {
         super.onCreate()
         Diag.start(DiagFile(filesDir))
         FloatingOrb.sync(this)
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                phoneStateReceiver,
+                IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED),
+                ContextCompat.RECEIVER_EXPORTED,
+            )
+        }
         // Ads and billing (Play build) and statistics: failures here never stop anything else.
         runCatching { app.shilex.android.store.Store.start(this) }
         runCatching { app.shilex.android.data.UsageStats.applyConsent(this) }

@@ -3,11 +3,13 @@ package app.shilex.android.ui
 import android.Manifest
 import android.app.role.RoleManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -36,7 +38,6 @@ import app.shilex.android.data.Settings as AppSettings
 import app.shilex.android.memory.MemoryStore
 import app.shilex.android.notify.NotificationWatch
 import app.shilex.android.orb.FloatingOrb
-import app.shilex.android.orb.MiniMapWindow
 import app.shilex.android.wake.WakePhrase
 import app.shilex.android.wake.WakeWordModel
 
@@ -57,9 +58,27 @@ fun SettingsScreen(assistant: AssistantViewModel) {
                 roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true,
         )
     }
+    val callAlertPermissions = remember {
+        arrayOf(
+            Manifest.permission.READ_PHONE_STATE,
+            Manifest.permission.READ_CALL_LOG,
+            Manifest.permission.ANSWER_PHONE_CALLS,
+            Manifest.permission.READ_CONTACTS,
+        )
+    }
+    val hasCallAlerts = {
+        callAlertPermissions.all {
+            ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+    var callAlertsGranted by remember { mutableStateOf(hasCallAlerts()) }
+    val askCallAlerts = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        callAlertsGranted = hasCallAlerts()
+    }
     LifecycleResumeEffect(Unit) {
         batteryExempt = assistant.batteryExempt
         engine = assistant.speechEngine
+        callAlertsGranted = hasCallAlerts()
         isDefaultAssistant = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
             roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true
         onPauseOrDispose { }
@@ -236,37 +255,27 @@ fun SettingsScreen(assistant: AssistantViewModel) {
 
         Section("Permissions") {
             ControlCard(Modifier.padding(vertical = 8.dp), showWhenOn = true)
-            var locationOn by remember { mutableStateOf(MiniMapWindow.hasLocationPermission(context)) }
-            val askLocation = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-                locationOn = MiniMapWindow.hasLocationPermission(context)
-            }
-            LifecycleResumeEffect(Unit) {
-                locationOn = MiniMapWindow.hasLocationPermission(context)
-                onPauseOrDispose { }
-            }
             InfoRow(
-                "Location (Mini Map)",
-                if (locationOn) {
-                    "Allowed. Directions in the small floating map start from your live GPS location."
+                "Incoming call & contact alerts",
+                if (callAlertsGranted) {
+                    "Allowed. ${Branding.ASSISTANT_NAME} announces caller names and can answer or reject calls."
                 } else {
-                    "Allow GPS so JARVIS can set live directions from your current location in the small map window."
+                    "Allow Phone, Call Log, and Contacts so ${Branding.ASSISTANT_NAME} announces caller names and can answer or reject calls."
                 },
             ) {
-                if (!locationOn) {
-                    TextButton(
-                        modifier = Modifier.testTag("location_permission_button"),
-                        onClick = {
-                            askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-                        },
-                    ) { Text("Allow") }
-                } else {
-                    TextButton(onClick = {
-                        context.startActivity(
-                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                    }) { Text("Open") }
-                }
+                TextButton(
+                    modifier = Modifier.testTag("calls_permission_button"),
+                    onClick = {
+                        if (callAlertsGranted) {
+                            context.startActivity(
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        } else {
+                            askCallAlerts.launch(callAlertPermissions)
+                        }
+                    },
+                ) { Text(if (callAlertsGranted) "Open" else "Allow") }
             }
             InfoRow("Background running", if (batteryExempt) "Allowed. The phone won't stop the wake word." else "The phone may stop the wake word to save battery. Allow ${Branding.ASSISTANT_NAME} under Battery → Unrestricted.") {
                 TextButton(onClick = { open(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS) }) { Text("Open") }

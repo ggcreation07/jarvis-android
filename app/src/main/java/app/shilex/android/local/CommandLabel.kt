@@ -31,4 +31,7 @@ val LocalCommand.label: String
         is LocalCommand.Developer -> "Developer"
         is LocalCommand.NavigateMap -> "Directions: ${command.destination}"
         LocalCommand.CloseMap -> "Close map"
+        is LocalCommand.CallControl -> if (command.accept) "Answer call" else "Reject call"
+        LocalCommand.ReadMessage -> "Read message"
+        is LocalCommand.ReplyMessage -> "Reply"
     }

@@ -21,8 +21,13 @@ class NotificationWatch : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        if (sbn.packageName == packageName) return
+        if (IncomingMonitor.onCallNotification(this, sbn)) return
         note(sbn)
-        keep(sbn)?.let { MessageWatch.posted(this, it) }
+        keep(sbn)?.let { seen ->
+            MessageWatch.posted(this, seen)
+            notifyIncomingIfNeeded(sbn, seen)
+        }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
@@ -68,11 +73,18 @@ class NotificationWatch : NotificationListenerService() {
         }.getOrDefault(sbn.packageName)
         val group = extras.getBoolean(NotificationCompat.EXTRA_IS_GROUP_CONVERSATION) ||
             extras.getCharSequence(NotificationCompat.EXTRA_CONVERSATION_TITLE) != null
+        val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val resolvedTitle = if (app.shilex.android.tools.ContactMatch.looksLikePhoneNumber(rawTitle)) {
+            app.shilex.android.tools.ContactsReader(this).lookupName(rawTitle) ?: rawTitle
+        } else {
+            rawTitle
+        }
+        val rawText = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty()
         val seen = Seen(
             packageName = sbn.packageName,
             app = label,
-            title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty(),
-            text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty(),
+            title = resolvedTitle,
+            text = rawText,
             atMillis = sbn.postTime,
             group = group,
             category = n.category.orEmpty(),
@@ -86,6 +98,43 @@ class NotificationWatch : NotificationListenerService() {
             while (recent.size > MAX_KEPT) recent.removeAt(0)
         }
         return seen
+    }
+
+    private fun notifyIncomingIfNeeded(sbn: StatusBarNotification, seen: Seen) {
+        val n = sbn.notification ?: return
+        if (n.category in BACKGROUND) return
+        val ranking = Ranking()
+        val silent = runCatching { currentRanking.getRanking(sbn.key, ranking) && ranking.importance < android.app.NotificationManager.IMPORTANCE_DEFAULT }.getOrDefault(false)
+        if (silent) return
+        val item = Triage.classify(seen)
+        if (item.kind != Triage.Kind.Needs && item.kind != Triage.Kind.Code && item.kind != Triage.Kind.Suspicious) return
+        // Skip email notifications for real-time interruption unless explicitly a message/missed call.
+        if (item.kind == Triage.Kind.Mail) return
+
+        val style = runCatching { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n) }.getOrNull()
+        val lastMsg = style?.messages?.lastOrNull()
+        val rawSender = lastMsg?.person?.name?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: seen.title.ifBlank { seen.app }
+        val numberIfPhone = rawSender.takeIf { app.shilex.android.tools.ContactMatch.looksLikePhoneNumber(it) }
+        val resolvedSender = if (numberIfPhone != null) {
+            app.shilex.android.tools.ContactsReader(this).lookupName(numberIfPhone) ?: rawSender
+        } else {
+            rawSender
+        }
+        val msgText = lastMsg?.text?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: seen.text
+        IncomingMonitor.onMessageNotification(
+            context = this,
+            packageName = seen.packageName,
+            appLabel = seen.app,
+            sender = resolvedSender,
+            rawSender = rawSender,
+            text = msgText,
+            replyId = seen.replyId,
+            phoneNumber = numberIfPhone,
+            isGroup = seen.group,
+            isCode = item.kind == Triage.Kind.Code,
+            isSuspicious = item.kind == Triage.Kind.Suspicious,
+            atMillis = seen.atMillis,
+        )
     }
 
     companion object {

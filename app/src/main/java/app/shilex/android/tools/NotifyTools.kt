@@ -2,6 +2,8 @@ package app.shilex.android.tools
 
 import app.shilex.android.Branding
 import app.shilex.android.Diag
+import app.shilex.android.notify.IncomingFormatter
+import app.shilex.android.notify.IncomingMonitor
 import app.shilex.android.notify.MessageWatch
 import app.shilex.android.notify.NotificationWatch
 import app.shilex.android.notify.Replies
@@ -10,7 +12,7 @@ import org.json.JSONObject
 
 /** "What did I miss?": recent notifications, sorted by [Triage] before the model sees them. */
 object NotifyTools {
-    fun all(): List<PhoneTool> = listOf(NotificationsCheck, WatchMessages, ReplyPrepare, ReplySend)
+    fun all(): List<PhoneTool> = listOf(NotificationsCheck, WatchMessages, ReplyPrepare, ReplySend, CallControl, ReadLatestMessage)
 
     /** Step 1 of a hands-free reply: nothing is sent; the result is the line to read back. */
     private object ReplyPrepare : PhoneTool {
@@ -18,16 +20,29 @@ object NotifyTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Prepares a reply to a message from notifications_check (its [reply N] id), without opening the app. " +
+            "Prepares a reply to an incoming message without opening the app. " +
+                "Pass reply_id from notifications_check or read_latest_message, or omit reply_id to reply to the latest message. " +
                 "Sends nothing: read the returned line back to the user word for word and wait for their answer.",
-            Schema.integer("reply_id", "The N from [reply N].", required = true),
+            Schema.integer("reply_id", "The N from [reply N], or omit to target the latest incoming message."),
             Schema.string("text", "The reply exactly as the user said it.", required = true),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
             val text = args.text("text").take(MAX_REPLY).ifEmpty { return Results.failed("no_text", "Ask what to reply.") }
-            val line = Replies.prepare(args.optInt("reply_id", 0), text, System.currentTimeMillis())
-                ?: return Results.failed("no_chat", "That message can't be answered from here any more. Offer to open the chat.")
+            val requestedId = args.optInt("reply_id", 0)
+            val id = if (requestedId > 0) requestedId else (IncomingMonitor.latestReplyId() ?: 0)
+            val line = if (id > 0) Replies.prepare(id, text, System.currentTimeMillis()) else null
+            if (line == null) {
+                val latest = IncomingMonitor.latestMessage()
+                if (latest != null) {
+                    return Results.failed(
+                        "no_chat",
+                        "Notification inline reply isn't available for ${latest.sender} on ${latest.app}. " +
+                            "Use whatsapp_send or sms_send with name=\"${latest.sender}\" instead.",
+                    )
+                }
+                return Results.failed("no_chat", "That message can't be answered from here any more. Offer to open the chat.")
+            }
             return Results.done("Say exactly: $line Then wait. Only if the user's answer is yes, call reply_send.")
         }
     }
@@ -46,6 +61,58 @@ object NotifyTools {
                 is Replies.Outcome.Sent -> Results.done("Sent to ${outcome.who} on ${outcome.app}.")
                 is Replies.Outcome.Refused -> Results.failed("not_sent", outcome.why)
             }
+    }
+
+    /** Answer, reject, or end an incoming or active call (cellular or WhatsApp/VoIP). */
+    private object CallControl : PhoneTool {
+        override val name = "call_control"
+
+        override fun declaration() = Schema.function(
+            name,
+            "Answers, rejects, or ends a ringing or active phone or WhatsApp/VoIP call. " +
+                "Use action=\"answer\" to pick up/accept, or action=\"reject\" / \"end\" to decline/cut.",
+            Schema.string("action", "Call action to perform.", required = true, choices = listOf("answer", "reject", "end")),
+        )
+
+        override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
+            val action = args.text("action").lowercase()
+            val outcome = when (action) {
+                "answer" -> IncomingMonitor.answerCall(host.context)
+                "reject", "end" -> IncomingMonitor.rejectCall(host.context)
+                else -> return Results.failed("bad_action", "Ask whether to answer or reject the call.")
+            }
+            return when (outcome) {
+                is IncomingMonitor.CallOutcome.Done -> Results.done(outcome.message)
+                is IncomingMonitor.CallOutcome.NeedsPermission -> {
+                    host.requestPermission(outcome.permission)
+                    Results.needsPermission("Phone calls")
+                }
+                is IncomingMonitor.CallOutcome.Failed -> Results.failed("no_call", outcome.message)
+            }
+        }
+    }
+
+    /** Reads aloud the latest incoming message (optionally from a named sender). */
+    private object ReadLatestMessage : PhoneTool {
+        override val name = "read_latest_message"
+
+        override fun declaration() = Schema.function(
+            name,
+            "Gets the full text and reply_id of the latest incoming message (or from a specific sender) " +
+                "so JARVIS can read it aloud and offer to reply.",
+            Schema.string("sender", "Optional sender name if the user asked for a specific person's message."),
+        )
+
+        override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
+            if (!NotificationWatch.allowed(host.context)) return noAccess()
+            val sender = args.text("sender")
+            val entry = IncomingMonitor.latestMessage(sender)
+                ?: return Results.failed("no_message", "No recent incoming message found. Offer to run notifications_check.")
+            IncomingMonitor.markRead(entry.id)
+            val line = IncomingFormatter.readMessageText(entry.sender, entry.app, entry.text, isCode = entry.isCode)
+            val replyHint = entry.replyId?.let { " [reply_id=$it]" } ?: " (no inline reply; use whatsapp_send/sms_send if replying)"
+            return Results.done("$line$replyHint")
+        }
     }
 
     private fun noAccess() = Results.failed(
