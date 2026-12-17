@@ -192,7 +192,7 @@ class WakeListener(private val context: Context, private val onWake: () -> Unit)
         val minBuffer = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val record = runCatching {
             AudioRecord(
-                if (echoCancel && USE_CALL_SOURCE) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
                 rate,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
@@ -251,8 +251,6 @@ class WakeListener(private val context: Context, private val onWake: () -> Unit)
         private const val MUSIC_CHECK_CHUNKS = 12 // about once a second
         private const val PREROLL_CHUNKS = 32 // more than openWakeWord needs to settle after a reset
         private const val STATS_CHUNKS = 750 // one minute
-        // The voice-call source (echo canceller) heard no far voice under media on the test phone.
-        private const val USE_CALL_SOURCE = false
         private const val ZERO_CHUNKS = 25 // 2 s of exact silence
 
         /** 2 s, 4 s, 8 s … up to a minute between tries. Pure, so it is unit-tested. */

@@ -38,33 +38,64 @@ class ControlService : AccessibilityService() {
     @Volatile private var lastNodes: Map<Int, AccessibilityNodeInfo> = emptyMap()
 
     override fun onServiceConnected() {
+        instance = this
+        Diag.i("control: on")
+        promoteToForeground()
         runCatching {
-            instance = this
-            Diag.i("control: on")
-            val channelId = "jarvis_control_channel"
-            val channel = android.app.NotificationChannel(channelId, "JARVIS Accessibility", android.app.NotificationManager.IMPORTANCE_LOW)
-            getSystemService(android.app.NotificationManager::class.java).createNotificationChannel(channel)
-            val notification = androidx.core.app.NotificationCompat.Builder(this, channelId)
-                .setContentTitle("${app.shilex.android.Branding.ASSISTANT_NAME} Accessibility")
-                .setContentText("Phone control active")
-                .setSmallIcon(app.shilex.android.R.drawable.ic_notification)
-                .setOngoing(true)
-                .build()
-            androidx.core.app.ServiceCompat.startForeground(
-                this,
-                777,
-                notification,
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
-            )
             androidx.core.content.ContextCompat.registerReceiver(
-                this, screenOff, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+                this,
+                screenOff,
+                android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
             )
-        }.onFailure { Diag.w("control: onServiceConnected error: ${it.message}") }
+        }.onFailure { Diag.w("control: screenOff receiver error: ${it.message}") }
+    }
+
+    private fun promoteToForeground() {
+        val channelId = "jarvis_control_channel"
+        val channel = android.app.NotificationChannel(
+            channelId,
+            "JARVIS Accessibility",
+            android.app.NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            setShowBadge(false)
+            description = "Keeps JARVIS phone control active without system battery termination."
+        }
+        runCatching {
+            getSystemService(android.app.NotificationManager::class.java).createNotificationChannel(channel)
+        }
+        val notification = androidx.core.app.NotificationCompat.Builder(this, channelId)
+            .setContentTitle("${app.shilex.android.Branding.ASSISTANT_NAME} Accessibility")
+            .setContentText("Phone control active")
+            .setSmallIcon(app.shilex.android.R.drawable.ic_notification)
+            .setCategory(androidx.core.app.NotificationCompat.CATEGORY_SERVICE)
+            .setOngoing(true)
+            .setSilent(true)
+            .build()
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            0
+        }
+        runCatching {
+            androidx.core.app.ServiceCompat.startForeground(this, CONTROL_NOTIFICATION_ID, notification, type)
+        }.onFailure { err ->
+            Diag.w("control: startForeground(type=$type) failed (${err.javaClass.simpleName}: ${err.message}); retrying fallback")
+            runCatching { startForeground(CONTROL_NOTIFICATION_ID, notification) }
+                .onFailure { Diag.w("control: fallback startForeground failed: ${it.message}") }
+        }
+    }
+
+    override fun onTaskRemoved(rootIntent: android.content.Intent?) {
+        Diag.i("control: task removed (kept alive)")
+        promoteToForeground()
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null || !numbersLazy.isInitialized() || !numbers.showing) return
         runCatching {
-            if (event != null && numbersLazy.isInitialized()) numbers.onScreenEvent(event)
+            numbers.onScreenEvent(event)
         }.onFailure { Diag.w("control: onAccessibilityEvent error: ${it.message}") }
     }
 
@@ -599,6 +630,7 @@ class ControlService : AccessibilityService() {
     }
 
     companion object {
+        private const val CONTROL_NOTIFICATION_ID = 777
         private const val CARD_SHARE = 0.12 // a control bigger than this part of the screen is content
         @Volatile var instance: ControlService? = null
             private set

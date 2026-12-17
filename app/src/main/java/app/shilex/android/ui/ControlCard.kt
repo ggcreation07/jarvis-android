@@ -3,6 +3,7 @@ package app.shilex.android.ui
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -23,11 +24,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import app.shilex.android.Branding
+import app.shilex.android.assistant.VoiceSession
 import app.shilex.android.control.ControlService
+import app.shilex.android.local.LocalTurn
 
 /**
  * Asks the user to switch on phone control (Accessibility), with the prominent disclosure
@@ -37,16 +41,19 @@ import app.shilex.android.control.ControlService
 fun ControlCard(modifier: Modifier = Modifier, showWhenOn: Boolean = false) {
     val context = LocalContext.current
     var enabled by remember { mutableStateOf(controlEnabled(context)) }
+    var inPhoneCall by remember { mutableStateOf(isPhoneCallActive(context)) }
     LifecycleResumeEffect(Unit) {
         enabled = controlEnabled(context)
+        inPhoneCall = isPhoneCallActive(context)
         onPauseOrDispose { }
     }
     if (enabled) {
         if (showWhenOn) {
             InfoRow("Accessibility", "On. Send, call, delete and pay still wait for your Allow.") {
-                TextButton(onClick = {
-                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }) { Text("Open") }
+                TextButton(
+                    modifier = Modifier.testTag("accessibility_open_button"),
+                    onClick = { openSafely(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                ) { Text("Open") }
             }
         }
         return
@@ -77,34 +84,58 @@ fun ControlCard(modifier: Modifier = Modifier, showWhenOn: Boolean = false) {
             fontSize = 13.sp,
             modifier = Modifier.padding(vertical = 6.dp),
         )
+        if (inPhoneCall) {
+            Text(
+                "You appear to be in a call right now. End the call first — Android blocks turning on Accessibility during calls.",
+                color = Warning,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
+        }
         Row {
-            Button(onClick = {
-                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }) { Text("Turn on") }
+            Button(
+                modifier = Modifier.testTag("accessibility_turn_on_button"),
+                onClick = { openSafely(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+            ) { Text("Turn on") }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 // Sideloaded apps: Android greys the switch out until "Allow restricted settings".
-                TextButton(onClick = {
-                    context.startActivity(
-                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                }) { Text("Switch greyed out?", color = Muted) }
+                TextButton(
+                    modifier = Modifier.testTag("accessibility_restricted_button"),
+                    onClick = {
+                        openSafely(
+                            context,
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)),
+                        )
+                    },
+                ) { Text("Switch greyed out?", color = Muted) }
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Text(
-                "If the switch is grey: App info → ⋮ (top right) → Allow restricted settings, then try again.\n\n" +
-                "📱 VIVO / FUNTOUCH OS FIX (Important):\n" +
-                "Vivo phones automatically turn off Accessibility for sideloaded apps when cleaning RAM. To fix this permanently:\n" +
-                "1. Open Recent Apps (Overview screen), find JARVIS, tap the app icon/menu dropdown and select LOCK (Lock in memory).\n" +
-                "2. iManager (System Manager) → App Manager → Autostart → Turn ON for JARVIS.\n" +
-                "3. Settings → Apps → JARVIS → Battery → Unrestricted.",
+                "If the switch is grey: App info → ⋮ (top right) → Allow restricted settings, then try again.\n" +
+                    "If Android says \"Can't complete action during call\": stop ${Branding.ASSISTANT_NAME}'s mic or end any call first (Turn on pauses the mic automatically).\n\n" +
+                    "VIVO / FUNTOUCH OS KEEP-ON STEPS:\n" +
+                    "1. Open Recent Apps, tap ${Branding.ASSISTANT_NAME}'s icon/menu and select Lock.\n" +
+                    "2. iManager → App Manager → Autostart → Turn ON for ${Branding.ASSISTANT_NAME}.\n" +
+                    "3. Settings → Apps → ${Branding.ASSISTANT_NAME} → Battery → Unrestricted.",
                 color = Muted,
                 fontSize = 12.sp,
             )
         }
     }
 }
+
+/** Releases JARVIS's mic before opening Settings so Android 15+ never flags it as an active call. */
+private fun openSafely(context: Context, intent: Intent) {
+    runCatching { VoiceSession.get(context).stop("opening accessibility settings") }
+    runCatching { LocalTurn.get(context).stop() }
+    context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
+private fun isPhoneCallActive(context: Context): Boolean = runCatching {
+    val mode = context.getSystemService(AudioManager::class.java)?.mode
+    mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION || mode == AudioManager.MODE_RINGTONE
+}.getOrDefault(false)
 
 private fun controlEnabled(context: Context): Boolean {
     if (ControlService.instance != null) return true

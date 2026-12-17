@@ -96,7 +96,6 @@ class MicRecorder(private val onChunk: (ByteArray) -> Unit) {
 
     private companion object {
         val SOURCES = intArrayOf(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
             MediaRecorder.AudioSource.MIC,
         )
