@@ -30,6 +30,12 @@ class Transcript(private val limit: Int = 60) {
     @Synchronized
     fun snapshot(): List<Line> = lines.toList()
 
+    @Synchronized
+    fun clear() {
+        lines.clear()
+        open = false
+    }
+
     private companion object {
         val SPACES = Regex("""\s+""")
     }

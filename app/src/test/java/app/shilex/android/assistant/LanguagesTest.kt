@@ -44,4 +44,14 @@ class LanguagesTest {
         assertTrue(Instructions.build("gu", now).contains("Reply in Gujarati (ગુજરાતી)"))
         assertTrue(Instructions.build("english", now).contains("Reply in English"))
     }
+
+    @Test
+    fun instructionsIncludeUserNameWhenSet() {
+        val now = ZonedDateTime.parse("2026-11-21T10:00:00+05:30[Asia/Kolkata]")
+        val withName = Instructions.build("hinglish", now, userName = "  Rahul  ")
+        assertTrue(withName.contains("The user's name is \"Rahul\""))
+        assertTrue(withName.contains("address them naturally as Rahul"))
+        val withoutName = Instructions.build("hinglish", now, userName = "   ")
+        assertFalse(withoutName.contains("The user's name is"))
+    }
 }

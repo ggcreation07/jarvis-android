@@ -117,7 +117,10 @@ class LocalTurn private constructor(private val context: Context) {
      */
     fun typed(text: String) {
         if (VoiceSession.get(context).active) return VoiceSession.get(context).start(text)
-        if (!active && text.isNotBlank()) begin(text, listenAfter = false)
+        if (!active && text.isNotBlank()) {
+            VoiceSession.get(context).recordChatLine(fromUser = true, text = text)
+            begin(text, listenAfter = false)
+        }
     }
 
     /**
@@ -320,6 +323,9 @@ class LocalTurn private constructor(private val context: Context) {
 
     /** A briefing, part by part; each part's messages count as heard only once it was spoken to the end. */
     private fun speakBriefing(plan: app.shilex.android.notify.Briefer.Plan) {
+        if (typedTurn && plan.parts.isNotEmpty()) {
+            VoiceSession.get(context).recordChatLine(fromUser = false, text = plan.parts.joinToString(" "))
+        }
         afterSpeech = { NoisyGuard.release(context); listenAgain() }
         _phase.value = LocalPhase.Speaking
         NoisyGuard.watch(context) { voice.stop() } // headphones unplugged: pause, don't go on aloud
@@ -352,6 +358,9 @@ class LocalTurn private constructor(private val context: Context) {
 
     /** Speaks the reply, then listens for the next command ([listenAgain] decides if the window stays open). */
     private fun reply(result: LocalResult) {
+        if (typedTurn && result.reply.isNotBlank()) {
+            VoiceSession.get(context).recordChatLine(fromUser = false, text = result.reply)
+        }
         afterSpeech = ::listenAgain
         if (result.reply.isEmpty()) main.postDelayed({ afterSpeech() }, SETTLE_MS) else say(result.reply)
     }
@@ -366,10 +375,11 @@ class LocalTurn private constructor(private val context: Context) {
         }
         VoiceService.workingTone() // Gemini takes a moment: the user hears it was understood
         text?.let { habits()?.expect(it) }
+        val wasTyped = typedTurn
         active = false
         _phase.value = LocalPhase.Idle
         musicPause.resume()
-        VoiceSession.get(context).start(firstText = text)
+        VoiceSession.get(context).start(firstText = text, recordUser = !wasTyped)
     }
 
     private fun habits(): Habits? = if (settings.learning) Habits.get(context) else null

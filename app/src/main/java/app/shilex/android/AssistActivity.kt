@@ -11,20 +11,26 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,7 +50,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -190,6 +199,8 @@ private fun AssistBottomDock(
         else -> "Tap the circle to talk"
     }
 
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
     Box(
         Modifier
             .fillMaxSize()
@@ -217,23 +228,6 @@ private fun AssistBottomDock(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Orb(
-                    phase = phase,
-                    level = level,
-                    modifier = Modifier
-                        .size(200.dp)
-                        .testTag("assist_bottom_orb")
-                        .clickable(remember { MutableInteractionSource() }, indication = null) {
-                            when {
-                                !micAllowed -> askMic.launch(Manifest.permission.RECORD_AUDIO)
-                                phase == Phase.Speaking && session.active -> session.interrupt("assist orb")
-                                !active && state.hasKey -> session.start()
-                                !active && local.start(fromWake = false) -> Unit
-                                !state.hasKey -> onOpenApp()
-                                else -> session.stop("assist orb")
-                            }
-                        },
-                )
                 Column(Modifier.weight(1f)) {
                     Text(
                         Branding.ASSISTANT_NAME,
@@ -258,6 +252,34 @@ private fun AssistBottomDock(
                     ) {
                         Icon(Icons.Filled.Close, contentDescription = "Stop")
                     }
+                }
+            }
+
+            AnimatedVisibility(visible = !imeVisible) {
+                BoxWithConstraints(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(210.dp)
+                        .testTag("assist_bottom_orb")
+                        .semantics { contentDescription = "${Branding.ASSISTANT_NAME}: $statusText" }
+                        .clickable(remember { MutableInteractionSource() }, indication = null) {
+                            when {
+                                !micAllowed -> askMic.launch(Manifest.permission.RECORD_AUDIO)
+                                phase == Phase.Speaking && session.active -> session.interrupt("assist orb")
+                                !active && state.hasKey -> session.start()
+                                !active && local.start(fromWake = false) -> Unit
+                                !state.hasKey -> onOpenApp()
+                                else -> session.stop("assist orb")
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val orbSize = minOf(maxWidth, 320.dp)
+                    Orb(
+                        phase = phase,
+                        level = level,
+                        modifier = Modifier.requiredSize(orbSize),
+                    )
                 }
             }
 

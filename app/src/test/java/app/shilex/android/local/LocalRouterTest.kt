@@ -204,4 +204,18 @@ class LocalRouterTest {
         assertNull(LocalRouter.match("call mom"))
         assertNull(LocalRouter.match("open WhatsApp and message Rahul I'm late"))
     }
+
+    @Test
+    fun userIdentityQueriesMatchWhoAmI() {
+        check(
+            LocalCommand.WhoAmI,
+            "what is my name",
+            "what's my name",
+            "who am i",
+            "mera naam kya hai",
+            "mera name kya hai",
+            "main kaun hoon",
+            "mujhe pehchante ho",
+        )
+    }
 }

@@ -34,4 +34,5 @@ val LocalCommand.label: String
         is LocalCommand.CallControl -> if (command.accept) "Answer call" else "Reject call"
         LocalCommand.ReadMessage -> "Read message"
         is LocalCommand.ReplyMessage -> "Reply"
+        LocalCommand.WhoAmI -> "Your name"
     }

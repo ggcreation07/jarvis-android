@@ -40,8 +40,17 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The wake-word setting, live (Settings screen or the notification's Turn off). */
     val wakeWord: StateFlow<Boolean> = _wakeWord.asStateFlow()
+
+    private val _userName = MutableStateFlow(settings.userName)
+
+    /** The user's saved display name for JARVIS, live across screens. */
+    val userName: StateFlow<String> = _userName.asStateFlow()
+
     // Android holds preference listeners weakly, so keep this one referenced.
-    private val watcher = settings.watch { _wakeWord.value = settings.wakeWord }
+    private val watcher = settings.watch {
+        _wakeWord.value = settings.wakeWord
+        _userName.value = settings.userName
+    }
 
     override fun onCleared() {
         settings.unwatch(watcher)
@@ -85,6 +94,13 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         get() = settings.replyLanguage
         set(value) { settings.replyLanguage = value }
 
+    fun saveUserName(name: String) {
+        settings.userName = name
+        val saved = settings.userName
+        _userName.value = saved
+        session.notifyUserNameChanged(saved)
+    }
+
     var localCommands: Boolean
         get() = settings.localCommands
         set(value) { settings.localCommands = value }
@@ -126,6 +142,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun interrupt() = session.interrupt()
+
+    fun clearChat() = session.clearChat()
 
     fun permissionAnswered(granted: Boolean) = session.permissionAnswered(granted)
 

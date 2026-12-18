@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,18 +13,26 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -39,10 +48,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import androidx.core.content.ContextCompat
 import app.shilex.android.Branding
 import app.shilex.android.assistant.Line
@@ -59,7 +73,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 /** What the assistant is doing, in words and a colour, from the session and the local turn. */
 private data class Status(val title: String, val hint: String, val badge: String, val orb: Phase, val live: Boolean)
 
-private fun status(state: UiState, local: LocalPhase, session: Boolean): Status = when {
+private fun status(state: UiState, local: LocalPhase, session: Boolean, userName: String): Status = when {
     local == LocalPhase.Listening -> Status("Listening", "Say a command. Simple ones run on this phone.", "On phone", Phase.Listening, true)
     local == LocalPhase.Doing -> Status("Working", "Doing it on this phone.", "On phone", Phase.Connecting, true)
     local == LocalPhase.Speaking -> Status("Speaking", "Answered on this phone.", "On phone", Phase.Speaking, true)
@@ -74,7 +88,7 @@ private fun status(state: UiState, local: LocalPhase, session: Boolean): Status 
         false,
     )
     else -> Status(
-        "Standby",
+        if (state.problem == null && userName.isNotBlank()) "Hi, $userName" else "Standby",
         state.problem ?: "Tap the mic to talk.",
         "Standby",
         Phase.Off,
@@ -93,11 +107,13 @@ fun HomeScreen(
     onStart: () -> Unit,
     onStop: () -> Unit,
     onInterrupt: () -> Unit,
+    onClearChat: () -> Unit = {},
     onMicDenied: () -> Unit,
     onPermissionAnswered: (Boolean) -> Unit,
     onQuick: (LocalCommand) -> String,
     onSeeActivity: () -> Unit,
     favourites: List<LocalCommand> = emptyList(),
+    userName: String = "",
 ) {
     val context = LocalContext.current
     val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -112,66 +128,112 @@ fun HomeScreen(
         if (granted) onStart() else askMic.launch(Manifest.permission.RECORD_AUDIO)
     }
     val session by app.shilex.android.control.ControlSession.active.collectAsStateWithLifecycle()
-    val now = status(state, localPhase, session)
+    val now = status(state, localPhase, session, userName)
     val problem = state.problem != null && !now.live
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val hasChat = state.lines.isNotEmpty()
+    val recentTask = task?.takeIf { now.live || System.currentTimeMillis() - it.at < TASK_SHOWN_MS }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(Branding.ASSISTANT_NAME, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            if (hasChat && state.phase == Phase.Off && localPhase == LocalPhase.Idle) {
+                TextButton(
+                    onClick = onClearChat,
+                    modifier = Modifier.testTag("clear_chat_button"),
+                ) { Text("Clear") }
+            }
             Pill(now.badge, if (now.live) Accent else Muted)
         }
 
-        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-            Orb(
-                phase = now.orb,
-                level = level,
-                modifier = Modifier
-                    .size(220.dp)
-                    .semantics { contentDescription = "${Branding.ASSISTANT_NAME}: ${now.title}" }
-                    .clickable(remember { MutableInteractionSource() }, indication = null) {
-                        when (state.phase) {
-                            Phase.Off -> if (localPhase == LocalPhase.Idle) startListening()
-                            Phase.Speaking -> onInterrupt()
-                            else -> Unit
-                        }
-                    },
-            )
+        // Hide the animated orb while the soft keyboard is open so typing and chat stay fully visible.
+        AnimatedVisibility(
+            visible = !imeVisible,
+            modifier = if (!hasChat) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth(),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .then(if (!hasChat) Modifier.fillMaxSize() else Modifier.padding(vertical = 8.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Orb(
+                    phase = now.orb,
+                    level = level,
+                    modifier = Modifier
+                        .size(if (hasChat) 116.dp else 220.dp)
+                        .testTag("jarvis_orb")
+                        .semantics { contentDescription = "${Branding.ASSISTANT_NAME}: ${now.title}" }
+                        .clickable(remember { MutableInteractionSource() }, indication = null) {
+                            when (state.phase) {
+                                Phase.Off -> if (localPhase == LocalPhase.Idle) startListening()
+                                Phase.Speaking -> onInterrupt()
+                                else -> Unit
+                            }
+                        },
+                )
+            }
         }
 
-        AnimatedContent(now.title, label = "status") { title ->
-            Text(title, style = MaterialTheme.typography.displaySmall, modifier = Modifier.fillMaxWidth())
+        if (!imeVisible || !hasChat) {
+            if (!imeVisible) {
+                AnimatedContent(now.title, label = "status") { title ->
+                    Text(title, style = MaterialTheme.typography.displaySmall, modifier = Modifier.fillMaxWidth())
+                }
+                Text(
+                    now.hint,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (problem) Warning else Muted,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = if (hasChat) 8.dp else 16.dp),
+                )
+            }
+            recentTask?.let { TaskCard(it, Modifier.padding(bottom = 8.dp)) }
         }
-        Text(
-            now.hint,
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (problem) Warning else Muted,
-            modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 16.dp),
-        )
 
-        val recentTask = task?.takeIf { now.live || System.currentTimeMillis() - it.at < TASK_SHOWN_MS }
-        recentTask?.let { TaskCard(it, Modifier.padding(bottom = 12.dp)) }
-
-        if (state.phase != Phase.Off && state.lines.isNotEmpty()) {
-            Conversation(state.lines, Modifier.fillMaxWidth().weight(1f))
+        if (hasChat) {
+            Conversation(state.lines, imeVisible, Modifier.fillMaxWidth().weight(1f))
+        } else if (imeVisible) {
+            // Keep the whole page above the keyboard scrollable while typing before a chat starts.
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(top = 8.dp, bottom = 8.dp),
+            ) {
+                Text(
+                    if (userName.isNotBlank()) "Hi $userName — type a message or command below." else "Type a message or command below.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Muted,
+                    modifier = Modifier.padding(bottom = 12.dp),
+                )
+                QuickActions(onQuick, favourites)
+                Spacer(Modifier.height(16.dp))
+                Recent(activity.take(2), onSeeActivity)
+            }
         } else {
             QuickActions(onQuick, favourites)
             Spacer(Modifier.height(16.dp))
             Recent(activity.take(2), onSeeActivity)
         }
 
-        Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = if (imeVisible) 8.dp else 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             val live = now.live
             TypeField(Modifier.weight(1f))
             FilledIconButton(
                 onClick = { if (live) onStop() else startListening() },
-                modifier = Modifier.size(64.dp),
+                modifier = Modifier.size(if (imeVisible) 52.dp else 64.dp).testTag("mic_toggle_button"),
                 colors = if (live) {
                     IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onSurface)
                 } else {
                     IconButtonDefaults.filledIconButtonColors()
                 },
             ) {
-                Icon(if (live) Icons.Filled.Close else MicIcon, contentDescription = if (live) "Stop" else "Talk", modifier = Modifier.size(30.dp))
+                Icon(if (live) Icons.Filled.Close else MicIcon, contentDescription = if (live) "Stop" else "Talk", modifier = Modifier.size(if (imeVisible) 24.dp else 30.dp))
             }
         }
     }
@@ -225,25 +287,75 @@ private fun Recent(entries: List<ActivityLog.Entry>, onSeeAll: () -> Unit) {
 }
 
 @Composable
-private fun Conversation(lines: List<Line>, modifier: Modifier) {
+private fun Conversation(lines: List<Line>, imeVisible: Boolean, modifier: Modifier) {
     val list = rememberLazyListState()
-    LaunchedEffect(lines.size, lines.lastOrNull()?.text) {
+    val clipboard = LocalClipboardManager.current
+    var copiedId by remember { mutableStateOf<Long?>(null) }
+
+    LaunchedEffect(copiedId) {
+        if (copiedId != null) {
+            delay(COPIED_FEEDBACK_MS)
+            copiedId = null
+        }
+    }
+
+    LaunchedEffect(lines.size, lines.lastOrNull()?.text, imeVisible) {
         if (lines.isNotEmpty()) list.animateScrollToItem(lines.lastIndex)
     }
-    LazyColumn(modifier, state = list, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyColumn(
+        modifier.testTag("chat_conversation_list"),
+        state = list,
+        contentPadding = PaddingValues(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
         items(lines, key = { it.id }) { line ->
-            Box(Modifier.fillMaxWidth(), contentAlignment = if (line.fromUser) Alignment.CenterEnd else Alignment.CenterStart) {
+            val copied = copiedId == line.id
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = if (line.fromUser) Alignment.End else Alignment.Start,
+            ) {
                 Text(
-                    line.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (line.fromUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier
-                        .background(if (line.fromUser) Accent else Surface, RoundedCornerShape(16.dp))
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    text = if (line.fromUser) "You" else Branding.ASSISTANT_NAME,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Muted,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                 )
+                SelectionContainer {
+                    Text(
+                        line.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (line.fromUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .widthIn(max = 300.dp)
+                            .background(if (line.fromUser) Accent else Surface, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(line.text))
+                        copiedId = line.id
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag("copy_message_button_${line.id}"),
+                ) {
+                    Icon(
+                        imageVector = if (copied) Icons.Filled.Check else CopyIcon,
+                        contentDescription = null,
+                        tint = if (copied) Accent else Muted,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(Modifier.size(4.dp))
+                    Text(
+                        text = if (copied) "Copied" else "Copy",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (copied) Accent else Muted,
+                    )
+                }
             }
         }
     }
 }
 
 private const val TASK_SHOWN_MS = 2 * 60_000L
+private const val COPIED_FEEDBACK_MS = 1_800L

@@ -135,8 +135,11 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     }
 
     /** Call only after the mic is allowed. [firstText], heard or typed, goes to Gemini as the user's turn. */
-    fun start(firstText: String? = null) {
-        // Typed during a session (floating orb): send now, or once connected.
+    fun start(firstText: String? = null, recordUser: Boolean = true) {
+        if (firstText != null && recordUser) {
+            recordChatLine(fromUser = true, text = firstText)
+        }
+        // Typed during a session (floating orb or Home): send now, or once connected.
         if (wanted && firstText != null) return tools.userSpoke(firstText).also {
             if (!socketReady || _state.value.phase == Phase.Connecting) pendingText = firstText else client.send(LiveProtocol.userTextMessage(firstText))
         }
@@ -232,6 +235,34 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         return true
     }
 
+    /** Updates an already-running Gemini session right away when the user changes their saved name. */
+    fun notifyUserNameChanged(name: String) {
+        if (!wanted || !socketReady) return
+        val note = if (name.isBlank()) {
+            "The user cleared their saved name in Settings. Do not use the previous name anymore."
+        } else {
+            "The user updated their saved name in Settings to \"$name\". Recognize and address them as $name from now on."
+        }
+        client.send(LiveProtocol.appNoteMessage(note))
+    }
+
+    /** Appends a complete chat message (typed user input or local reply) to the visible conversation. */
+    fun recordChatLine(fromUser: Boolean, text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        lastActivity = SystemClock.elapsedRealtime()
+        transcript.endTurn()
+        val updated = transcript.add(fromUser = fromUser, clean)
+        transcript.endTurn()
+        _state.update { it.copy(lines = updated) }
+    }
+
+    /** Clears the visible conversation lines from the Home screen. */
+    fun clearChat() {
+        transcript.clear()
+        _state.update { it.copy(lines = emptyList()) }
+    }
+
     /** The user answered a tool's permission request; tell the model so it can carry on. */
     fun permissionAnswered(granted: Boolean) {
         val permission = _state.value.permissionNeeded ?: return
@@ -288,6 +319,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 settings.replyLanguage,
                 java.time.ZonedDateTime.now(),
                 if (settings.learning) Habits.get(app).summaryUnlessLocked(app, java.time.LocalTime.now().hour) else "",
+                settings.userName,
             ),
             voice = settings.voice,
             languages = settings.speechLanguages,

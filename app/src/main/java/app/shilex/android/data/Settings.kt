@@ -133,6 +133,11 @@ class Settings(context: Context) {
         get() = prefs.getString("home_city", "") ?: ""
         set(value) = prefs.edit().putString("home_city", value).apply()
 
+    /** Optional name the user asked JARVIS to recognize and call them by. */
+    var userName: String
+        get() = prefs.getString("user_name", "")?.trim().orEmpty()
+        set(value) = prefs.edit().putString("user_name", value.trim().take(60)).apply()
+
     /** Calls [onChange] after any setting changes, from any screen or the notification. */
     fun watch(onChange: () -> Unit): SharedPreferences.OnSharedPreferenceChangeListener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> onChange() }

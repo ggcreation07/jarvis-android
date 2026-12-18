@@ -32,4 +32,13 @@ class TranscriptTest {
         val lines = t.add(fromUser = true, "c")
         assertEquals(listOf("b", "c"), lines.map { it.text })
     }
+
+    @Test
+    fun clearsAllLines() {
+        val t = Transcript()
+        t.add(fromUser = true, "Hi")
+        t.add(fromUser = false, "Hello")
+        t.clear()
+        assertEquals(emptyList<Line>(), t.snapshot())
+    }
 }

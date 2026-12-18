@@ -49,6 +49,8 @@ sealed interface LocalCommand {
     data object ReadMessage : LocalCommand
     /** Reply to the latest incoming message with [text]. */
     data class ReplyMessage(val text: String) : LocalCommand
+    /** Answer "who am I?" / "what's my name?" using the saved user name. */
+    data object WhoAmI : LocalCommand
 }
 
 enum class DeveloperField { Name, Nickname, SocialName, InstagramId, OpenInstagram }
@@ -85,7 +87,7 @@ object LocalRouter {
         messageCommand(s, rawLatin)?.let { return it }
         if (MORE.containsMatchIn(s)) return null // several requests or a message: Gemini's job
         return stop(s) ?: timer(s) ?: alarm(s) ?: torch(s) ?: volume(s) ?: mute(s) ?: media(s) ?: battery(s) ?: time(s)
-            ?: developer(s) ?: mapCommand(s) ?: openApp(s)
+            ?: whoAmI(rawLatin, s) ?: developer(s) ?: mapCommand(s) ?: openApp(s)
     }
 
     fun normalize(text: String): String {
@@ -206,6 +208,18 @@ object LocalRouter {
         has(s, "time", "samay", "kitne baje", "baj rahe", "kitna baja", "baje hai") -> LocalCommand.Time
         has(s, "date", "tarikh", "tareekh", "what day", "which day", "kaun sa din", "kya din") -> LocalCommand.Date
         else -> null
+    }
+
+    private fun whoAmI(rawLatin: String, s: String): LocalCommand? {
+        val rawNorm = rawLatin.lowercase()
+            .replace(Regex("[^a-z0-9 ]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return if (WHO_AM_I.containsMatchIn(rawNorm) || WHO_AM_I.containsMatchIn(s)) {
+            LocalCommand.WhoAmI
+        } else {
+            null
+        }
     }
 
     private fun developer(s: String): LocalCommand? {
@@ -342,4 +356,14 @@ object LocalRouter {
     private val RAW_REPLY_PREFIX = Regex("^(?:please\\s+|zara\\s+|jara\\s+)?(?:message\\s+)?reply(?:\\s+(?:to\\s+(?:the\\s+)?message|karo|kar\\s+do|kardo|kar|bolo|saying|that))?\\s+(.+)$", RegexOption.IGNORE_CASE)
     private val OPEN_FIRST = Regex("^(open|launch|start|kholo|khol)\\s+(.+)$")
     private val OPEN_LAST = Regex("^(.+?)\\s+(kholo|khol|kholiye|open|chalu|chalao|start|launch)$")
+    private val WHO_AM_I = Regex(
+        "^.*\\b(" +
+            "(?:what\\s+is|what\\s+s|whats|tell\\s+me)?\\s*my\\s+name" +
+            "|who\\s+am\\s+i" +
+            "|do\\s+you\\s+(?:know|remember)\\s+(?:my\\s+name|who\\s+i\\s+am)" +
+            "|(?:mera|hamara|apna)\\s+(?:naam|name)\\s+(?:kya|batao|bata|pata)" +
+            "|(?:main|mai|mein|hum)\\s+(?:kaun|kon)\\s+(?:hoon|hu|hun)" +
+            "|mujhe\\s+(?:pehchante|pahchante|pahchante|jaante|jante)" +
+            ")\\b.*$",
+    )
 }

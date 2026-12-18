@@ -77,6 +77,7 @@ class LocalActions(private val context: Context) {
         is LocalCommand.CallControl -> handleCallControl(command.accept)
         LocalCommand.ReadMessage -> handleReadMessage()
         is LocalCommand.ReplyMessage -> handleReplyMessage(command.text)
+        LocalCommand.WhoAmI -> handleWhoAmI()
     }
 
     private fun setVolume(percent: Int): LocalResult {
@@ -238,6 +239,15 @@ class LocalActions(private val context: Context) {
         val id = IncomingMonitor.latestReplyId() ?: return LocalResult("", handOff = true)
         val readBack = Replies.prepare(id, text, System.currentTimeMillis()) ?: return LocalResult("", handOff = true)
         return LocalResult(readBack, awaitingConsent = true)
+    }
+
+    private fun handleWhoAmI(): LocalResult {
+        val name = app.shilex.android.data.Settings(context).userName
+        return if (name.isNotEmpty()) {
+            LocalResult("Aapka naam $name hai.")
+        } else {
+            LocalResult("Abhi aapka naam save nahi hai. Settings mein jakar apna naam save kar sakte hain.")
+        }
     }
 
     // Android lets apps with a running Accessibility service open other apps from the background.

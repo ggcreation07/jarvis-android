@@ -1,7 +1,11 @@
 package app.shilex.android.ui
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material.icons.Icons
@@ -26,6 +30,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.shilex.android.assistant.AssistantViewModel
@@ -49,12 +54,13 @@ fun ShilexApp(assistant: AssistantViewModel) {
     val wakeWord by assistant.wakeWord.collectAsStateWithLifecycle()
     val level by assistant.level.collectAsStateWithLifecycle()
     val task by assistant.task.collectAsStateWithLifecycle()
+    val userName by assistant.userName.collectAsStateWithLifecycle()
     var onboarded by rememberSaveable { mutableStateOf(assistant.onboarded) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
 
     ShilexTheme {
         Surface(color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
-            Content(assistant, state, localPhase, level, task, activity, wakeWord, onboarded, { onboarded = true }, tab) { tab = it }
+            Content(assistant, state, localPhase, level, task, activity, wakeWord, userName, onboarded, { onboarded = true }, tab) { tab = it }
         }
     }
 }
@@ -68,6 +74,7 @@ private fun Content(
     task: Task?,
     activity: List<ActivityLog.Entry>,
     wakeWord: Boolean,
+    userName: String,
     onboarded: Boolean,
     onOnboarded: () -> Unit,
     tab: Int,
@@ -84,23 +91,32 @@ private fun Content(
         }
         return
     }
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 0.dp) {
-                Tab.entries.forEach {
-                    NavigationBarItem(
-                        selected = tab == it.ordinal,
-                        onClick = { setTab(it.ordinal) },
-                        icon = { Icon(it.icon, contentDescription = null) },
-                        label = { Text(it.label) },
-                        colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer),
-                    )
+            if (!imeVisible) {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 0.dp) {
+                    Tab.entries.forEach {
+                        NavigationBarItem(
+                            selected = tab == it.ordinal,
+                            onClick = { setTab(it.ordinal) },
+                            icon = { Icon(it.icon, contentDescription = null) },
+                            label = { Text(it.label) },
+                            colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer),
+                        )
+                    }
                 }
             }
         },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding(),
+        ) {
             when (Tab.entries[tab]) {
                 Tab.Home -> HomeScreen(
                     state = state,
@@ -112,11 +128,13 @@ private fun Content(
                     onStart = assistant::start,
                     onStop = assistant::stop,
                     onInterrupt = assistant::interrupt,
+                    onClearChat = assistant::clearChat,
                     onMicDenied = assistant::micUnavailable,
                     onPermissionAnswered = assistant::permissionAnswered,
                     onQuick = assistant::quick,
                     onSeeActivity = { setTab(Tab.Activity.ordinal) },
                     favourites = remember(activity.size) { assistant.favourites() },
+                    userName = userName,
                 )
                 Tab.Automations -> AutomationsScreen()
                 Tab.Activity -> ActivityScreen(

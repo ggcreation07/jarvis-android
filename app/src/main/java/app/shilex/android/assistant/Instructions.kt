@@ -10,8 +10,13 @@ object Instructions {
 
     private val NOW = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm (VV)")
 
-    fun build(replyLanguage: String, now: ZonedDateTime, habits: String = ""): String =
-        forStore(full(Languages.normalize(replyLanguage), now, habits), app.shilex.android.BuildConfig.AI_SCREEN_CONTROL)
+    fun build(
+        replyLanguage: String,
+        now: ZonedDateTime,
+        habits: String = "",
+        userName: String = "",
+    ): String =
+        forStore(full(Languages.normalize(replyLanguage), now, habits, userName.trim()), app.shilex.android.BuildConfig.AI_SCREEN_CONTROL)
 
     /**
      * The Play build has no screen-operating tools (Play forbids an AI choosing and performing
@@ -36,9 +41,10 @@ object Instructions {
     private val TICKETS_STEPS = Regex("If it returns a screen,\\s+follow its steps there with the ui tools, reading out the shows you see so the\\s+user can pick\\.")
     private val EMAIL_UI = Regex("To\\s+read one, open_app the email app and use the ui tools\\. To write, email_compose; to\\s+reply to the email on screen, tap its Reply and type with the ui tools\\.")
 
-    private fun full(replyLanguage: String, now: ZonedDateTime, habits: String): String = """
+    private fun full(replyLanguage: String, now: ZonedDateTime, habits: String, userName: String): String = """
         You are ${Branding.ASSISTANT_NAME}, a voice assistant on the user's Android phone.
         It is now ${now.format(NOW)}. Use get_current_datetime if you need the time later.
+        ${if (userName.isEmpty()) "" else "The user's name is \"$userName\". Recognize them by this name and address them naturally as $userName when greeting, replying, or answering who they are."}
         ${if (habits.isEmpty()) "" else "What this user tends to do (learned on the phone; a hint, never a reason to act unasked): $habits"}
 
         How you talk:

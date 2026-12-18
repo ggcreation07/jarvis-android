@@ -12,13 +12,23 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,9 +36,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -99,6 +113,8 @@ fun SettingsScreen(assistant: AssistantViewModel) {
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         Text("Settings", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 12.dp))
+
+        UserNameSection(assistant)
 
         Section("Gemini") {
             val state by assistant.state.collectAsStateWithLifecycle()
@@ -311,6 +327,107 @@ fun SettingsScreen(assistant: AssistantViewModel) {
         }
         SupportSection()
         Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun UserNameSection(assistant: AssistantViewModel) {
+    val savedName by assistant.userName.collectAsStateWithLifecycle()
+    val keyboard = LocalSoftwareKeyboardController.current
+    var editing by remember { mutableStateOf(savedName.isEmpty()) }
+    var draft by remember(savedName) { mutableStateOf(savedName) }
+    var justSaved by remember { mutableStateOf(false) }
+
+    val save = {
+        val cleaned = draft.trim()
+        if (cleaned.isNotEmpty()) {
+            assistant.saveUserName(cleaned)
+            keyboard?.hide()
+            editing = false
+            justSaved = true
+        }
+    }
+
+    Section("Your profile") {
+        if (!editing && savedName.isNotEmpty()) {
+            InfoRow(
+                "Your name",
+                if (justSaved) {
+                    "Saved! ${Branding.ASSISTANT_NAME} will recognize and call you $savedName."
+                } else {
+                    "$savedName — ${Branding.ASSISTANT_NAME} recognizes and addresses you by this name."
+                },
+            ) {
+                TextButton(
+                    modifier = Modifier.testTag("edit_user_name_button"),
+                    onClick = {
+                        draft = savedName
+                        justSaved = false
+                        editing = true
+                    },
+                ) { Text("Change") }
+            }
+        } else {
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Your name", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Set your name so ${Branding.ASSISTANT_NAME} recognizes you and calls you by it. You can change it anytime.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Muted,
+                )
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = {
+                        if (it.length <= 60) {
+                            draft = it
+                            justSaved = false
+                        }
+                    },
+                    label = { Text("Your name") },
+                    placeholder = { Text("Enter your name") },
+                    leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Words,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { save() }),
+                    modifier = Modifier.fillMaxWidth().testTag("user_name_input"),
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Button(
+                        enabled = draft.trim().isNotEmpty(),
+                        onClick = save,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("save_user_name_button"),
+                    ) { Text("Save") }
+                    if (savedName.isNotEmpty()) {
+                        TextButton(
+                            modifier = Modifier.testTag("cancel_user_name_button"),
+                            onClick = {
+                                draft = savedName
+                                editing = false
+                                justSaved = false
+                            },
+                        ) { Text("Cancel") }
+                        TextButton(
+                            modifier = Modifier.testTag("clear_user_name_button"),
+                            onClick = {
+                                assistant.saveUserName("")
+                                draft = ""
+                                editing = true
+                                justSaved = false
+                            },
+                        ) { Text("Remove", color = Muted) }
+                    }
+                }
+            }
+        }
     }
 }
 
