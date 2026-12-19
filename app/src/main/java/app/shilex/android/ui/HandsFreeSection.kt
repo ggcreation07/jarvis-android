@@ -12,7 +12,11 @@ import app.shilex.android.assistant.AssistantViewModel
 @Composable
 fun HandsFreeSection(assistant: AssistantViewModel, wakeOn: Boolean) {
     val context = LocalContext.current
-    Section("Voice control") {
+    FolderSection(
+        title = "Voice control",
+        summary = "Practice & voice navigation",
+        testTag = "folder_voice_control",
+    ) {
         InfoRow("Practice", "Try show numbers, tap, back and cancel on real buttons before using another app.") {
             TextButton(onClick = { context.startActivity(Intent(context, PracticeActivity::class.java)) }) { Text("Practise") }
         }

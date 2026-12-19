@@ -78,6 +78,7 @@ class LocalActions(private val context: Context) {
         LocalCommand.ReadMessage -> handleReadMessage()
         is LocalCommand.ReplyMessage -> handleReplyMessage(command.text)
         LocalCommand.WhoAmI -> handleWhoAmI()
+        LocalCommand.WhoAreYou -> handleWhoAreYou()
     }
 
     private fun setVolume(percent: Int): LocalResult {
@@ -152,8 +153,8 @@ class LocalActions(private val context: Context) {
      * The first recogniser guess that is a phone command, passing over "open X" when no app is
      * called X ("tab start" heard for "tap star": the next guess wins).
      */
-    fun pick(alternatives: List<String>): LocalCommand? {
-        val found = alternatives.mapNotNull { LocalRouter.match(it) }
+    fun pick(alternatives: List<String>, assistantName: String = ""): LocalCommand? {
+        val found = alternatives.mapNotNull { LocalRouter.match(it, assistantName) }
         val real = found.firstOrNull { it !is LocalCommand.OpenApp || apps(it.name).isNotEmpty() }
         // With numbers on screen the user is navigating: an "open" of no real app is a mishearing.
         return real ?: found.firstOrNull()?.takeUnless { it is LocalCommand.OpenApp && ControlService.instance?.numbers?.showing == true }
@@ -260,6 +261,17 @@ class LocalActions(private val context: Context) {
         } else {
             LocalResult("Abhi aapka naam save nahi hai. Settings mein jakar apna naam save kar sakte hain.")
         }
+    }
+
+    private fun handleWhoAreYou(): LocalResult {
+        val settings = app.shilex.android.data.Settings(context)
+        val name = settings.assistantName
+        val role = if (settings.assistantCategory == app.shilex.android.data.AssistantCategory.Female) {
+            "main aapki AI assistant hoon"
+        } else {
+            "main aapka AI assistant hoon"
+        }
+        return LocalResult("Mera naam $name hai, $role.")
     }
 
     // Android lets apps with a running Accessibility service open other apps from the background.

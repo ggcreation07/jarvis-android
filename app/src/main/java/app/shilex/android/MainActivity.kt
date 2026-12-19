@@ -87,7 +87,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         VoiceSession.get(this).screenVisible = true
         FloatingOrb.appVisible = true
-        FloatingOrb.sync(this)
+        FloatingOrb.dismiss(this)
         // After a reboot or a kill, the wake-word listener comes back when the app is opened.
         if (VoiceService.wakeWordWanted(this)) VoiceService.start(this)
     }

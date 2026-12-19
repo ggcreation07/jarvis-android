@@ -46,19 +46,17 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.shilex.android.Branding
 import app.shilex.android.assistant.AssistantViewModel
-import app.shilex.android.data.Settings as AppSettings
+import app.shilex.android.assistant.Languages
 import app.shilex.android.memory.MemoryStore
 import app.shilex.android.notify.NotificationWatch
 import app.shilex.android.orb.FloatingOrb
-import app.shilex.android.wake.WakePhrase
-import app.shilex.android.wake.WakeWordModel
 
 @Composable
 fun SettingsScreen(assistant: AssistantViewModel) {
     val context = LocalContext.current
     val wakeOn by assistant.wakeWord.collectAsStateWithLifecycle()
+    val assistantName by assistant.assistantName.collectAsStateWithLifecycle()
     var localOn by remember { mutableStateOf(assistant.localCommands) }
     var networkOn by remember { mutableStateOf(assistant.networkSpeech) }
     var engine by remember { mutableStateOf(assistant.speechEngine) }
@@ -110,14 +108,21 @@ fun SettingsScreen(assistant: AssistantViewModel) {
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Settings", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 12.dp))
+        Text("Settings", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
 
-        UserNameSection(assistant)
+        JarvisModificationSection(assistant)
 
-        Section("Gemini") {
-            val state by assistant.state.collectAsStateWithLifecycle()
+        UserNameSection(assistant, assistantName)
+
+        val state by assistant.state.collectAsStateWithLifecycle()
+        FolderSection(
+            title = "Gemini",
+            summary = (if (state.hasKey) "Key saved" else "No key") +
+                " · " + (if (isDefaultAssistant) "Default assistant" else "Not default"),
+            testTag = "folder_gemini",
+        ) {
             if (state.hasKey) {
                 InfoRow("API key", "Your own key, encrypted with Android Keystore on this phone. Used only for requests the phone can't handle. Gemini usage counts against your key's limits.") {
                     TextButton(onClick = {
@@ -135,7 +140,7 @@ fun SettingsScreen(assistant: AssistantViewModel) {
                 if (isDefaultAssistant) {
                     "Active — long-press Home or swipe from a corner to talk."
                 } else {
-                    "Not set. Choose ${Branding.ASSISTANT_NAME} as your Digital assistant app to activate from Home."
+                    "Not set. Choose $assistantName as your Digital assistant app to activate from Home."
                 },
             ) {
                 TextButton(
@@ -158,21 +163,30 @@ fun SettingsScreen(assistant: AssistantViewModel) {
             }
         }
 
-        Section("Conversation") {
-            LanguageRow(assistant.replyLanguage) { assistant.replyLanguage = it }
-            var talkOn by remember { mutableStateOf(assistant.talkOver) }
+        var selectedLang by remember { mutableStateOf(assistant.replyLanguage) }
+        var talkOn by remember { mutableStateOf(assistant.talkOver) }
+        var waveOn by remember { mutableStateOf(assistant.waveToStop) }
+        FolderSection(
+            title = "Conversation",
+            summary = Languages.label(selectedLang).substringBefore(" (") +
+                if (talkOn) " · Talk-over on" else "",
+            testTag = "folder_conversation",
+        ) {
+            LanguageRow(selectedLang) {
+                selectedLang = it
+                assistant.replyLanguage = it
+            }
             SwitchRow(
-                "Talk over ${Branding.ASSISTANT_NAME}",
+                "Talk over $assistantName",
                 "Speak while it answers to cut it off, also on the loudspeaker. An echo canceller on this phone removes its own voice first. Turn off if it cuts itself off.",
                 talkOn,
             ) {
                 talkOn = it
                 assistant.talkOver = it
             }
-            var waveOn by remember { mutableStateOf(assistant.waveToStop) }
             SwitchRow(
                 "Wave to interrupt",
-                "Wave a hand over the top of the phone while ${Branding.ASSISTANT_NAME} speaks to cut it off. With headphones you can also just talk over it.",
+                "Wave a hand over the top of the phone while $assistantName speaks to cut it off. With headphones you can also just talk over it.",
                 waveOn,
             ) {
                 waveOn = it
@@ -180,39 +194,43 @@ fun SettingsScreen(assistant: AssistantViewModel) {
             }
         }
 
-        LockScreenSection()
+        LockScreenSection(assistantName)
 
-        Section("Floating orb") {
-            val prefs = remember { AppSettings(context) }
-            var orbOn by remember { mutableStateOf(prefs.floatingOrb && FloatingOrb.allowed(context)) }
-            LifecycleResumeEffect(Unit) {
-                orbOn = prefs.floatingOrb && FloatingOrb.allowed(context)
-                onPauseOrDispose { }
-            }
-            SwitchRow(
-                "Use ${Branding.ASSISTANT_NAME} over any app",
-                "A small orb floats over your apps. Tap to talk, double-tap to type, drag to move. " +
-                    "Needs \"Display over other apps\"; it hides while ${Branding.ASSISTANT_NAME} is open.",
-                orbOn,
-            ) { on ->
-                prefs.floatingOrb = on
-                orbOn = on && FloatingOrb.allowed(context)
-                if (on && !FloatingOrb.allowed(context)) {
+        var overlayOn by remember { mutableStateOf(FloatingOrb.allowed(context)) }
+        LifecycleResumeEffect(Unit) {
+            overlayOn = FloatingOrb.allowed(context)
+            onPauseOrDispose { }
+        }
+        FolderSection(
+            title = "Home button animation",
+            summary = if (overlayOn) "Allowed" else "Permission off",
+            testTag = "folder_home_animation",
+        ) {
+            InfoRow(
+                "Show animation on Home button",
+                (if (overlayOn) "Allowed. " else "Off. ") +
+                    "Lets $assistantName show the 4:4 animation above the Home button when triggered from Home. " +
+                    "Press Back anytime to hide the animation while $assistantName keeps working.",
+            ) {
+                TextButton(onClick = {
                     context.startActivity(
                         Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     )
-                }
-                FloatingOrb.sync(context)
+                }) { Text(if (overlayOn) "Change" else "Allow") }
             }
         }
 
-        Section("Notifications") {
-            var notifyOn by remember { mutableStateOf(NotificationWatch.allowed(context)) }
-            LifecycleResumeEffect(Unit) {
-                notifyOn = NotificationWatch.allowed(context)
-                onPauseOrDispose { }
-            }
+        var notifyOn by remember { mutableStateOf(NotificationWatch.allowed(context)) }
+        LifecycleResumeEffect(Unit) {
+            notifyOn = NotificationWatch.allowed(context)
+            onPauseOrDispose { }
+        }
+        FolderSection(
+            title = "Notifications",
+            summary = if (notifyOn) "Allowed" else "Off",
+            testTag = "folder_notifications",
+        ) {
             InfoRow(
                 "What did I miss?",
                 (if (notifyOn) "On. " else "Off. ") +
@@ -225,7 +243,11 @@ fun SettingsScreen(assistant: AssistantViewModel) {
 
         HandsFreeSection(assistant, wakeOn)
 
-        Section("Local commands") {
+        FolderSection(
+            title = "Local commands",
+            summary = if (localOn) "On · ${engine ?: "local"}" else "Off",
+            testTag = "folder_local_commands",
+        ) {
             SwitchRow(
                 "Handle simple commands on the phone",
                 "Volume, music, flashlight, apps, time, timers and alarms run here, without Gemini.",
@@ -247,14 +269,18 @@ fun SettingsScreen(assistant: AssistantViewModel) {
             InfoRow("Speech heard by", engineText(engine))
         }
 
-        BriefingSection()
+        BriefingSection(assistantName)
 
-        Section("Personalization") {
+        var learnOn by remember { mutableStateOf(assistant.learning) }
+        var learned by remember { mutableStateOf(assistant.learnedSummary()) }
+        FolderSection(
+            title = "Personalization",
+            summary = if (learnOn) "Learning active" else "Learning paused",
+            testTag = "folder_personalization",
+        ) {
             RoutinesRows()
-            var learnOn by remember { mutableStateOf(assistant.learning) }
-            var learned by remember { mutableStateOf(assistant.learnedSummary()) }
             SwitchRow(
-                "Learn from how I use ${Branding.ASSISTANT_NAME}",
+                "Learn from how I use $assistantName",
                 "Kept only on this phone: which commands you use and when, and your own phrases once Gemini has understood them. Never contacts.",
                 learnOn,
             ) {
@@ -269,14 +295,19 @@ fun SettingsScreen(assistant: AssistantViewModel) {
             }
         }
 
-        Section("Permissions") {
+        FolderSection(
+            title = "Permissions",
+            summary = (if (callAlertsGranted) "Calls allowed" else "Calls needed") +
+                " · " + (if (batteryExempt) "Battery unrestricted" else "Battery limited"),
+            testTag = "folder_permissions",
+        ) {
             ControlCard(Modifier.padding(vertical = 8.dp), showWhenOn = true)
             InfoRow(
                 "Incoming call & contact alerts",
                 if (callAlertsGranted) {
-                    "Allowed. ${Branding.ASSISTANT_NAME} announces caller names and can answer or reject calls."
+                    "Allowed. $assistantName announces caller names and can answer or reject calls."
                 } else {
-                    "Allow Phone, Call Log, and Contacts so ${Branding.ASSISTANT_NAME} announces caller names and can answer or reject calls."
+                    "Allow Phone, Call Log, and Contacts so $assistantName announces caller names and can answer or reject calls."
                 },
             ) {
                 TextButton(
@@ -293,12 +324,22 @@ fun SettingsScreen(assistant: AssistantViewModel) {
                     },
                 ) { Text(if (callAlertsGranted) "Open" else "Allow") }
             }
-            InfoRow("Background running", if (batteryExempt) "Allowed. The phone won't stop the wake word." else "The phone may stop the wake word to save battery. Allow ${Branding.ASSISTANT_NAME} under Battery → Unrestricted.") {
+            InfoRow("Background running", if (batteryExempt) "Allowed. The phone won't stop the wake word." else "The phone may stop the wake word to save battery. Allow $assistantName under Battery → Unrestricted.") {
                 TextButton(onClick = { open(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS) }) { Text("Open") }
             }
         }
 
-        Section("Privacy") {
+        val memory = remember { MemoryStore(context) }
+        var notes by remember { mutableStateOf(memory.notes().size) }
+        LifecycleResumeEffect(Unit) {
+            notes = memory.notes().size
+            onPauseOrDispose { }
+        }
+        FolderSection(
+            title = "Privacy",
+            summary = "$notes saved note(s) on this phone",
+            testTag = "folder_privacy",
+        ) {
             InfoRow(
                 "What leaves the phone",
                 "The wake word, local commands and voice navigation stay on this phone. Gemini gets only requests the phone can't handle: " +
@@ -306,32 +347,30 @@ fun SettingsScreen(assistant: AssistantViewModel) {
                     "Nothing is recorded. The diagnostic log keeps timings and states, never your words.",
             )
             InfoRow("Standby", "Between requests only the wake word runs; Gemini is disconnected.")
-            val memory = remember { MemoryStore(context) }
-            var notes by remember { mutableStateOf(memory.notes().size) }
-            LifecycleResumeEffect(Unit) {
-                notes = memory.notes().size
-                onPauseOrDispose { }
-            }
             InfoRow(
-                "What ${Branding.ASSISTANT_NAME} remembers",
+                "What $assistantName remembers",
                 "$notes note(s) you asked it to remember, kept on this phone only. Gemini sees one only when you ask about it.",
             ) {
                 if (notes > 0) TextButton(onClick = { memory.clearNotes().also { notes = 0 } }) { Text("Forget all") }
             }
         }
 
-        PassSection(assistant)
+        PassSection(assistant, assistantName)
 
-        Section("About") {
-            InfoRow(Branding.ASSISTANT_NAME, "Version ${versionName(context)}")
+        FolderSection(
+            title = "About",
+            summary = "$assistantName · Version ${versionName(context)}",
+            testTag = "folder_about",
+        ) {
+            InfoRow(assistantName, "Version ${versionName(context)}")
         }
-        SupportSection()
-        Spacer(Modifier.height(8.dp))
+        SupportSection(assistantName)
+        Spacer(Modifier.height(12.dp))
     }
 }
 
 @Composable
-private fun UserNameSection(assistant: AssistantViewModel) {
+private fun UserNameSection(assistant: AssistantViewModel, assistantName: String) {
     val savedName by assistant.userName.collectAsStateWithLifecycle()
     val keyboard = LocalSoftwareKeyboardController.current
     var editing by remember { mutableStateOf(savedName.isEmpty()) }
@@ -348,14 +387,18 @@ private fun UserNameSection(assistant: AssistantViewModel) {
         }
     }
 
-    Section("Your profile") {
+    FolderSection(
+        title = "Your profile",
+        summary = savedName.ifEmpty { "Set your name" },
+        testTag = "folder_profile",
+    ) {
         if (!editing && savedName.isNotEmpty()) {
             InfoRow(
                 "Your name",
                 if (justSaved) {
-                    "Saved! ${Branding.ASSISTANT_NAME} will recognize and call you $savedName."
+                    "Saved! $assistantName will recognize and call you $savedName."
                 } else {
-                    "$savedName — ${Branding.ASSISTANT_NAME} recognizes and addresses you by this name."
+                    "$savedName — $assistantName recognizes and addresses you by this name."
                 },
             ) {
                 TextButton(
@@ -374,7 +417,7 @@ private fun UserNameSection(assistant: AssistantViewModel) {
             ) {
                 Text("Your name", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Set your name so ${Branding.ASSISTANT_NAME} recognizes you and calls you by it. You can change it anytime.",
+                    "Set your name so $assistantName recognizes you and calls you by it. You can change it anytime.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Muted,
                 )

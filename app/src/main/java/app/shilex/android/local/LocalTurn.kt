@@ -261,7 +261,7 @@ class LocalTurn private constructor(private val context: Context) {
             Steps.Plan.Single -> Unit
         }
         // Phrases learned from earlier Gemini fallbacks run locally too.
-        val command = actions.pick(texts) ?: personal.alias(texts) ?: habits()?.lookup(texts)
+        val command = actions.pick(texts, settings.assistantName) ?: personal.alias(texts) ?: habits()?.lookup(texts)
         if (command == null) texts.firstOrNull()?.let(personal::missed)
         if (command == null) texts.firstOrNull()?.let(personal::missed)
         // Numbers on screen: the user is navigating, so anything that isn't a phone command is a

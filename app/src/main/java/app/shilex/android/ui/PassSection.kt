@@ -22,7 +22,7 @@ import app.shilex.android.store.Store
  * builds). Everything for accessibility is free either way.
  */
 @Composable
-fun PassSection(assistant: AssistantViewModel) {
+fun PassSection(assistant: AssistantViewModel, assistantName: String = Branding.ASSISTANT_NAME) {
     val context = LocalContext.current
     if (Store.ADS) {
         val pass by Store.state.collectAsStateWithLifecycle()
@@ -31,11 +31,15 @@ fun PassSection(assistant: AssistantViewModel) {
             Store.refresh(context)
             onPauseOrDispose { }
         }
-        Section("Ads") {
+        FolderSection(
+            title = "Ads",
+            summary = if (pass.adFree) "Ad-free pass active" else "Ad preferences & pass",
+            testTag = "folder_ads",
+        ) {
             InfoRow(
                 "Ad-free pass",
                 message ?: pass.status.ifEmpty {
-                    "${Branding.ASSISTANT_NAME} shows an occasional small ad on its Activity page and, at most twice a day, a " +
+                    "$assistantName shows an occasional small ad on its Activity page and, at most twice a day, a " +
                         "full-screen ad after a conversation ends on its screen. Never while it listens or works, and never in " +
                         "hands-free mode. Every accessibility feature is free. " +
                         if (app.shilex.android.BuildConfig.PLAY_BILLING) {
@@ -59,8 +63,12 @@ fun PassSection(assistant: AssistantViewModel) {
             }
         }
     }
-    Section("Usage statistics") {
-        var consent by remember { mutableStateOf(assistant.analyticsConsent) }
+    var consent by remember { mutableStateOf(assistant.analyticsConsent) }
+    FolderSection(
+        title = "Usage statistics",
+        summary = if (consent == true) "Sharing anonymous counts" else "Off",
+        testTag = "folder_usage_statistics",
+    ) {
         SwitchRow(
             "Share anonymous usage counts",
             "Off until you turn it on. Sends to Google Analytics for Firebase only which kind of command ran (e.g. \"Back\"), " +

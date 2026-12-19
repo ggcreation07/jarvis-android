@@ -27,7 +27,7 @@ import app.shilex.android.local.LocalTurn
  * phone (offline too, several in one line), everything else goes to Gemini. The reply is spoken.
  */
 @Composable
-fun TypeField(modifier: Modifier = Modifier) {
+fun TypeField(modifier: Modifier = Modifier, assistantName: String = Branding.ASSISTANT_NAME) {
     val context = LocalContext.current
     var text by rememberSaveable { mutableStateOf("") }
     val send = {
@@ -40,7 +40,7 @@ fun TypeField(modifier: Modifier = Modifier) {
     OutlinedTextField(
         value = text,
         onValueChange = { text = it },
-        placeholder = { Text("Type to ${Branding.ASSISTANT_NAME}…") },
+        placeholder = { Text("Type to $assistantName…") },
         singleLine = true,
         shape = RoundedCornerShape(24.dp),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),

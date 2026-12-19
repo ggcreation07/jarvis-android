@@ -1,7 +1,14 @@
 package app.shilex.android.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,21 +16,32 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /** A titled group of rows on a raised card. */
@@ -46,6 +64,95 @@ fun Section(title: String?, modifier: Modifier = Modifier, content: @Composable 
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             content = content,
         )
+    }
+}
+
+/** A folder-style collapsible settings section that keeps the screen uncluttered until opened. */
+@Composable
+fun FolderSection(
+    title: String,
+    summary: String? = null,
+    initiallyExpanded: Boolean = false,
+    testTag: String? = null,
+    icon: ImageVector = FolderIcon,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    var expanded by rememberSaveable(title) { mutableStateOf(initiallyExpanded) }
+    val rotation by animateFloatAsState(if (expanded) 180f else 0f, label = "folder_chevron")
+    val shape = MaterialTheme.shapes.medium
+    val borderColor = if (expanded) Accent.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant
+    val shownIcon = if (expanded && icon == FolderIcon) FolderOpenIcon else icon
+
+    Column(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Surface, shape)
+            .border(1.dp, borderColor, shape),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 58.dp)
+                .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(36.dp)
+                    .background(
+                        color = if (expanded) Accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(10.dp),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = shownIcon,
+                    contentDescription = if (expanded) "Collapse $title" else "Expand $title",
+                    tint = if (expanded) Accent else Muted,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                if (!summary.isNullOrBlank()) {
+                    Text(
+                        summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                imageVector = ChevronDownIcon,
+                contentDescription = null,
+                tint = if (expanded) Accent else Muted,
+                modifier = Modifier.size(22.dp).rotate(rotation),
+            )
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    content = content,
+                )
+            }
+        }
     }
 }
 
@@ -90,6 +197,68 @@ fun Pill(text: String, color: Color, modifier: Modifier = Modifier, dot: Boolean
         if (dot) Box(Modifier.size(6.dp).background(color, CircleShape))
         Text(text, style = MaterialTheme.typography.labelMedium, color = color)
     }
+}
+
+/** Material's folder glyph (not in the core icon set). */
+val FolderIcon: ImageVector by lazy {
+    ImageVector.Builder("Folder", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(10f, 4f)
+            horizontalLineTo(4f)
+            curveToRelative(-1.1f, 0f, -1.99f, 0.9f, -1.99f, 2f)
+            lineTo(2f, 18f)
+            curveToRelative(0f, 1.1f, 0.9f, 2f, 2f, 2f)
+            horizontalLineToRelative(16f)
+            curveToRelative(1.1f, 0f, 2f, -0.9f, 2f, -2f)
+            verticalLineTo(8f)
+            curveToRelative(0f, -1.1f, -0.9f, -2f, -2f, -2f)
+            horizontalLineToRelative(-8f)
+            lineToRelative(-2f, -2f)
+            close()
+        }
+    }.build()
+}
+
+/** Material's folder_open glyph (not in the core icon set). */
+val FolderOpenIcon: ImageVector by lazy {
+    ImageVector.Builder("FolderOpen", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(20f, 6f)
+            horizontalLineToRelative(-8f)
+            lineToRelative(-2f, -2f)
+            horizontalLineTo(4f)
+            curveToRelative(-1.1f, 0f, -1.99f, 0.9f, -1.99f, 2f)
+            lineTo(2f, 18f)
+            curveToRelative(0f, 1.1f, 0.9f, 2f, 2f, 2f)
+            horizontalLineToRelative(16f)
+            curveToRelative(1.1f, 0f, 2f, -0.9f, 2f, -2f)
+            verticalLineTo(8f)
+            curveToRelative(0f, -1.1f, -0.9f, -2f, -2f, -2f)
+            close()
+            moveTo(20f, 18f)
+            horizontalLineTo(4f)
+            verticalLineTo(8f)
+            horizontalLineToRelative(16f)
+            verticalLineToRelative(10f)
+            close()
+        }
+    }.build()
+}
+
+/** Material's keyboard_arrow_down glyph (not in the core icon set). */
+val ChevronDownIcon: ImageVector by lazy {
+    ImageVector.Builder("ChevronDown", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(7.41f, 8.59f)
+            lineTo(12f, 13.17f)
+            lineToRelative(4.59f, -4.58f)
+            lineTo(18f, 10f)
+            lineToRelative(-6f, 6f)
+            lineToRelative(-6f, -6f)
+            lineToRelative(1.41f, -1.41f)
+            close()
+        }
+    }.build()
 }
 
 /** Material's microphone glyph (not in the core icon set). */

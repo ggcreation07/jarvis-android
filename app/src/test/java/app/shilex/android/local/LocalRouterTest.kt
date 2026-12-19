@@ -246,4 +246,19 @@ class LocalRouterTest {
             "mujhe pehchante ho",
         )
     }
+
+    @Test
+    fun assistantIdentityQueriesAndCustomLead() {
+        check(
+            LocalCommand.WhoAreYou,
+            "what is your name",
+            "what's your name",
+            "who are you",
+            "tumhara naam kya hai",
+            "aapka naam kya hai",
+            "tum kaun ho",
+        )
+        assertEquals(OpenApp("youtube"), LocalRouter.match("Hey FRIDAY, YouTube kholo", assistantName = "FRIDAY"))
+        assertEquals(OpenApp("youtube"), LocalRouter.match("Maya open youtube", assistantName = "Maya"))
+    }
 }

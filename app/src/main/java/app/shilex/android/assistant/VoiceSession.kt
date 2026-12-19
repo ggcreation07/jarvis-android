@@ -13,6 +13,7 @@ import app.shilex.android.audio.Speaker
 import app.shilex.android.audio.VOICE_LEVEL
 import app.shilex.android.audio.headphonesConnected
 import app.shilex.android.audio.pcmLevel
+import app.shilex.android.data.AssistantCategory
 import app.shilex.android.data.KeyCheckResult
 import app.shilex.android.data.KeyVault
 import app.shilex.android.data.Network
@@ -246,6 +247,28 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         client.send(LiveProtocol.appNoteMessage(note))
     }
 
+    /** Applies updated assistant category, name, or voice to an active Gemini session immediately. */
+    fun notifyPersonaChanged(category: AssistantCategory, name: String, voice: String, voiceChanged: Boolean) {
+        if (!wanted) return
+        if (voiceChanged) {
+            Diag.i("session: reconnecting to apply new voice $voice (${category.label})")
+            resumeHandle = null
+            socketReady = false
+            client.close()
+            connect()
+            return
+        }
+        if (socketReady) {
+            val grammar = if (category == AssistantCategory.Female) "feminine Hindi/English grammar (e.g. kar rahi hoon)" else "masculine Hindi/English grammar (e.g. kar raha hoon)"
+            client.send(
+                LiveProtocol.appNoteMessage(
+                    "The user updated your settings: your name is now \"$name\" and your persona category is ${category.label}. " +
+                        "Adopt this identity right away and use $grammar.",
+                ),
+            )
+        }
+    }
+
     /** Appends a complete chat message (typed user input or local reply) to the visible conversation. */
     fun recordChatLine(fromUser: Boolean, text: String) {
         val clean = text.trim()
@@ -316,10 +339,12 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         val setup = LiveProtocol.Setup(
             model = settings.model,
             systemInstruction = Instructions.build(
-                settings.replyLanguage,
-                java.time.ZonedDateTime.now(),
-                if (settings.learning) Habits.get(app).summaryUnlessLocked(app, java.time.LocalTime.now().hour) else "",
-                settings.userName,
+                replyLanguage = settings.replyLanguage,
+                now = java.time.ZonedDateTime.now(),
+                habits = if (settings.learning) Habits.get(app).summaryUnlessLocked(app, java.time.LocalTime.now().hour) else "",
+                userName = settings.userName,
+                assistantName = settings.assistantName,
+                assistantCategory = settings.assistantCategory,
             ),
             voice = settings.voice,
             languages = settings.speechLanguages,

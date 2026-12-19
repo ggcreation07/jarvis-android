@@ -35,4 +35,5 @@ val LocalCommand.label: String
         LocalCommand.ReadMessage -> "Read message"
         is LocalCommand.ReplyMessage -> "Reply"
         LocalCommand.WhoAmI -> "Your name"
+        LocalCommand.WhoAreYou -> "Assistant identity"
     }

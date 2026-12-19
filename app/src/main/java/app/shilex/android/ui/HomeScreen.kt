@@ -73,7 +73,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 /** What the assistant is doing, in words and a colour, from the session and the local turn. */
 private data class Status(val title: String, val hint: String, val badge: String, val orb: Phase, val live: Boolean)
 
-private fun status(state: UiState, local: LocalPhase, session: Boolean, userName: String): Status = when {
+private fun status(state: UiState, local: LocalPhase, session: Boolean, userName: String, assistantName: String): Status = when {
     local == LocalPhase.Listening -> Status("Listening", "Say a command. Simple ones run on this phone.", "On phone", Phase.Listening, true)
     local == LocalPhase.Doing -> Status("Working", "Doing it on this phone.", "On phone", Phase.Connecting, true)
     local == LocalPhase.Speaking -> Status("Speaking", "Answered on this phone.", "On phone", Phase.Speaking, true)
@@ -83,7 +83,7 @@ private fun status(state: UiState, local: LocalPhase, session: Boolean, userName
     session && state.problem == null -> Status(
         "Active",
         "The screen stays on. Tap the mic or use the Home button for the next command.",
-        "${Branding.ASSISTANT_NAME} active",
+        "$assistantName active",
         Phase.Off,
         false,
     )
@@ -114,6 +114,7 @@ fun HomeScreen(
     onSeeActivity: () -> Unit,
     favourites: List<LocalCommand> = emptyList(),
     userName: String = "",
+    assistantName: String = Branding.ASSISTANT_NAME,
 ) {
     val context = LocalContext.current
     val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -128,7 +129,7 @@ fun HomeScreen(
         if (granted) onStart() else askMic.launch(Manifest.permission.RECORD_AUDIO)
     }
     val session by app.shilex.android.control.ControlSession.active.collectAsStateWithLifecycle()
-    val now = status(state, localPhase, session, userName)
+    val now = status(state, localPhase, session, userName, assistantName)
     val problem = state.problem != null && !now.live
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val hasChat = state.lines.isNotEmpty()
@@ -136,7 +137,7 @@ fun HomeScreen(
 
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(Branding.ASSISTANT_NAME, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            Text(assistantName, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
             if (hasChat && state.phase == Phase.Off && localPhase == LocalPhase.Idle) {
                 TextButton(
                     onClick = onClearChat,
@@ -163,7 +164,7 @@ fun HomeScreen(
                     modifier = Modifier
                         .size(if (hasChat) 116.dp else 220.dp)
                         .testTag("jarvis_orb")
-                        .semantics { contentDescription = "${Branding.ASSISTANT_NAME}: ${now.title}" }
+                        .semantics { contentDescription = "$assistantName: ${now.title}" }
                         .clickable(remember { MutableInteractionSource() }, indication = null) {
                             when (state.phase) {
                                 Phase.Off -> if (localPhase == LocalPhase.Idle) startListening()
@@ -191,7 +192,7 @@ fun HomeScreen(
         }
 
         if (hasChat) {
-            Conversation(state.lines, imeVisible, Modifier.fillMaxWidth().weight(1f))
+            Conversation(state.lines, imeVisible, assistantName, Modifier.fillMaxWidth().weight(1f))
         } else if (imeVisible) {
             // Keep the whole page above the keyboard scrollable while typing before a chat starts.
             Column(
@@ -223,7 +224,7 @@ fun HomeScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val live = now.live
-            TypeField(Modifier.weight(1f))
+            TypeField(Modifier.weight(1f), assistantName = assistantName)
             FilledIconButton(
                 onClick = { if (live) onStop() else startListening() },
                 modifier = Modifier.size(if (imeVisible) 52.dp else 64.dp).testTag("mic_toggle_button"),
@@ -287,7 +288,7 @@ private fun Recent(entries: List<ActivityLog.Entry>, onSeeAll: () -> Unit) {
 }
 
 @Composable
-private fun Conversation(lines: List<Line>, imeVisible: Boolean, modifier: Modifier) {
+private fun Conversation(lines: List<Line>, imeVisible: Boolean, assistantName: String, modifier: Modifier) {
     val list = rememberLazyListState()
     val clipboard = LocalClipboardManager.current
     var copiedId by remember { mutableStateOf<Long?>(null) }
@@ -315,7 +316,7 @@ private fun Conversation(lines: List<Line>, imeVisible: Boolean, modifier: Modif
                 horizontalAlignment = if (line.fromUser) Alignment.End else Alignment.Start,
             ) {
                 Text(
-                    text = if (line.fromUser) "You" else Branding.ASSISTANT_NAME,
+                    text = if (line.fromUser) "You" else assistantName,
                     style = MaterialTheme.typography.labelMedium,
                     color = Muted,
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),

@@ -5,12 +5,15 @@ import android.media.AudioAttributes
 import android.os.Handler
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import app.shilex.android.Diag
 import app.shilex.android.audio.VoiceVolume
+import app.shilex.android.data.AssistantCategory
+import app.shilex.android.data.Settings
 import java.util.Locale
 
 /**
- * The phone's own voice for [LocalTurn]'s short replies and notices, at JARVIS's voice volume.
+ * The phone's own voice for [LocalTurn]'s short replies and notices, at the assistant's voice volume.
  * [onReplyDone] runs on the main thread when a reply has been spoken (or failed).
  */
 class ReplyVoice(private val context: Context, private val main: Handler, private val onReplyDone: () -> Unit) {
@@ -29,6 +32,7 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
             tts?.setAudioAttributes(
                 AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build(),
             )
+            tts?.let(::applyCategoryVoice)
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) = SelfVoice.started()
                 override fun onDone(utteranceId: String?) {
@@ -45,6 +49,7 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
     /** Speaks a turn's reply; false if the voice isn't ready (nothing is spoken then). */
     fun reply(text: String): Boolean {
         val voice = tts?.takeIf { ready } ?: return false
+        applyCategoryVoice(voice)
         voice.speak(text, TextToSpeech.QUEUE_FLUSH, VoiceVolume.ttsParams(), REPLY)
         return true
     }
@@ -56,6 +61,7 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
     fun parts(parts: List<String>, done: (Int) -> Unit): Boolean {
         val voice = tts?.takeIf { ready } ?: return false
         if (parts.isEmpty()) return reply("")
+        applyCategoryVoice(voice)
         partDone = done
         lastPart = parts.lastIndex
         parts.forEachIndexed { i, text ->
@@ -77,8 +83,44 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
         warmUp()
         main.postDelayed({
             val voice = tts?.takeIf { ready }
-            if (voice != null) voice.speak(text, TextToSpeech.QUEUE_ADD, VoiceVolume.ttsParams(), "notice") else Diag.w("local: no voice for a notice")
+            if (voice != null) {
+                applyCategoryVoice(voice)
+                voice.speak(text, TextToSpeech.QUEUE_ADD, VoiceVolume.ttsParams(), "notice")
+            } else {
+                Diag.w("local: no voice for a notice")
+            }
         }, if (ready) 0 else WARMUP_MS)
+    }
+
+    private fun applyCategoryVoice(engine: TextToSpeech) {
+        val category = Settings(context).assistantCategory
+        val matched = runCatching { pickVoice(engine.voices, category) }.getOrNull()
+        if (matched != null) {
+            runCatching { engine.voice = matched }
+            engine.setPitch(if (category == AssistantCategory.Female) 1.04f else 0.96f)
+        } else {
+            engine.setPitch(if (category == AssistantCategory.Female) 1.15f else 0.88f)
+        }
+    }
+
+    private fun pickVoice(voices: Set<Voice>?, category: AssistantCategory): Voice? {
+        if (voices.isNullOrEmpty()) return null
+        val candidates = voices.filter { v ->
+            !v.isNetworkConnectionRequired && (v.locale.language == "en" || v.locale.language == "hi")
+        }.ifEmpty { voices.filter { it.locale.language == "en" || it.locale.language == "hi" } }
+        val inIndia = candidates.filter { it.locale.country.equals("IN", ignoreCase = true) }.ifEmpty { candidates }
+        val keywords = when (category) {
+            AssistantCategory.Male -> listOf("male", "-end-", "-ind-", "-enc-", "-ene-", "man", "guy", "rishi", "prabhat")
+            AssistantCategory.Female -> listOf("female", "-ena-", "-enb-", "-inc-", "-hia-", "woman", "girl", "veena", "neerja", "lekha")
+        }
+        val opposite = when (category) {
+            AssistantCategory.Male -> listOf("female", "woman", "girl", "veena", "neerja", "lekha")
+            AssistantCategory.Female -> listOf("male", "man", "guy", "rishi", "prabhat")
+        }
+        return inIndia.firstOrNull { v ->
+            val n = v.name.lowercase()
+            keywords.any { it in n } && opposite.none { it in n }
+        }
     }
 
     fun shutDown() {

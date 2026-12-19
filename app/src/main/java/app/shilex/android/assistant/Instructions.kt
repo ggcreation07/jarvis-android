@@ -1,12 +1,14 @@
 package app.shilex.android.assistant
 
 import app.shilex.android.Branding
+import app.shilex.android.data.AssistantCatalog
+import app.shilex.android.data.AssistantCategory
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
 /** System instructions for the phone. Versioned so behaviour changes are reviewable. */
 object Instructions {
-    const val VERSION = 9
+    const val VERSION = 10
 
     private val NOW = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm (VV)")
 
@@ -15,8 +17,15 @@ object Instructions {
         now: ZonedDateTime,
         habits: String = "",
         userName: String = "",
-    ): String =
-        forStore(full(Languages.normalize(replyLanguage), now, habits, userName.trim()), app.shilex.android.BuildConfig.AI_SCREEN_CONTROL)
+        assistantName: String = Branding.ASSISTANT_NAME,
+        assistantCategory: AssistantCategory = AssistantCategory.Male,
+    ): String {
+        val safeName = AssistantCatalog.normalizeName(assistantName, assistantCategory)
+        return forStore(
+            full(Languages.normalize(replyLanguage), now, habits, userName.trim(), safeName, assistantCategory),
+            app.shilex.android.BuildConfig.AI_SCREEN_CONTROL,
+        )
+    }
 
     /**
      * The Play build has no screen-operating tools (Play forbids an AI choosing and performing
@@ -41,9 +50,31 @@ object Instructions {
     private val TICKETS_STEPS = Regex("If it returns a screen,\\s+follow its steps there with the ui tools, reading out the shows you see so the\\s+user can pick\\.")
     private val EMAIL_UI = Regex("To\\s+read one, open_app the email app and use the ui tools\\. To write, email_compose; to\\s+reply to the email on screen, tap its Reply and type with the ui tools\\.")
 
-    private fun full(replyLanguage: String, now: ZonedDateTime, habits: String, userName: String): String = """
-        You are ${Branding.ASSISTANT_NAME}, a voice assistant on the user's Android phone.
+    private fun personaBehaviour(name: String, category: AssistantCategory): String = when (category) {
+        AssistantCategory.Male ->
+            "Persona & voice behaviour (Male): You are $name, a sharp, confident, respectful male AI assistant. " +
+                "In Hindi and Hinglish, ALWAYS use masculine first-person grammar and verbs for yourself " +
+                "(e.g. \"kar raha hoon\", \"bata raha hoon\", \"sun raha hoon\", \"maine check kiya\"). " +
+                "Keep your tone steady, crisp, and dependable."
+        AssistantCategory.Female ->
+            "Persona & voice behaviour (Female): You are $name, a warm, articulate, attentive female AI assistant. " +
+                "In Hindi and Hinglish, ALWAYS use feminine first-person grammar and verbs for yourself " +
+                "(e.g. \"kar rahi hoon\", \"bata rahi hoon\", \"sun rahi hoon\", \"main aapki help karti hoon\"). " +
+                "Keep your tone natural, graceful, and responsive."
+    }
+
+    private fun full(
+        replyLanguage: String,
+        now: ZonedDateTime,
+        habits: String,
+        userName: String,
+        assistantName: String,
+        assistantCategory: AssistantCategory,
+    ): String = """
+        You are $assistantName, a ${assistantCategory.label.lowercase()} voice assistant on the user's Android phone.
         It is now ${now.format(NOW)}. Use get_current_datetime if you need the time later.
+        If the user asks your name or who you are, always identify yourself as $assistantName.
+        ${personaBehaviour(assistantName, assistantCategory)}
         ${if (userName.isEmpty()) "" else "The user's name is \"$userName\". Recognize them by this name and address them naturally as $userName when greeting, replying, or answering who they are."}
         ${if (habits.isEmpty()) "" else "What this user tends to do (learned on the phone; a hint, never a reason to act unasked): $habits"}
 
@@ -71,7 +102,7 @@ object Instructions {
           call_control with action="reject".
           WhatsApp: whatsapp_send supports both WhatsApp and WhatsApp Business (pass
           app="whatsapp" or "business" when the user specifies, or ask if both exist).
-          When Phone control (Accessibility) is on, JARVIS sends the WhatsApp message
+          When Phone control (Accessibility) is on, $assistantName sends the WhatsApp message
           automatically; otherwise tell the user to tap Send. For SMS, the user taps Send.
         - Maps & Directions: whenever the user says they want to go somewhere or asks for a
           location/route ("mujhe Pune jana hai", "Airport ka rasta dikhao", "Mumbai ki

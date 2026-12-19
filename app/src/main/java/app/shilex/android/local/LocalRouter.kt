@@ -51,6 +51,8 @@ sealed interface LocalCommand {
     data class ReplyMessage(val text: String) : LocalCommand
     /** Answer "who am I?" / "what's my name?" using the saved user name. */
     data object WhoAmI : LocalCommand
+    /** Answer "what's your name?" / "who are you?" using the configured assistant name & category. */
+    data object WhoAreYou : LocalCommand
 }
 
 enum class DeveloperField {
@@ -86,13 +88,13 @@ object LocalRouter {
         alternatives.take(3).mapNotNull { (NavRouter.match(it) as? LocalCommand.TapNumber)?.number }.distinct().size > 1
 
     /** The first recogniser alternative that matches wins. */
-    fun match(alternatives: List<String>): LocalCommand? = alternatives.withIndex().firstNotNullOfOrNull { (i, text) ->
-        match(text)?.also { if (i > 0) app.shilex.android.Diag.i("local: matched guess ${i + 1} of ${alternatives.size}") }
+    fun match(alternatives: List<String>, assistantName: String = ""): LocalCommand? = alternatives.withIndex().firstNotNullOfOrNull { (i, text) ->
+        match(text, assistantName)?.also { if (i > 0) app.shilex.android.Diag.i("local: matched guess ${i + 1} of ${alternatives.size}") }
     }
 
-    fun match(text: String): LocalCommand? {
+    fun match(text: String, assistantName: String = ""): LocalCommand? {
         val rawLatin = HindiWords.latin(text)
-        val s = normalize(rawLatin)
+        val s = normalize(rawLatin, assistantName)
         if (s.isNotEmpty() && !has(s, "play", "chalao", "bajao", "laga")) {
             developer(s)?.let { return it }
         }
@@ -102,10 +104,10 @@ object LocalRouter {
         messageCommand(s, rawLatin)?.let { return it }
         if (MORE.containsMatchIn(s)) return null // several requests or a message: Gemini's job
         return stop(s) ?: timer(s) ?: alarm(s) ?: torch(s) ?: volume(s) ?: mute(s) ?: media(s) ?: battery(s) ?: time(s)
-            ?: whoAmI(rawLatin, s) ?: developer(s) ?: mapCommand(s) ?: openApp(s)
+            ?: whoAreYou(rawLatin, s) ?: whoAmI(rawLatin, s) ?: developer(s) ?: mapCommand(s) ?: openApp(s)
     }
 
-    fun normalize(text: String): String {
+    fun normalize(text: String, assistantName: String = ""): String {
         val words = text.lowercase()
             .replace("%", " percent ")
             .replace(Regex("\\ba\\.?\\s?m\\b\\.?"), "am")
@@ -116,6 +118,15 @@ object LocalRouter {
         var s = " ${numbers(words)} "
         // The offline recogniser only knows English words; Hinglish comes out as sound-alikes.
         for ((heard, meant) in SOUNDS) s = s.replace(" $heard ", " $meant ")
+        val customLead = assistantName.lowercase().replace(Regex("[^a-z0-9 ]"), " ").replace(Regex("\\s+"), " ").trim()
+        if (customLead.isNotEmpty()) {
+            for (prefix in listOf("hey $customLead", "hi $customLead", "ok $customLead", "okay $customLead", customLead)) {
+                if (s.startsWith(" $prefix ")) {
+                    s = s.removePrefix(" $prefix")
+                    break
+                }
+            }
+        }
         for (lead in LEADS) if (s.startsWith(" $lead ")) s = s.removePrefix(" $lead")
         for (filler in FILLERS) s = s.replace(" $filler ", " ")
         for (tail in TAILS) if (s.endsWith(" $tail ")) s = s.removeSuffix("$tail ")
@@ -232,6 +243,19 @@ object LocalRouter {
             .trim()
         return if (WHO_AM_I.containsMatchIn(rawNorm) || WHO_AM_I.containsMatchIn(s)) {
             LocalCommand.WhoAmI
+        } else {
+            null
+        }
+    }
+
+    private fun whoAreYou(rawLatin: String, s: String): LocalCommand? {
+        val rawNorm = rawLatin.lowercase()
+            .replace(Regex("[^a-z0-9 ]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (has(rawNorm, "developer", "creator", "maker", "author", "owner", "founder", "user")) return null
+        return if (WHO_ARE_YOU.containsMatchIn(rawNorm) || WHO_ARE_YOU.containsMatchIn(s)) {
+            LocalCommand.WhoAreYou
         } else {
             null
         }
@@ -405,6 +429,14 @@ object LocalRouter {
             "|(?:mera|hamara|apna)\\s+(?:naam|name)\\s+(?:kya|batao|bata|pata)" +
             "|(?:main|mai|mein|hum)\\s+(?:kaun|kon)\\s+(?:hoon|hu|hun)" +
             "|mujhe\\s+(?:pehchante|pahchante|pahchante|jaante|jante)" +
+            ")\\b.*$",
+    )
+    private val WHO_ARE_YOU = Regex(
+        "^.*\\b(" +
+            "(?:what\\s+is|what\\s+s|whats|tell\\s+me)?\\s*your\\s+name" +
+            "|who\\s+are\\s+you" +
+            "|(?:tumhara|tumara|tera|aapka|apka)\\s+(?:naam|name)\\s+(?:kya|batao|bata)" +
+            "|(?:tum|tu|aap)\\s+(?:kaun|kon)\\s+(?:ho|hain|hai)" +
             ")\\b.*$",
     )
 }

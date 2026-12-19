@@ -13,9 +13,33 @@ class Settings(context: Context) {
         get() = prefs.getString("model", null)?.takeIf { it != DEFAULT_MODEL } ?: LiveModels.current()
         set(value) = prefs.edit().putString("model", value).apply()
 
+    var assistantCategory: AssistantCategory
+        get() = AssistantCategory.fromId(prefs.getString("assistant_category", null))
+        set(value) = prefs.edit().putString("assistant_category", value.id).apply()
+
+    var assistantName: String
+        get() {
+            val category = assistantCategory
+            val stored = prefs.getString("assistant_name", null)?.trim().orEmpty()
+            return stored.ifEmpty { category.defaultName }
+        }
+        set(value) {
+            val cleaned = value.trim().take(AssistantCatalog.MAX_NAME_LENGTH)
+            prefs.edit().apply {
+                if (cleaned.isEmpty()) remove("assistant_name") else putString("assistant_name", cleaned)
+            }.apply()
+        }
+
     var voice: String
-        get() = prefs.getString("voice", "Puck") ?: "Puck"
-        set(value) = prefs.edit().putString("voice", value).apply()
+        get() {
+            val category = assistantCategory
+            val stored = prefs.getString("voice", null)
+            return AssistantCatalog.validVoiceFor(category, stored)
+        }
+        set(value) {
+            val valid = AssistantCatalog.validVoiceFor(assistantCategory, value)
+            prefs.edit().putString("voice", valid).apply()
+        }
 
     /** "auto", "hinglish" or a language code (assistant/Languages), as on desktop. Old values
      *  "english"/"hindi" read as "en"/"hi"; unknown ones as "auto". */

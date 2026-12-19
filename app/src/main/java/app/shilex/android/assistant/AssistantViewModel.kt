@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.Intent
 import android.os.PowerManager
 import androidx.lifecycle.AndroidViewModel
+import app.shilex.android.data.AssistantCatalog
+import app.shilex.android.data.AssistantCategory
 import app.shilex.android.data.Settings
 import app.shilex.android.learn.Habits
 import app.shilex.android.local.ActivityLog
@@ -43,13 +45,31 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _userName = MutableStateFlow(settings.userName)
 
-    /** The user's saved display name for JARVIS, live across screens. */
+    /** The user's saved display name for the assistant, live across screens. */
     val userName: StateFlow<String> = _userName.asStateFlow()
+
+    private val _assistantCategory = MutableStateFlow(settings.assistantCategory)
+
+    /** Male / Female persona & voice category for the assistant, live across screens. */
+    val assistantCategory: StateFlow<AssistantCategory> = _assistantCategory.asStateFlow()
+
+    private val _assistantName = MutableStateFlow(settings.assistantName)
+
+    /** Configured assistant name (e.g. JARVIS, FRIDAY, or custom), live across screens. */
+    val assistantName: StateFlow<String> = _assistantName.asStateFlow()
+
+    private val _assistantVoice = MutableStateFlow(settings.voice)
+
+    /** Configured Gemini voice ID for the selected category, live across screens. */
+    val assistantVoice: StateFlow<String> = _assistantVoice.asStateFlow()
 
     // Android holds preference listeners weakly, so keep this one referenced.
     private val watcher = settings.watch {
         _wakeWord.value = settings.wakeWord
         _userName.value = settings.userName
+        _assistantCategory.value = settings.assistantCategory
+        _assistantName.value = settings.assistantName
+        _assistantVoice.value = settings.voice
     }
 
     override fun onCleared() {
@@ -99,6 +119,24 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         val saved = settings.userName
         _userName.value = saved
         session.notifyUserNameChanged(saved)
+    }
+
+    fun saveAssistantProfile(category: AssistantCategory, name: String, voice: String) {
+        val oldVoice = settings.voice
+        val normalizedName = AssistantCatalog.normalizeName(name, category)
+        val validVoice = AssistantCatalog.validVoiceFor(category, voice)
+        settings.assistantCategory = category
+        settings.assistantName = normalizedName
+        settings.voice = validVoice
+        _assistantCategory.value = category
+        _assistantName.value = settings.assistantName
+        _assistantVoice.value = settings.voice
+        session.notifyPersonaChanged(
+            category = category,
+            name = settings.assistantName,
+            voice = settings.voice,
+            voiceChanged = !oldVoice.equals(settings.voice, ignoreCase = true),
+        )
     }
 
     var localCommands: Boolean

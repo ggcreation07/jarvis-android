@@ -36,16 +36,17 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Animated circle Orb floating over other apps: defaults to bottom center so the user can keep
- * using other apps while talking continuously. Tap to talk or cut in, double-tap to type,
- * drag to move. Shown automatically whenever a voice conversation is active over other apps,
- * or always when the "Floating orb" setting is on.
+ * Animated 4:4 assistant orb shown ONLY when JARVIS is activated from the Home button
+ * ([showFromHomeButton]). Starting a conversation inside the app never pops this overlay over
+ * the Home screen or other apps. Pressing Back hides the animation ([dismiss]) while keeping
+ * the active JARVIS session running in the background.
  */
 object FloatingOrb {
     private val main = Handler(Looper.getMainLooper())
     private var host: OverlayHost? = null
     private var params: WindowManager.LayoutParams? = null
 
+    @Volatile private var homeAssistVisible = false
     @Volatile private var anchoredBottomCenter = true
     @Volatile private var currentSizePx = 0
 
@@ -61,23 +62,36 @@ object FloatingOrb {
             main.post { showFromHomeButton(app) }
             return
         }
+        homeAssistVisible = true
         anchoredBottomCenter = true
         appVisible = false
-        sync(app)
+        applySync(app)
         if (host != null) {
             applySize(app, active = true, forceBottomCenter = true)
         }
     }
 
-    /** Shows or hides the orb to match active sessions, setting, permission, and screen visibility. */
-    fun sync(context: Context) {
+    /** Hides ONLY the Home-button animation (e.g. on Back press or entering app) without stopping JARVIS. */
+    fun dismiss(context: Context) {
         val app = context.applicationContext
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            main.post { sync(app) }
+            main.post { dismiss(app) }
             return
         }
+        homeAssistVisible = false
+        hide(app)
+    }
+
+    /** Keeps the Home-button orb in sync with the active session; never shows it for app-started sessions. */
+    fun sync(context: Context) {
+        val app = context.applicationContext
+        main.post { applySync(app) }
+    }
+
+    private fun applySync(app: Context) {
         val sessionActive = VoiceSession.get(app).active || LocalTurn.get(app).active
-        val want = (Settings(app).floatingOrb || sessionActive) && allowed(app) && !appVisible
+        if (!sessionActive) homeAssistVisible = false
+        val want = homeAssistVisible && sessionActive && allowed(app) && !appVisible
         if (want && host == null) {
             show(app, sessionActive)
         } else if (!want && host != null) {
@@ -127,14 +141,17 @@ object FloatingOrb {
             size,
             size,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            // Focusable only for Back interception while letting outside touches pass through and without stealing IME.
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = if (useDefault) defaultX else settings.orbX.coerceIn(0, (screen.widthPixels - size).coerceAtLeast(0))
             y = if (useDefault) defaultY else settings.orbY.coerceIn(0, (screen.heightPixels - size).coerceAtLeast(0))
         }
-        val orb = OverlayHost(context)
+        val orb = OverlayHost(context) { dismiss(context) }
         orb.open {
             val session = VoiceSession.get(context)
             val local = LocalTurn.get(context)

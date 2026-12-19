@@ -18,12 +18,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import app.shilex.android.Branding
 import app.shilex.android.data.Settings
 import app.shilex.android.notify.NotificationWatch
 
 /** Settings → Notification briefing: opt-in, notification access, and which apps it may read. */
 @Composable
-fun BriefingSection() {
+fun BriefingSection(assistantName: String = Branding.ASSISTANT_NAME) {
     val context = LocalContext.current
     val settings = remember { Settings(context) }
     var on by remember { mutableStateOf(settings.briefingOn) }
@@ -34,10 +35,14 @@ fun BriefingSection() {
         access = NotificationWatch.allowed(context)
         onPauseOrDispose { }
     }
-    Section("Notification briefing") {
+    FolderSection(
+        title = "Notification briefing",
+        summary = if (on) "On · ${apps.size} app(s) selected" else "Off",
+        testTag = "folder_notification_briefing",
+    ) {
         SwitchRow(
             "Notification briefing",
-            "Say \"summarize my notifications\" or \"WhatsApp ka summary batao\": JARVIS reads, on this phone, the sender, " +
+            "Say \"summarize my notifications\" or \"WhatsApp ka summary batao\": $assistantName reads, on this phone, the sender, " +
                 "time and visible preview of new notifications from the apps you choose, never codes or bank alerts, and only " +
                 "counts while the phone is locked.",
             on,
@@ -45,7 +50,7 @@ fun BriefingSection() {
             on = it
             settings.briefingOn = it
         }
-        InfoRow("Notification access", if (access) "Allowed." else "Off. A caregiver turns it on once: Open, then JARVIS, then Allow.") {
+        InfoRow("Notification access", if (access) "Allowed." else "Off. A caregiver turns it on once: Open, then $assistantName, then Allow.") {
             if (!access) {
                 TextButton(onClick = {
                     context.startActivity(Intent(AndroidSettings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
