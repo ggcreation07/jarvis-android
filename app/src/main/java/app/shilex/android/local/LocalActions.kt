@@ -186,6 +186,18 @@ class LocalActions(private val context: Context) {
             val intent = InfoTools.developerInstagramIntent(context)
             if (start(intent)) LocalResult("Opening ${Branding.SOCIAL_NAME} on Instagram.") else LocalResult("", handOff = true)
         }
+        DeveloperField.SecondInstagramId -> LocalResult("The developer's second Instagram is @${Branding.INSTAGRAM_SECOND_HANDLE}.")
+        DeveloperField.OpenSecondInstagram -> {
+            val intent = InfoTools.developerInstagramIntent(context, secondary = true)
+            if (start(intent)) LocalResult("Opening @${Branding.INSTAGRAM_SECOND_HANDLE} on Instagram.") else LocalResult("", handOff = true)
+        }
+        DeveloperField.Facebook -> LocalResult("The developer's Facebook profile is ${Branding.FACEBOOK_URL}")
+        DeveloperField.OpenFacebook -> {
+            val intent = InfoTools.developerFacebookIntent(context)
+            if (start(intent)) LocalResult("Opening ${Branding.SOCIAL_NAME}'s Facebook profile.") else LocalResult("", handOff = true)
+        }
+        DeveloperField.Editing -> LocalResult("${Branding.SOCIAL_NAME} is ${Branding.DEVELOPER_VIDEO_BIO.replaceFirstChar { it.lowercase() }}")
+        DeveloperField.Skills -> LocalResult("${Branding.DEVELOPER_VIDEO_BIO} ${Branding.DEVELOPER_SECURITY_BIO}")
     }
 
     private fun openGoogleMapsPip(destination: String, mode: String): LocalResult {

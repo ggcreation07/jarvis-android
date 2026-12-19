@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,7 +31,6 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,9 +64,9 @@ import app.shilex.android.assistant.VoiceSession
 import app.shilex.android.local.LocalPhase
 import app.shilex.android.local.LocalTurn
 import app.shilex.android.orb.FloatingOrb
+import app.shilex.android.orb.HomeAssistOrb
 import app.shilex.android.ui.Accent
 import app.shilex.android.ui.Muted
-import app.shilex.android.ui.Orb
 import app.shilex.android.ui.ShilexTheme
 import app.shilex.android.ui.Surface
 import app.shilex.android.ui.TypeField
@@ -259,7 +259,6 @@ private fun AssistBottomDock(
                 BoxWithConstraints(
                     Modifier
                         .fillMaxWidth()
-                        .height(210.dp)
                         .testTag("assist_bottom_orb")
                         .semantics { contentDescription = "${Branding.ASSISTANT_NAME}: $statusText" }
                         .clickable(remember { MutableInteractionSource() }, indication = null) {
@@ -274,11 +273,11 @@ private fun AssistBottomDock(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    val orbSize = minOf(maxWidth, 320.dp)
-                    Orb(
+                    val orbSize = minOf(maxWidth, 240.dp)
+                    HomeAssistOrb(
                         phase = phase,
                         level = level,
-                        modifier = Modifier.requiredSize(orbSize),
+                        modifier = Modifier.size(orbSize).aspectRatio(1f),
                     )
                 }
             }

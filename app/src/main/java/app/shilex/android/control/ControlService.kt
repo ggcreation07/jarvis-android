@@ -33,63 +33,36 @@ class ControlService : AccessibilityService() {
 
     // The power button locks the phone: the control session ends and the screen stays off.
     private val screenOff = ScreenOffReceiver()
+    private var screenOffRegistered = false
 
     // Numbers from the last ui_read, so "tap 4" means what the model just saw.
     @Volatile private var lastNodes: Map<Int, AccessibilityNodeInfo> = emptyMap()
 
     override fun onServiceConnected() {
+        super.onServiceConnected()
         instance = this
         Diag.i("control: on")
-        promoteToForeground()
-        runCatching {
-            androidx.core.content.ContextCompat.registerReceiver(
-                this,
-                screenOff,
-                android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF),
-                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
-            )
-        }.onFailure { Diag.w("control: screenOff receiver error: ${it.message}") }
-    }
-
-    private fun promoteToForeground() {
-        val channelId = "jarvis_control_channel"
-        val channel = android.app.NotificationChannel(
-            channelId,
-            "JARVIS Accessibility",
-            android.app.NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            setShowBadge(false)
-            description = "Keeps JARVIS phone control active without system battery termination."
-        }
-        runCatching {
-            getSystemService(android.app.NotificationManager::class.java).createNotificationChannel(channel)
-        }
-        val notification = androidx.core.app.NotificationCompat.Builder(this, channelId)
-            .setContentTitle("${app.shilex.android.Branding.ASSISTANT_NAME} Accessibility")
-            .setContentText("Phone control active")
-            .setSmallIcon(app.shilex.android.R.drawable.ic_notification)
-            .setCategory(androidx.core.app.NotificationCompat.CATEGORY_SERVICE)
-            .setOngoing(true)
-            .setSilent(true)
-            .build()
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-        } else {
-            0
-        }
-        runCatching {
-            androidx.core.app.ServiceCompat.startForeground(this, CONTROL_NOTIFICATION_ID, notification, type)
-        }.onFailure { err ->
-            Diag.w("control: startForeground(type=$type) failed (${err.javaClass.simpleName}: ${err.message}); retrying fallback")
-            runCatching { startForeground(CONTROL_NOTIFICATION_ID, notification) }
-                .onFailure { Diag.w("control: fallback startForeground failed: ${it.message}") }
+        if (!screenOffRegistered) {
+            runCatching {
+                androidx.core.content.ContextCompat.registerReceiver(
+                    this,
+                    screenOff,
+                    android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF),
+                    androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+                )
+                screenOffRegistered = true
+            }.onFailure { Diag.w("control: screenOff receiver error: ${it.message}") }
         }
     }
 
     override fun onTaskRemoved(rootIntent: android.content.Intent?) {
-        Diag.i("control: task removed (kept alive)")
-        promoteToForeground()
+        Diag.i("control: task removed")
         super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onUnbind(intent: android.content.Intent?): Boolean {
+        cleanup()
+        return super.onUnbind(intent)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -104,17 +77,24 @@ class ControlService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        cleanup()
+        Diag.i("control: off")
+        super.onDestroy()
+    }
+
+    private fun cleanup() {
         runCatching {
             if (instance === this) instance = null
+            lastNodes = emptyMap()
             ControlSession.end("phone control stopped")
-            runCatching { unregisterReceiver(screenOff) }
+            if (screenOffRegistered) {
+                runCatching { unregisterReceiver(screenOff) }
+                screenOffRegistered = false
+            }
             if (indicatorLazy.isInitialized()) indicator.hide()
             if (overlayLazy.isInitialized()) overlay.hideAll()
             if (numbersLazy.isInitialized()) numbers.hide()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            Diag.i("control: off")
         }
-        super.onDestroy()
     }
 
     class Snapshot(val packageName: String, val appLabel: String, val elements: List<ScreenElement>, val more: Boolean) {
@@ -192,19 +172,27 @@ class ControlService : AccessibilityService() {
         Snapshot(pkg, label, elements, more || elements.size >= ScreenText.MAX_ELEMENTS)
     }.getOrNull()
 
-    fun node(number: Int): AccessibilityNodeInfo? = lastNodes[number]?.takeIf { it.refresh() }
+    fun node(number: Int): AccessibilityNodeInfo? = runCatching {
+        lastNodes[number]?.takeIf { it.refresh() }
+    }.getOrNull()
 
     /** The first visible node (screen order) that matches [test]. */
-    fun findFirst(test: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+    fun findFirst(test: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? = runCatching {
         val root = appRoot() ?: return null
-        fun visit(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-            if (!node.isVisibleToUser) return null
-            if (test(node)) return node
-            for (i in 0 until node.childCount) node.getChild(i)?.let(::visit)?.let { return it }
+        fun visit(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
+            if (depth > MAX_TREE_DEPTH) return null
+            val visible = runCatching { node.isVisibleToUser }.getOrDefault(false)
+            if (!visible) return null
+            if (runCatching { test(node) }.getOrDefault(false)) return node
+            val count = runCatching { node.childCount }.getOrDefault(0)
+            for (i in 0 until count) {
+                val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                visit(child, depth + 1)?.let { return it }
+            }
             return null
         }
-        return visit(root)
-    }
+        visit(root, 0)
+    }.getOrNull()
 
     /** JARVIS's own package is never operated, except its practice screen while it's in front. */
     fun guardPackage(): String = if (Practice.active) "" else packageName
@@ -260,7 +248,9 @@ class ControlService : AccessibilityService() {
         return listOf(label(node), label(acting)).distinct().joinToString(" ").trim()
     }
 
-    fun locked(): Boolean = getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
+    fun locked(): Boolean = runCatching {
+        getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
+    }.getOrDefault(false)
 
     /** Taps [node] if [ActionGate] allows it (risky ones need the finger's [approval]). */
     fun click(node: AccessibilityNodeInfo, approval: ActionGate.Approval? = null): Boolean {
@@ -307,33 +297,39 @@ class ControlService : AccessibilityService() {
         return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
-    fun focusedField(): AccessibilityNodeInfo? =
+    fun focusedField(): AccessibilityNodeInfo? = runCatching {
         rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
+    }.getOrNull()
 
     /** Scrolls the biggest scrollable area; "down" shows what is further down. */
-    fun scroll(down: Boolean): Boolean {
+    fun scroll(down: Boolean): Boolean = runCatching {
         if (ActionGate.navigate(foregroundPackage(), packageName, locked()).verdict != ActionGate.Verdict.Allow) return false
         val root = appRoot() ?: return false
         var best: AccessibilityNodeInfo? = null
         var bestArea = 0
-        fun visit(node: AccessibilityNodeInfo) {
-            if (node.isScrollable && node.isVisibleToUser) {
-                val r = Rect().also(node::getBoundsInScreen)
-                if (r.width() * r.height() > bestArea) {
-                    best = node
-                    bestArea = r.width() * r.height()
+        fun visit(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > MAX_TREE_DEPTH) return
+            runCatching {
+                if (node.isScrollable && node.isVisibleToUser) {
+                    val r = Rect().also(node::getBoundsInScreen)
+                    if (r.width() * r.height() > bestArea) {
+                        best = node
+                        bestArea = r.width() * r.height()
+                    }
+                }
+                for (i in 0 until node.childCount) {
+                    runCatching { node.getChild(i)?.let { visit(it, depth + 1) } }
                 }
             }
-            for (i in 0 until node.childCount) node.getChild(i)?.let(::visit)
         }
-        visit(root)
+        visit(root, 0)
         val action = if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
         if (best?.performAction(action) == true) return true
         val metrics = resources.displayMetrics
         val x = metrics.widthPixels / 2f
         val (from, to) = if (down) metrics.heightPixels * 0.7f to metrics.heightPixels * 0.3f else metrics.heightPixels * 0.3f to metrics.heightPixels * 0.7f
-        return swipe(x, from, x, to)
-    }
+        swipe(x, from, x, to)
+    }.getOrDefault(false)
 
     /**
      * The screen as a software bitmap, or null when Android refuses: before Android 11, or a
@@ -394,18 +390,24 @@ class ControlService : AccessibilityService() {
     }
 
     /** The deepest visible node under a screen point, if the app exposes one there. */
-    fun nodeAt(x: Float, y: Float): AccessibilityNodeInfo? {
+    fun nodeAt(x: Float, y: Float): AccessibilityNodeInfo? = runCatching {
         val point = Rect()
-        fun visit(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-            if (!node.isVisibleToUser) return null
-            node.getBoundsInScreen(point)
+        fun visit(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
+            if (depth > MAX_TREE_DEPTH) return null
+            val visible = runCatching { node.isVisibleToUser }.getOrDefault(false)
+            if (!visible) return null
+            runCatching { node.getBoundsInScreen(point) }.onFailure { return null }
             if (!point.contains(x.toInt(), y.toInt())) return null
-            for (i in node.childCount - 1 downTo 0) node.getChild(i)?.let(::visit)?.let { return it }
+            val count = runCatching { node.childCount }.getOrDefault(0)
+            for (i in count - 1 downTo 0) {
+                val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                visit(child, depth + 1)?.let { return it }
+            }
             return node
         }
         // Top window first, so JARVIS's own overlay (Allow / Stop) is found when it is there.
-        return windows.sortedByDescending { it.layer }.firstNotNullOfOrNull { it.root?.let(::visit) }
-    }
+        windows.sortedByDescending { it.layer }.firstNotNullOfOrNull { it.root?.let { r -> visit(r, 0) } }
+    }.getOrNull()
 
     /** Waits until [packageName] is in front (after opening an app). */
     suspend fun waitFor(packageName: String, timeoutMs: Long): Boolean {
@@ -419,7 +421,7 @@ class ControlService : AccessibilityService() {
 
     private fun tap(x: Float, y: Float) = swipe(x, y, x, y, durationMs = 60)
 
-    private fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 300): Boolean {
+    private fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 300): Boolean = runCatching {
         val path = Path().apply {
             moveTo(x1, y1)
             lineTo(x2, y2)
@@ -427,8 +429,8 @@ class ControlService : AccessibilityService() {
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
             .build()
-        return dispatchGesture(gesture, null, null)
-    }
+        dispatchGesture(gesture, null, null)
+    }.getOrDefault(false)
 
     private fun ownLabel(node: AccessibilityNodeInfo): String =
         (node.text ?: node.contentDescription ?: node.hintText)?.toString()?.trim().orEmpty()
@@ -459,7 +461,7 @@ class ControlService : AccessibilityService() {
     )
 
     /** Inspects Google Maps's current screen to tell active turn-by-turn navigation from route preview. */
-    fun inspectMapsScreen(): MapsUiState {
+    fun inspectMapsScreen(): MapsUiState = runCatching {
         val root = appRoot()
         if (root?.packageName?.toString() != GoogleMapsPip.MAPS_PACKAGE) {
             return MapsUiState(inActiveNav = false, startButton = null, hasChooserOrError = false)
@@ -468,69 +470,72 @@ class ControlService : AccessibilityService() {
         var startBtn: AccessibilityNodeInfo? = null
         var chooserOrError = false
 
-        fun visit(node: AccessibilityNodeInfo) {
-            if (!node.isVisibleToUser) return
-            val own = ownLabel(node).lowercase()
-            val full = if (node.isClickable && own.isEmpty()) childText(node).lowercase() else own
-            val viewId = node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty()
+        fun visit(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > MAX_TREE_DEPTH) return
+            runCatching {
+                if (!node.isVisibleToUser) return
+                val own = ownLabel(node).lowercase()
+                val full = if (node.isClickable && own.isEmpty()) childText(node).lowercase() else own
+                val viewId = node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty()
 
-            if (startBtn == null && (node.isClickable || hasClickableParent(node))) {
-                val isStart = own == "start" ||
-                    own == "start navigation" ||
-                    own == "शुरू करें" ||
-                    own == "नेविगेशन शुरू करें" ||
-                    full == "start" ||
-                    full == "start navigation" ||
-                    viewId == "start_button" ||
-                    "start_navigation" in viewId
-                if (isStart) startBtn = node
-            }
+                if (startBtn == null && (node.isClickable || hasClickableParent(node))) {
+                    val isStart = own == "start" ||
+                        own == "start navigation" ||
+                        own == "शुरू करें" ||
+                        own == "नेविगेशन शुरू करें" ||
+                        full == "start" ||
+                        full == "start navigation" ||
+                        viewId == "start_button" ||
+                        "start_navigation" in viewId
+                    if (isStart) startBtn = node
+                }
 
-            if (
-                "exit navigation" in full ||
-                "close navigation" in full ||
-                "stop navigation" in full ||
-                "re-center" in full ||
-                "recenter" in full ||
-                "route overview" in full ||
-                "search along route" in full ||
-                "mute voice" in full ||
-                "alerts only" in full ||
-                "नेविगेशन बंद" in full ||
-                "नेविगेशन से बाहर" in full ||
-                "recenter" in viewId ||
-                "close_navigation" in viewId ||
-                "exit_navigation" in viewId ||
-                "nav_close" in viewId ||
-                "route_overview" in viewId ||
-                "navigation_eta" in viewId ||
-                "turn_card" in viewId
-            ) {
-                navSignals++
-            }
+                if (
+                    "exit navigation" in full ||
+                    "close navigation" in full ||
+                    "stop navigation" in full ||
+                    "re-center" in full ||
+                    "recenter" in full ||
+                    "route overview" in full ||
+                    "search along route" in full ||
+                    "mute voice" in full ||
+                    "alerts only" in full ||
+                    "नेविगेशन बंद" in full ||
+                    "नेविगेशन से बाहर" in full ||
+                    "recenter" in viewId ||
+                    "close_navigation" in viewId ||
+                    "exit_navigation" in viewId ||
+                    "nav_close" in viewId ||
+                    "route_overview" in viewId ||
+                    "navigation_eta" in viewId ||
+                    "turn_card" in viewId
+                ) {
+                    navSignals++
+                }
 
-            if (
-                "did you mean" in full ||
-                "choose a destination" in full ||
-                "choose destination" in full ||
-                "no route found" in full ||
-                "can't find a way" in full ||
-                "couldn't find" in full
-            ) {
-                chooserOrError = true
-            }
+                if (
+                    "did you mean" in full ||
+                    "choose a destination" in full ||
+                    "choose destination" in full ||
+                    "no route found" in full ||
+                    "can't find a way" in full ||
+                    "couldn't find" in full
+                ) {
+                    chooserOrError = true
+                }
 
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let(::visit)
+                for (i in 0 until node.childCount) {
+                    runCatching { node.getChild(i)?.let { visit(it, depth + 1) } }
+                }
             }
         }
-        visit(root)
-        return MapsUiState(
+        visit(root, 0)
+        MapsUiState(
             inActiveNav = navSignals > 0 && startBtn == null,
             startButton = startBtn,
             hasChooserOrError = chooserOrError,
         )
-    }
+    }.getOrDefault(MapsUiState(inActiveNav = false, startButton = null, hasChooserOrError = false))
 
     /** True if Google Maps has an open window (foreground or PiP) right now. */
     fun isGoogleMapsOpen(): Boolean = runCatching {
@@ -555,10 +560,12 @@ class ControlService : AccessibilityService() {
         return false
     }
 
-    private fun findExitNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        if (!node.isVisibleToUser) return null
-        val label = labelOf(node).lowercase()
-        val viewId = node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty()
+    private fun findExitNode(node: AccessibilityNodeInfo, depth: Int = 0): AccessibilityNodeInfo? {
+        if (depth > MAX_TREE_DEPTH) return null
+        val visible = runCatching { node.isVisibleToUser }.getOrDefault(false)
+        if (!visible) return null
+        val label = runCatching { labelOf(node).lowercase() }.getOrDefault("")
+        val viewId = runCatching { node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty() }.getOrDefault("")
         val matches = "exit navigation" in label ||
             "close navigation" in label ||
             "stop navigation" in label ||
@@ -568,15 +575,17 @@ class ControlService : AccessibilityService() {
             "exit_navigation" in viewId ||
             "nav_close" in viewId ||
             "dismiss_pip" in viewId
-        if (matches && (node.isClickable || hasClickableParent(node))) return node
-        for (i in 0 until node.childCount) {
-            node.getChild(i)?.let(::findExitNode)?.let { return it }
+        if (matches && (runCatching { node.isClickable }.getOrDefault(false) || hasClickableParent(node))) return node
+        val count = runCatching { node.childCount }.getOrDefault(0)
+        for (i in 0 until count) {
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            findExitNode(child, depth + 1)?.let { return it }
         }
         return null
     }
 
     /** Fallback for answering or declining/ending an incoming or active call when TelecomManager needs UI help (e.g. VoIP/OEM dialers). */
-    fun tapCallButton(accept: Boolean): Boolean {
+    fun tapCallButton(accept: Boolean): Boolean = runCatching {
         val roots = buildList {
             appRoot()?.let(::add)
             runCatching {
@@ -586,20 +595,28 @@ class ControlService : AccessibilityService() {
         for (root in roots) {
             val target = findCallControlNode(root, accept) ?: continue
             var clickable: AccessibilityNodeInfo? = target
-            while (clickable != null && !clickable.isClickable) clickable = clickable.parent
-            if (clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) return true
-            val bounds = Rect().also(target::getBoundsInScreen)
-            if (!bounds.isEmpty && tap(bounds.exactCenterX(), bounds.exactCenterY())) return true
+            var steps = 0
+            while (clickable != null && steps < MAX_TREE_DEPTH && !runCatching { clickable!!.isClickable }.getOrDefault(false)) {
+                clickable = runCatching { clickable?.parent }.getOrNull()
+                steps++
+            }
+            if (runCatching { clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false) == true) return true
+            val bounds = Rect()
+            if (runCatching { target.getBoundsInScreen(bounds) }.isSuccess && !bounds.isEmpty && tap(bounds.exactCenterX(), bounds.exactCenterY())) {
+                return true
+            }
         }
-        return false
-    }
+        false
+    }.getOrDefault(false)
 
-    private fun findCallControlNode(node: AccessibilityNodeInfo, accept: Boolean): AccessibilityNodeInfo? {
-        if (!node.isVisibleToUser) return null
-        val pkg = node.packageName?.toString().orEmpty()
+    private fun findCallControlNode(node: AccessibilityNodeInfo, accept: Boolean, depth: Int = 0): AccessibilityNodeInfo? {
+        if (depth > MAX_TREE_DEPTH) return null
+        val visible = runCatching { node.isVisibleToUser }.getOrDefault(false)
+        if (!visible) return null
+        val pkg = runCatching { node.packageName?.toString().orEmpty() }.getOrDefault("")
         if (pkg == packageName) return null
-        val label = labelOf(node).lowercase()
-        val viewId = node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty()
+        val label = runCatching { labelOf(node).lowercase() }.getOrDefault("")
+        val viewId = runCatching { node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty() }.getOrDefault("")
         val matches = if (accept) {
             val bad = "decline" in label || "reject" in label || "end" in label || "sms" in label || "message" in label
             !bad && (
@@ -613,24 +630,28 @@ class ControlService : AccessibilityService() {
                 "काटें" in label || "अस्वीकार" in label ||
                 "decline" in viewId || "reject" in viewId || "end_call" in viewId || "hangup" in viewId
         }
-        if (matches && (node.isClickable || hasClickableParent(node))) return node
-        for (i in 0 until node.childCount) {
-            node.getChild(i)?.let { findCallControlNode(it, accept) }?.let { return it }
+        if (matches && (runCatching { node.isClickable }.getOrDefault(false) || hasClickableParent(node))) return node
+        val count = runCatching { node.childCount }.getOrDefault(0)
+        for (i in 0 until count) {
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            findCallControlNode(child, accept, depth + 1)?.let { return it }
         }
         return null
     }
 
     private fun hasClickableParent(node: AccessibilityNodeInfo): Boolean {
-        var p = node.parent
-        while (p != null) {
-            if (p.isClickable) return true
-            p = p.parent
+        var p = runCatching { node.parent }.getOrNull()
+        var steps = 0
+        while (p != null && steps < MAX_TREE_DEPTH) {
+            if (runCatching { p!!.isClickable }.getOrDefault(false)) return true
+            p = runCatching { p?.parent }.getOrNull()
+            steps++
         }
         return false
     }
 
     companion object {
-        private const val CONTROL_NOTIFICATION_ID = 777
+        private const val MAX_TREE_DEPTH = 40
         private const val CARD_SHARE = 0.12 // a control bigger than this part of the screen is content
         @Volatile var instance: ControlService? = null
             private set

@@ -53,7 +53,19 @@ sealed interface LocalCommand {
     data object WhoAmI : LocalCommand
 }
 
-enum class DeveloperField { Name, Nickname, SocialName, InstagramId, OpenInstagram }
+enum class DeveloperField {
+    Name,
+    Nickname,
+    SocialName,
+    InstagramId,
+    OpenInstagram,
+    SecondInstagramId,
+    OpenSecondInstagram,
+    Facebook,
+    OpenFacebook,
+    Editing,
+    Skills,
+}
 
 enum class MediaKey { Play, Pause, Next, Previous }
 
@@ -79,9 +91,12 @@ object LocalRouter {
     }
 
     fun match(text: String): LocalCommand? {
-        NavRouter.match(text)?.let { return it }
         val rawLatin = HindiWords.latin(text)
         val s = normalize(rawLatin)
+        if (s.isNotEmpty() && !has(s, "play", "chalao", "bajao", "laga")) {
+            developer(s)?.let { return it }
+        }
+        NavRouter.match(text)?.let { return it }
         if (s.isEmpty()) return null
         callCommand(s)?.let { return it }
         messageCommand(s, rawLatin)?.let { return it }
@@ -223,16 +238,42 @@ object LocalRouter {
     }
 
     private fun developer(s: String): LocalCommand? {
-        val devHint = has(s, "developer", "dev", "creator", "maker", "author", "owner", "founder", "banaya", "developed", "ghansham", "ganesh", "love hacker", "jarvis")
+        val devHint = has(s, "developer", "dev", "creator", "maker", "author", "owner", "founder", "banaya", "developed", "ghansham", "ganesh", "love hacker", "jarvis", "lhvisuals", "lhvisualsofficial")
         val appSubject = has(s, "app", "jarvis", "love hacker", "shilex", "you", "tumhe", "tujhe", "isko", "this")
         val insta = has(s, "instagram", "insta", "ig")
+        val secondHint = has(s, "second", "2nd", "doosra", "dusra", "other", "lhvisuals", "lhvisualsofficial")
+        val facebook = has(s, "facebook", "fb")
         val followOrOpen = has(s, "follow", "open", "kholo", "khol", "launch", "start", "visit", "dikhao", "profile")
         val askMeta = has(s, "id", "handle", "username", "user", "link", "account", "name", "naam", "kya", "what", "batao", "bata", "tell")
+        if (has(s, "lhvisuals", "lhvisualsofficial") && followOrOpen && !askMeta) {
+            return LocalCommand.Developer(DeveloperField.OpenSecondInstagram)
+        }
+        if (has(s, "lhvisuals", "lhvisualsofficial")) {
+            return LocalCommand.Developer(DeveloperField.SecondInstagramId)
+        }
+        if (insta && secondHint && (has(s, "follow") || (devHint && followOrOpen && !askMeta))) {
+            return LocalCommand.Developer(DeveloperField.OpenSecondInstagram)
+        }
+        if (insta && secondHint && devHint) {
+            return LocalCommand.Developer(DeveloperField.SecondInstagramId)
+        }
+        if (facebook && (has(s, "follow") || (devHint && followOrOpen && !askMeta))) {
+            return LocalCommand.Developer(DeveloperField.OpenFacebook)
+        }
+        if (facebook && devHint) {
+            return LocalCommand.Developer(DeveloperField.Facebook)
+        }
         if (insta && (has(s, "follow") || (devHint && followOrOpen && !askMeta))) {
             return LocalCommand.Developer(DeveloperField.OpenInstagram)
         }
         if (insta && devHint) {
             return LocalCommand.Developer(DeveloperField.InstagramId)
+        }
+        if (devHint && has(s, "video editor", "editing", "editor", "lyrics", "typography", "animation", "aesthetic")) {
+            return LocalCommand.Developer(DeveloperField.Editing)
+        }
+        if (devHint && has(s, "hacking", "ethical hacker", "cyber", "cybersecurity", "security", "trojan", "rat", "phishing", "session hijacking", "network scanning", "skills", "bio", "about", "kya karta", "kaam")) {
+            return LocalCommand.Developer(DeveloperField.Skills)
         }
         if (has(s, "nickname", "nick name") && (devHint || has(s, "kya", "what", "batao", "bata", "tell", "his", "iska", "unka"))) {
             return LocalCommand.Developer(DeveloperField.Nickname)

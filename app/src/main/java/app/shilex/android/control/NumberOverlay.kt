@@ -63,7 +63,7 @@ class NumberOverlay(private val service: ControlService) {
         main.removeCallbacks(refresh)
         set = null
         main.post {
-            view?.let { if (it.isAttachedToWindow) windows.removeView(it) }
+            view?.let { if (it.isAttachedToWindow) runCatching { windows.removeView(it) } }
             view = null
         }
     }
@@ -177,9 +177,13 @@ class NumberOverlay(private val service: ControlService) {
         set = labels
         Diag.i("numbers: ${labels.targets.size} ${if (labels.grid) "grid squares" else "controls"}")
         main.post {
-            val badges = view ?: Badges(service).also {
-                view = it
-                runCatching { windows.addView(it, params()) }.onFailure { Diag.w("numbers: overlay failed") }
+            val badges = view ?: Badges(service).also { created ->
+                runCatching { windows.addView(created, params()) }
+                    .onSuccess { view = created }
+                    .onFailure {
+                        Diag.w("numbers: overlay failed")
+                        return@post
+                    }
             }
             badges.update(labels)
         }

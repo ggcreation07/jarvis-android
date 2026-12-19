@@ -51,8 +51,7 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
         val micAllowed = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val locked = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
         if (micAllowed && !locked && FloatingOrb.allowed(context) && startListening()) {
-            FloatingOrb.appVisible = false
-            FloatingOrb.sync(context)
+            FloatingOrb.showFromHomeButton(context)
             finish()
             return
         }

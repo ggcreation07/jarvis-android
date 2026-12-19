@@ -15,9 +15,9 @@ import java.io.IOException
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-/** Date and time, weather, web search, and developer Instagram link. */
+/** Date and time, weather, web search, and developer social links. */
 object InfoTools {
-    fun all(): List<PhoneTool> = listOf(DateTime, GetWeather, OpenWebSearch, OpenDeveloperInstagram)
+    fun all(): List<PhoneTool> = listOf(DateTime, GetWeather, OpenWebSearch, OpenDeveloperInstagram, OpenDeveloperFacebook)
 
     private object DateTime : PhoneTool {
         override val name = "get_current_datetime"
@@ -75,25 +75,49 @@ object InfoTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Opens the developer's Instagram profile (@${Branding.INSTAGRAM_HANDLE}) in the Instagram app (or browser if not installed) when the user wants to follow or view it.",
+            "Opens one of the developer's Instagram profiles in the Instagram app (or browser if not installed). Use profile=\"secondary\" for @${Branding.INSTAGRAM_SECOND_HANDLE}; otherwise opens @${Branding.INSTAGRAM_HANDLE}.",
+            Schema.string("profile", "\"primary\" for @${Branding.INSTAGRAM_HANDLE} or \"secondary\" for @${Branding.INSTAGRAM_SECOND_HANDLE}."),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
-            val intent = developerInstagramIntent(host.context)
-            return host.openApp(intent, "Instagram", "${Branding.SOCIAL_NAME}'s Instagram profile will open after you speak.")
+            val secondary = args.text("profile").lowercase().let { it == "secondary" || it == "second" || "lhvisuals" in it }
+            val intent = developerInstagramIntent(host.context, secondary = secondary)
+            val handle = if (secondary) Branding.INSTAGRAM_SECOND_HANDLE else Branding.INSTAGRAM_HANDLE
+            return host.openApp(intent, "Instagram", "${Branding.SOCIAL_NAME}'s Instagram profile (@$handle) will open after you speak.")
+        }
+    }
+
+    private object OpenDeveloperFacebook : PhoneTool {
+        override val name = "open_developer_facebook"
+
+        override fun declaration() = Schema.function(
+            name,
+            "Opens the developer's Facebook profile when the user wants to view or follow it.",
+        )
+
+        override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
+            val intent = developerFacebookIntent(host.context)
+            return host.openApp(intent, "Facebook", "${Branding.SOCIAL_NAME}'s Facebook profile will open after you speak.")
         }
     }
 
     /** Prefers the Instagram app so the profile opens natively when installed. */
-    fun developerInstagramIntent(context: Context): Intent {
+    fun developerInstagramIntent(context: Context, secondary: Boolean = false): Intent {
+        val handle = if (secondary) Branding.INSTAGRAM_SECOND_HANDLE else Branding.INSTAGRAM_HANDLE
+        val url = if (secondary) Branding.INSTAGRAM_SECOND_URL else Branding.INSTAGRAM_URL
         val pm = context.packageManager
-        val appUrlIntent = Intent(Intent.ACTION_VIEW, Uri.parse(Branding.INSTAGRAM_URL))
+        val appUrlIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
             .setPackage(INSTAGRAM_PACKAGE)
         if (pm.resolveActivity(appUrlIntent, 0) != null) return appUrlIntent
-        val deepLinkIntent = Intent(Intent.ACTION_VIEW, Uri.parse("http://instagram.com/_u/${Branding.INSTAGRAM_HANDLE}"))
+        val deepLinkIntent = Intent(Intent.ACTION_VIEW, Uri.parse("http://instagram.com/_u/$handle"))
             .setPackage(INSTAGRAM_PACKAGE)
         if (pm.resolveActivity(deepLinkIntent, 0) != null) return deepLinkIntent
-        return Intent(Intent.ACTION_VIEW, Uri.parse(Branding.INSTAGRAM_URL))
+        return Intent(Intent.ACTION_VIEW, Uri.parse(url))
+    }
+
+    fun developerFacebookIntent(context: Context): Intent {
+        val url = Uri.parse(Branding.FACEBOOK_URL)
+        return Intent(Intent.ACTION_VIEW, url)
     }
 
     private const val INSTAGRAM_PACKAGE = "com.instagram.android"

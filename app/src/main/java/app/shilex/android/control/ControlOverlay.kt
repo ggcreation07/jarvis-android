@@ -225,7 +225,9 @@ class ControlOverlay(private val service: AccessibilityService) {
     }
 
     private fun remove(view: View?) {
-        if (view?.isAttachedToWindow == true) windows.removeView(view)
+        if (view != null && view.isAttachedToWindow) {
+            runCatching { windows.removeView(view) }
+        }
     }
 
     private fun text(value: String, size: Float) = TextView(service).apply {

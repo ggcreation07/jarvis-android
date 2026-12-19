@@ -82,11 +82,11 @@ class VoiceService : Service() {
                 }
                 Diag.i("wake: turned off from the notification")
                 releaseWakeLock()
-                stopSelf()
+                stopQuickly()
                 return START_NOT_STICKY
             }
         }
-        update()
+        update(fromStartCommand = true)
         val active = VoiceSession.get(this).active || LocalTurn.get(this).active
         return if (active) START_STICKY else START_NOT_STICKY
     }
@@ -101,19 +101,33 @@ class VoiceService : Service() {
     }
 
     /** Session running → stay foreground with wake lock until user stops; else stop cleanly. */
-    fun update() {
+    fun update(fromStartCommand: Boolean = false) {
         if (setupActive) {
             wake.stop()
+            if (fromStartCommand && !foreground) stopQuickly()
             return
         }
         if (VoiceSession.get(this).active || LocalTurn.get(this).active) {
             wake.stop()
             acquireWakeLock()
-            show(sessionNotification())
+            if (!show(sessionNotification())) {
+                releaseWakeLock()
+                stopSelf()
+            }
             return
         }
         wake.stop()
         releaseWakeLock()
+        if (fromStartCommand && !foreground) stopQuickly() else stopSelf()
+    }
+
+    /** Satisfies Android's startForegroundService() contract before stopping so the process isn't crashed. */
+    private fun stopQuickly() {
+        if (!foreground) {
+            show(sessionNotification())
+        }
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        foreground = false
         stopSelf()
     }
 
@@ -188,14 +202,21 @@ class VoiceService : Service() {
         it == AudioManager.MODE_IN_CALL || it == AudioManager.MODE_IN_COMMUNICATION || it == AudioManager.MODE_RINGTONE
     }
 
-    private fun show(notification: Notification) {
+    private fun show(notification: Notification): Boolean {
         if (!foreground) {
             val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
-            foreground = true
-        } else {
+            val ok = runCatching {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+            }.onFailure { err ->
+                Diag.w("service: startForeground failed (${err.javaClass.simpleName}: ${err.message})")
+            }.isSuccess
+            foreground = ok
+            return ok
+        }
+        runCatching {
             getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification)
         }
+        return true
     }
 
     private fun sessionNotification() = builder(CHANNEL)

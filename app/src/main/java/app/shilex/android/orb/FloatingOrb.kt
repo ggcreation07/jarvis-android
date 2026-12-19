@@ -13,8 +13,11 @@ import android.view.WindowManager
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
@@ -28,7 +31,6 @@ import app.shilex.android.assistant.VoiceSession
 import app.shilex.android.data.Settings
 import app.shilex.android.local.LocalPhase
 import app.shilex.android.local.LocalTurn
-import app.shilex.android.ui.Orb
 import app.shilex.android.ui.ShilexTheme
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -44,10 +46,28 @@ object FloatingOrb {
     private var host: OverlayHost? = null
     private var params: WindowManager.LayoutParams? = null
 
-    /** True while MainActivity is in front (which already displays the full-screen orb). */
+    @Volatile private var anchoredBottomCenter = true
+    @Volatile private var currentSizePx = 0
+
+    /** True while MainActivity is in front (which already displays the in-app orb). */
     @Volatile var appVisible = false
 
     fun allowed(context: Context) = AndroidSettings.canDrawOverlays(context)
+
+    /** Brings the large 4:4 assistant orb straight to bottom-center above the Home button. */
+    fun showFromHomeButton(context: Context) {
+        val app = context.applicationContext
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { showFromHomeButton(app) }
+            return
+        }
+        anchoredBottomCenter = true
+        appVisible = false
+        sync(app)
+        if (host != null) {
+            applySize(app, active = true, forceBottomCenter = true)
+        }
+    }
 
     /** Shows or hides the orb to match active sessions, setting, permission, and screen visibility. */
     fun sync(context: Context) {
@@ -58,17 +78,51 @@ object FloatingOrb {
         }
         val sessionActive = VoiceSession.get(app).active || LocalTurn.get(app).active
         val want = (Settings(app).floatingOrb || sessionActive) && allowed(app) && !appVisible
-        if (want && host == null) show(app) else if (!want && host != null) hide(app)
+        if (want && host == null) {
+            show(app, sessionActive)
+        } else if (!want && host != null) {
+            hide(app)
+        } else if (want && host != null) {
+            applySize(app, active = sessionActive, forceBottomCenter = false)
+        }
     }
 
-    private fun show(context: Context) {
+    private fun sizePx(context: Context, active: Boolean): Int {
+        val dp = if (active) ACTIVE_ORB_DP else IDLE_ORB_DP
+        return (dp * context.resources.displayMetrics.density).roundToInt()
+    }
+
+    private fun applySize(context: Context, active: Boolean, forceBottomCenter: Boolean) {
+        val p = params ?: return
+        val density = context.resources.displayMetrics.density
+        val screen = context.resources.displayMetrics
+        val nextSize = sizePx(context, active)
+        if (nextSize == currentSizePx && !forceBottomCenter) return
+        val centerX = p.x + p.width / 2
+        val centerY = p.y + p.height / 2
+        p.width = nextSize
+        p.height = nextSize
+        if (forceBottomCenter || anchoredBottomCenter) {
+            p.x = (screen.widthPixels - nextSize) / 2
+            p.y = (screen.heightPixels - nextSize - (BOTTOM_MARGIN_DP * density).roundToInt()).coerceAtLeast(0)
+        } else {
+            p.x = (centerX - nextSize / 2).coerceIn(0, (screen.widthPixels - nextSize).coerceAtLeast(0))
+            p.y = (centerY - nextSize / 2).coerceIn(0, (screen.heightPixels - nextSize).coerceAtLeast(0))
+        }
+        currentSizePx = nextSize
+        update(context, p)
+    }
+
+    private fun show(context: Context, startActive: Boolean) {
         val windows = context.getSystemService(WindowManager::class.java)
         val density = context.resources.displayMetrics.density
-        val size = (ORB_DP * density).roundToInt()
+        val size = sizePx(context, startActive)
         val settings = Settings(context)
         val screen = context.resources.displayMetrics
         val defaultX = (screen.widthPixels - size) / 2
         val defaultY = (screen.heightPixels - size - (BOTTOM_MARGIN_DP * density).roundToInt()).coerceAtLeast(0)
+        val useDefault = anchoredBottomCenter || startActive || settings.orbX < 0 || settings.orbY < 0
+        currentSizePx = size
         val p = WindowManager.LayoutParams(
             size,
             size,
@@ -77,8 +131,8 @@ object FloatingOrb {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = settings.orbX.takeIf { it >= 0 } ?: defaultX
-            y = settings.orbY.takeIf { it >= 0 } ?: defaultY
+            x = if (useDefault) defaultX else settings.orbX.coerceIn(0, (screen.widthPixels - size).coerceAtLeast(0))
+            y = if (useDefault) defaultY else settings.orbY.coerceIn(0, (screen.heightPixels - size).coerceAtLeast(0))
         }
         val orb = OverlayHost(context)
         orb.open {
@@ -94,10 +148,15 @@ object FloatingOrb {
                 localPhase == LocalPhase.Speaking -> Phase.Speaking
                 else -> Phase.Off
             }
+            val isActive = phase != Phase.Off
+            LaunchedEffect(isActive) {
+                applySize(context, active = isActive, forceBottomCenter = false)
+            }
             ShilexTheme {
                 Box(
                     Modifier
                         .fillMaxSize()
+                        .aspectRatio(1f)
                         .semantics { contentDescription = "${Branding.ASSISTANT_NAME}: tap to talk, double-tap to type" }
                         .pointerInput(Unit) {
                             detectTapGestures(onTap = { tap(context) }, onDoubleTap = { TypeBox.show(context) })
@@ -107,12 +166,14 @@ object FloatingOrb {
                                 onDragEnd = { settle(context) },
                                 onDrag = { change, delta ->
                                     change.consume()
+                                    anchoredBottomCenter = false
                                     move(context, delta.x.roundToInt(), delta.y.roundToInt())
                                 },
                             )
                         },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Orb(phase, Modifier.fillMaxSize(), level)
+                    HomeAssistOrb(phase = phase, level = level, modifier = Modifier.fillMaxSize())
                 }
             }
         }
@@ -120,7 +181,7 @@ object FloatingOrb {
             .onSuccess {
                 host = orb
                 params = p
-                Diag.i("orb: shown")
+                Diag.i("orb: shown (active=$startActive, size=${if (startActive) ACTIVE_ORB_DP else IDLE_ORB_DP}dp)")
             }
             .onFailure { Diag.w("orb: couldn't show (${it.javaClass.simpleName})") }
     }
@@ -166,7 +227,10 @@ object FloatingOrb {
         val inBottomBand = p.y > screen.heightPixels * 0.72f
         val nearCenter = abs(p.x - centerX) < screen.widthPixels * 0.18f
         p.x = when {
-            inBottomBand && nearCenter -> centerX
+            inBottomBand && nearCenter -> {
+                anchoredBottomCenter = true
+                centerX
+            }
             p.x + p.width / 2 < screen.widthPixels / 2 -> 0
             else -> screen.widthPixels - p.width
         }
@@ -187,6 +251,7 @@ object FloatingOrb {
         context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    private const val ORB_DP = 80
-    private const val BOTTOM_MARGIN_DP = 28f
+    private const val ACTIVE_ORB_DP = 196
+    private const val IDLE_ORB_DP = 88
+    private const val BOTTOM_MARGIN_DP = 32f
 }

@@ -130,6 +130,34 @@ class LocalRouterTest {
             "instagram pe follow karna hai",
             "open developer instagram",
         )
+        check(
+            LocalCommand.Developer(DeveloperField.SecondInstagramId),
+            "developer ka second instagram id batao",
+            "lhvisualsofficial instagram id kya hai",
+        )
+        check(
+            LocalCommand.Developer(DeveloperField.OpenSecondInstagram),
+            "open developer second instagram",
+            "open lhvisualsofficial",
+        )
+        check(
+            LocalCommand.Developer(DeveloperField.Facebook),
+            "developer ka facebook link kya hai",
+        )
+        check(
+            LocalCommand.Developer(DeveloperField.OpenFacebook),
+            "open developer facebook",
+        )
+        check(
+            LocalCommand.Developer(DeveloperField.Editing),
+            "developer video editing karta hai kya",
+            "love hacker lyrics animation",
+        )
+        check(
+            LocalCommand.Developer(DeveloperField.Skills),
+            "developer kya karta hai",
+            "love hacker bio batao",
+        )
         check(OpenApp("instagram"), "open instagram", "instagram kholo")
     }
 

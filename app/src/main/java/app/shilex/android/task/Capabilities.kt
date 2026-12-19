@@ -35,6 +35,7 @@ object Capabilities {
         Capability("get_weather", "Check the weather", Risk.Low),
         Capability("open_web_search", "Search the web", Risk.Low),
         Capability("open_developer_instagram", "Open developer Instagram", Risk.Low),
+        Capability("open_developer_facebook", "Open developer Facebook", Risk.Low),
         Capability("navigate_map", "Google Maps PiP navigation", Risk.Low),
         Capability("close_map", "Stop Google Maps navigation", Risk.Low),
         Capability("ui_read", "Read the screen", Risk.Medium),
