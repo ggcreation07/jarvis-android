@@ -37,6 +37,21 @@ object IncomingFormatter {
         return "Unknown caller"
     }
 
+    /**
+     * Auto-answer gate: when a phone number is available, require a Contacts lookup hit for that
+     * number (so carrier/caller-ID names for unsaved numbers don't bypass the check). Otherwise
+     * require an exact saved contact name match.
+     */
+    fun isSavedContactCall(
+        number: String,
+        lookupNameFromNumber: String?,
+        savedContactByName: Boolean,
+    ): Boolean {
+        val cleanNum = number.trim()
+        if (cleanNum.isNotEmpty()) return !lookupNameFromNumber.isNullOrBlank()
+        return savedContactByName
+    }
+
     fun callAnnouncement(caller: String, isVoip: Boolean = false, app: String = ""): String {
         val who = caller.trim().ifEmpty { "Unknown caller" }
         return if (isVoip && app.isNotBlank()) {
@@ -139,6 +154,7 @@ object IncomingMonitor {
         val app: String,
         val packageName: String,
         val isVoip: Boolean,
+        val savedContact: Boolean = false,
         val answerAction: Notification.Action? = null,
         val rejectAction: Notification.Action? = null,
         val atMillis: Long = System.currentTimeMillis(),
@@ -203,17 +219,32 @@ object IncomingMonitor {
         when (state) {
             TelephonyManager.EXTRA_STATE_RINGING -> {
                 val number = rawNumber?.trim().orEmpty()
-                val resolvedName = if (number.isNotEmpty()) ContactsReader(context).lookupName(number).orEmpty() else ""
+                val contacts = ContactsReader(context)
+                val resolvedName = if (number.isNotEmpty()) contacts.lookupName(number).orEmpty() else ""
                 synchronized(lock) {
                     callPhase = CallPhase.RINGING
                     val existing = currentCall
+                    val mergedNumber = number.ifEmpty { existing?.number.orEmpty() }
+                    val mergedLookup = if (number.isNotEmpty()) {
+                        resolvedName
+                    } else if (mergedNumber.isNotEmpty()) {
+                        contacts.lookupName(mergedNumber).orEmpty()
+                    } else {
+                        ""
+                    }
+                    val isSaved = IncomingFormatter.isSavedContactCall(
+                        number = mergedNumber,
+                        lookupNameFromNumber = mergedLookup.ifEmpty { null },
+                        savedContactByName = existing?.savedContact == true,
+                    )
                     // Preserve any already-captured notification actions or resolved name for this ring cycle.
                     currentCall = IncomingCall(
-                        number = number.ifEmpty { existing?.number.orEmpty() },
+                        number = mergedNumber,
                         name = resolvedName.ifEmpty { existing?.name.orEmpty() },
                         app = existing?.app?.ifEmpty { "Phone" } ?: "Phone",
                         packageName = existing?.packageName.orEmpty(),
                         isVoip = false,
+                        savedContact = isSaved,
                         answerAction = existing?.answerAction,
                         rejectAction = existing?.rejectAction,
                         atMillis = System.currentTimeMillis(),
@@ -224,8 +255,11 @@ object IncomingMonitor {
                 val busySettings = Settings(context)
                 val autoBusy = busySettings.busyCallMode && busySettings.busyAutoAnswer
                 if (autoBusy) {
-                    BusyCallManager.scheduleAutoHandle(context, callSnapshot.displayCaller)
-                    return
+                    if (callSnapshot.savedContact) {
+                        BusyCallManager.scheduleAutoHandle(context, callSnapshot.displayCaller)
+                        return
+                    }
+                    Diag.i("busy-call: skipping auto-answer for unsaved caller (${callSnapshot.displayCaller})")
                 }
                 if (!isJarvisActive(context)) return
                 if (callSnapshot.name.isNotEmpty() || callSnapshot.number.isNotEmpty()) {
@@ -284,10 +318,16 @@ object IncomingMonitor {
             context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(pkg, 0)).toString()
         }.getOrDefault(pkg)
 
+        val contacts = ContactsReader(context)
         val numberCandidate = if (ContactMatch.looksLikePhoneNumber(title)) title else ""
-        val lookedUp = if (numberCandidate.isNotEmpty()) ContactsReader(context).lookupName(numberCandidate).orEmpty() else ""
+        val lookedUp = if (numberCandidate.isNotEmpty()) contacts.lookupName(numberCandidate).orEmpty() else ""
         val cleanTitle = if (lookedUp.isNotEmpty()) lookedUp else title
         val isVoip = !isDialer
+        val nameMatchedSaved = if (numberCandidate.isEmpty() && cleanTitle.isNotEmpty() && !ContactMatch.looksLikePhoneNumber(cleanTitle)) {
+            contacts.hasSavedContactName(cleanTitle)
+        } else {
+            false
+        }
 
         var updated: IncomingCall
         synchronized(lock) {
@@ -295,12 +335,21 @@ object IncomingMonitor {
             val mergedName = cleanTitle.takeUnless { ContactMatch.looksLikePhoneNumber(it) }
                 ?: lookedUp.ifEmpty { prev?.name.orEmpty() }
             val mergedNumber = numberCandidate.ifEmpty { prev?.number.orEmpty() }
+            val mergedLookup = lookedUp.ifEmpty {
+                if (mergedNumber.isNotEmpty()) contacts.lookupName(mergedNumber).orEmpty() else ""
+            }
+            val isSaved = IncomingFormatter.isSavedContactCall(
+                number = mergedNumber,
+                lookupNameFromNumber = mergedLookup.ifEmpty { null },
+                savedContactByName = nameMatchedSaved || (prev?.savedContact == true),
+            )
             updated = IncomingCall(
                 number = mergedNumber,
                 name = mergedName,
                 app = if (isVoip) appLabel else "Phone",
                 packageName = pkg,
                 isVoip = isVoip,
+                savedContact = isSaved,
                 answerAction = answerAction ?: prev?.answerAction,
                 rejectAction = rejectAction ?: prev?.rejectAction,
                 atMillis = System.currentTimeMillis(),
@@ -310,15 +359,20 @@ object IncomingMonitor {
         }
 
         val busySettings = Settings(context)
-        val autoBusy = isVoip && busySettings.busyCallMode && busySettings.busyAutoAnswer
-        if (autoBusy) {
+        val autoBusyEnabled = busySettings.busyCallMode && busySettings.busyAutoAnswer
+        if (autoBusyEnabled && updated.savedContact && callPhase == CallPhase.RINGING) {
             BusyCallManager.scheduleAutoHandle(context, updated.displayCaller)
-        } else if (isJarvisActive(context)) {
-            if (!isVoip) {
-                cancelPendingCallAnnounce()
-                announceIncomingCallIfNeeded(context, updated)
-            } else if (deduper.shouldAnnounce("voip_call|$pkg|${updated.displayCaller}", System.currentTimeMillis())) {
-                announceIncomingCallNow(context, updated)
+        } else {
+            if (autoBusyEnabled && !updated.savedContact) {
+                Diag.i("busy-call: skipping auto-answer for unsaved caller notification (${updated.displayCaller})")
+            }
+            if (isJarvisActive(context)) {
+                if (!isVoip) {
+                    cancelPendingCallAnnounce()
+                    announceIncomingCallIfNeeded(context, updated)
+                } else if (deduper.shouldAnnounce("voip_call|$pkg|${updated.displayCaller}", System.currentTimeMillis())) {
+                    announceIncomingCallNow(context, updated)
+                }
             }
         }
         return true

@@ -7,11 +7,15 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,39 +23,50 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.shilex.android.Branding
+import app.shilex.android.R
 import app.shilex.android.assistant.AssistantViewModel
 import app.shilex.android.assistant.Languages
 import app.shilex.android.memory.MemoryStore
 import app.shilex.android.notify.NotificationWatch
 import app.shilex.android.orb.FloatingOrb
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(assistant: AssistantViewModel) {
     val context = LocalContext.current
@@ -84,14 +99,33 @@ fun SettingsScreen(assistant: AssistantViewModel) {
         }
     }
     var callAlertsGranted by remember { mutableStateOf(hasCallAlerts()) }
+    var missingRuntimePerms by remember {
+        mutableStateOf(
+            OnboardingPermissions.missingPermissions(
+                OnboardingPermissions.grantedPermissions(context),
+            ),
+        )
+    }
     var writeSettingsGranted by remember { mutableStateOf(Settings.System.canWrite(context)) }
     val askCallAlerts = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         callAlertsGranted = hasCallAlerts()
+        missingRuntimePerms = OnboardingPermissions.missingPermissions(
+            OnboardingPermissions.grantedPermissions(context),
+        )
+    }
+    val askMissingRuntime = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        callAlertsGranted = hasCallAlerts()
+        missingRuntimePerms = OnboardingPermissions.missingPermissions(
+            OnboardingPermissions.grantedPermissions(context),
+        )
     }
     LifecycleResumeEffect(Unit) {
         batteryExempt = assistant.batteryExempt
         engine = assistant.speechEngine
         callAlertsGranted = hasCallAlerts()
+        missingRuntimePerms = OnboardingPermissions.missingPermissions(
+            OnboardingPermissions.grantedPermissions(context),
+        )
         writeSettingsGranted = Settings.System.canWrite(context)
         isDefaultAssistant = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
             roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true
@@ -108,15 +142,22 @@ fun SettingsScreen(assistant: AssistantViewModel) {
         }
     }
 
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text("Settings", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
+    val folderController = remember { FolderBackController() }
 
-        JarvisModificationSection(assistant)
+    CompositionLocalProvider(LocalFolderBackController provides folderController) {
+        BackHandler(enabled = folderController.hasOpen) {
+            folderController.collapseLatest()
+        }
 
-        UserNameSection(assistant, assistantName)
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Settings", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
+
+            JarvisModificationSection(assistant)
+
+            UserNameSection(assistant, assistantName)
 
         BusyCallSection(assistant, assistantName)
 
@@ -340,6 +381,28 @@ fun SettingsScreen(assistant: AssistantViewModel) {
                 ) { Text(if (callAlertsGranted) "Open" else "Allow") }
             }
             InfoRow(
+                "Calendar, Audio & Notifications",
+                if (missingRuntimePerms.isEmpty()) {
+                    "Allowed. Calendar, Music & audio, Contacts, Phone/Call logs, and Notifications are granted."
+                } else {
+                    "Grant remaining system permissions (${missingRuntimePerms.size}) via system popup without opening App info."
+                },
+            ) {
+                TextButton(
+                    modifier = Modifier.testTag("runtime_permissions_button"),
+                    onClick = {
+                        if (missingRuntimePerms.isEmpty()) {
+                            context.startActivity(
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        } else {
+                            askMissingRuntime.launch(missingRuntimePerms.toTypedArray())
+                        }
+                    },
+                ) { Text(if (missingRuntimePerms.isEmpty()) "Open" else "Allow") }
+            }
+            InfoRow(
                 "Screen brightness control",
                 if (writeSettingsGranted) {
                     "Allowed. $assistantName can set screen brightness directly (e.g. \"brightness full karo\" or \"50%\")."
@@ -390,15 +453,72 @@ fun SettingsScreen(assistant: AssistantViewModel) {
 
         PassSection(assistant, assistantName)
 
+        val openUrl = { url: String ->
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
         FolderSection(
             title = "About",
-            summary = "$assistantName · Version ${versionName(context)}",
+            summary = "$assistantName · ${Branding.SOCIAL_NAME} · v${versionName(context)}",
             testTag = "folder_about",
         ) {
-            InfoRow(assistantName, "Version ${versionName(context)}")
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.ic_jarvis_emblem),
+                    contentDescription = "$assistantName icon",
+                    modifier = Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)),
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "$assistantName v${versionName(context)}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        Branding.BRAND_EDITION,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Accent,
+                    )
+                    Text(
+                        Branding.BRAND_TAGLINE,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Muted,
+                    )
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            InfoRow("About $assistantName", Branding.ABOUT_JARVIS)
+            InfoRow(
+                "${Branding.SOCIAL_NAME} · ${Branding.DEVELOPER_NAME}",
+                Branding.DEVELOPER_VIDEO_BIO,
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                TextButton(
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("about_instagram_primary"),
+                    onClick = { openUrl(Branding.INSTAGRAM_URL) },
+                ) { Text("@${Branding.INSTAGRAM_HANDLE}") }
+                TextButton(
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("about_instagram_secondary"),
+                    onClick = { openUrl(Branding.INSTAGRAM_SECOND_URL) },
+                ) { Text("@${Branding.INSTAGRAM_SECOND_HANDLE}") }
+                TextButton(
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("about_facebook_link"),
+                    onClick = { openUrl(Branding.FACEBOOK_URL) },
+                ) { Text("Facebook") }
+            }
         }
         SupportSection(assistantName)
         Spacer(Modifier.height(12.dp))
+        }
     }
 }
 
@@ -444,6 +564,11 @@ private fun UserNameSection(assistant: AssistantViewModel, assistantName: String
                 ) { Text("Change") }
             }
         } else {
+            BackHandler(enabled = savedName.isNotEmpty()) {
+                draft = savedName
+                editing = false
+                justSaved = false
+            }
             Column(
                 Modifier.fillMaxWidth().padding(vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),

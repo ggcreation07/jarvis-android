@@ -154,10 +154,13 @@ class LocalRouterTest {
         check(
             LocalCommand.Developer(DeveloperField.Facebook),
             "developer ka facebook link kya hai",
+            "developer facebook pe he kya",
         )
         check(
             LocalCommand.Developer(DeveloperField.OpenFacebook),
             "open developer facebook",
+            "facebook pe unka profile open karo",
+            "developer ka facebook profile kholo",
         )
         check(
             LocalCommand.Developer(DeveloperField.Editing),

@@ -51,6 +51,15 @@ class InstructionsStoreTest {
         assertTrue("""2. [slider · top] Brightness = "40%"""" in text)
     }
 
+    @Test
+    fun buildOmitsRawSocialLinksAndInstructsOpeningProfileDirectly() {
+        val built = Instructions.build("english", ZonedDateTime.now())
+        assertFalse(app.shilex.android.Branding.FACEBOOK_URL in built)
+        assertFalse(app.shilex.android.Branding.INSTAGRAM_URL in built)
+        assertFalse(app.shilex.android.Branding.INSTAGRAM_SECOND_URL in built)
+        assertTrue("open_developer_facebook" in built)
+    }
+
     private val sample = """
         - Tickets: call book_tickets. If it returns a screen,
           follow its steps there with the ui tools, reading out the shows you see so the

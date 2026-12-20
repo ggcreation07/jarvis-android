@@ -70,8 +70,13 @@ object BusyCallManager {
             val s = Settings(appCtx)
             if (!s.busyCallMode || !s.busyAutoAnswer) return@Runnable
             if (IncomingMonitor.callPhase != IncomingMonitor.CallPhase.RINGING || isHandlingCall) return@Runnable
-            Diag.i("busy-call: auto-answering call from $callerName")
-            handleCall(appCtx, answerFirst = true)
+            val call = IncomingMonitor.currentCall
+            if (call == null || !call.savedContact) {
+                Diag.i("busy-call: auto-answer skipped (not a saved contact: $callerName)")
+                return@Runnable
+            }
+            Diag.i("busy-call: auto-answering saved contact call from $callerName")
+            handleCall(appCtx, answerFirst = true, requireSavedContact = true)
         }
         synchronized(lock) { pendingAutoHandle = task }
         main.postDelayed(task, AUTO_ANSWER_DELAY_MS)
@@ -84,11 +89,19 @@ object BusyCallManager {
         }
     }
 
-    fun handleCall(context: Context, answerFirst: Boolean = true): IncomingMonitor.CallOutcome {
+    fun handleCall(
+        context: Context,
+        answerFirst: Boolean = true,
+        requireSavedContact: Boolean = false,
+    ): IncomingMonitor.CallOutcome {
         val appCtx = context.applicationContext
         cancelAutoHandle()
         val callSnapshot = IncomingMonitor.currentCall
         val caller = callSnapshot?.displayCaller?.takeIf { it.isNotBlank() } ?: "Unknown caller"
+
+        if (requireSavedContact && callSnapshot?.savedContact != true) {
+            return IncomingMonitor.CallOutcome.Failed("Auto-answer sirf saved numbers ke liye enabled hai.")
+        }
 
         if (answerFirst && IncomingMonitor.callPhase == IncomingMonitor.CallPhase.RINGING) {
             val answerOutcome = IncomingMonitor.answerCall(appCtx)

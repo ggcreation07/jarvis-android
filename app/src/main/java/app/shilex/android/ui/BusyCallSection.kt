@@ -1,5 +1,9 @@
 package app.shilex.android.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -19,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,11 +31,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.shilex.android.assistant.AssistantViewModel
 
@@ -45,10 +53,33 @@ private val QUICK_BUSY_REASONS = listOf(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BusyCallSection(assistant: AssistantViewModel, assistantName: String) {
+    val context = LocalContext.current
     val busyMode by assistant.busyCallMode.collectAsStateWithLifecycle()
     val autoAnswer by assistant.busyAutoAnswer.collectAsStateWithLifecycle()
     val savedReason by assistant.busyCallReason.collectAsStateWithLifecycle()
     val keyboard = LocalSoftwareKeyboardController.current
+
+    val requiredAutoPermissions = remember {
+        arrayOf(
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.READ_PHONE_STATE,
+            Manifest.permission.READ_CALL_LOG,
+            Manifest.permission.ANSWER_PHONE_CALLS,
+        )
+    }
+    val hasAutoPermissions = {
+        requiredAutoPermissions.all {
+            ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+    var autoPermsGranted by remember { mutableStateOf(hasAutoPermissions()) }
+    val askAutoPerms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        autoPermsGranted = hasAutoPermissions()
+    }
+    LifecycleResumeEffect(Unit) {
+        autoPermsGranted = hasAutoPermissions()
+        onPauseOrDispose { }
+    }
 
     var draftReason by remember(savedReason) { mutableStateOf(savedReason) }
     var justSaved by remember { mutableStateOf(false) }
@@ -61,7 +92,7 @@ fun BusyCallSection(assistant: AssistantViewModel, assistantName: String) {
     }
 
     val summary = when {
-        busyMode && autoAnswer -> "On · Auto-answer"
+        busyMode && autoAnswer -> "On · Auto-answer (Saved)"
         busyMode -> "On · Voice command"
         else -> "Off"
     }
@@ -83,12 +114,23 @@ fun BusyCallSection(assistant: AssistantViewModel, assistantName: String) {
                 assistant.setBusyCallMode(it)
             }
             SwitchRow(
-                "Auto-answer calls while busy",
-                "Automatically picks up incoming calls after ~2.5s and starts talking to the caller without waiting for a voice command.",
+                "Auto-answer saved contacts while busy",
+                "Automatically picks up incoming calls only from saved contacts/numbers after ~2.5s. Unknown or unsaved numbers are skipped.",
                 autoAnswer,
                 enabled = busyMode,
             ) {
                 assistant.setBusyAutoAnswer(it)
+            }
+            if (busyMode && autoAnswer && !autoPermsGranted) {
+                InfoRow(
+                    "Contacts & Call permissions needed",
+                    "Allow Contacts and Phone permissions so $assistantName can verify saved numbers before auto-answering.",
+                ) {
+                    TextButton(
+                        modifier = Modifier.testTag("busy_auto_permissions_button"),
+                        onClick = { askAutoPerms.launch(requiredAutoPermissions) },
+                    ) { Text("Allow") }
+                }
             }
 
             Column(

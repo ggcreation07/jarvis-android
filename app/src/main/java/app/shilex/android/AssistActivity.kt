@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings as AndroidSettings
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -48,7 +49,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -81,6 +81,9 @@ class AssistActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        window.setBackgroundDrawableResource(android.R.color.transparent)
+        window.attributes = window.attributes.apply { dimAmount = 0f }
         setContent {
             ShilexTheme {
                 AssistBottomDock(
@@ -214,48 +217,13 @@ private fun AssistBottomDock(
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 12.dp, vertical = 12.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
                 .widthIn(max = 520.dp)
                 .fillMaxWidth()
-                .shadow(16.dp, RoundedCornerShape(28.dp))
-                .background(Surface, RoundedCornerShape(28.dp))
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(28.dp))
-                .clickable(remember { MutableInteractionSource() }, indication = null) { /* consume touches on card */ }
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .clickable(remember { MutableInteractionSource() }, indication = null) { /* consume touches on dock */ },
+            horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        Branding.ASSISTANT_NAME,
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        latestLine ?: statusText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (state.problem != null && !active) Warning else Muted,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (active) {
-                    FilledIconButton(
-                        onClick = onStopAndClose,
-                        modifier = Modifier.size(48.dp).testTag("assist_stop_button"),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                        ),
-                    ) {
-                        Icon(Icons.Filled.Close, contentDescription = "Stop")
-                    }
-                }
-            }
-
             AnimatedVisibility(visible = !imeVisible) {
                 BoxWithConstraints(
                     Modifier
@@ -284,7 +252,47 @@ private fun AssistBottomDock(
             }
 
             Row(
-                Modifier.fillMaxWidth(),
+                Modifier
+                    .fillMaxWidth()
+                    .background(Surface.copy(alpha = 0.92f), RoundedCornerShape(24.dp))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(24.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        Branding.ASSISTANT_NAME,
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        latestLine ?: statusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (state.problem != null && !active) Warning else Muted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (active) {
+                    FilledIconButton(
+                        onClick = onStopAndClose,
+                        modifier = Modifier.size(48.dp).testTag("assist_stop_button"),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        ),
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = "Stop")
+                    }
+                }
+            }
+
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Surface.copy(alpha = 0.92f), RoundedCornerShape(24.dp))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(24.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {

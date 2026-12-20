@@ -91,4 +91,43 @@ class BusyCallTest {
         )
         assertTrue(fallback.contains("Priya"))
     }
+
+    @Test
+    fun autoAnswerAllowsOnlySavedContactsOrNumbers() {
+        // Saved cellular number
+        assertTrue(
+            IncomingFormatter.isSavedContactCall(
+                number = "+919876543210",
+                lookupNameFromNumber = "Papa",
+                savedContactByName = false,
+            ),
+        )
+
+        // Unsaved cellular number (even if dialer/caller-ID supplies a name)
+        assertFalse(
+            IncomingFormatter.isSavedContactCall(
+                number = "+919999988888",
+                lookupNameFromNumber = null,
+                savedContactByName = true,
+            ),
+        )
+
+        // VoIP / numberless call matching an exact saved contact name
+        assertTrue(
+            IncomingFormatter.isSavedContactCall(
+                number = "",
+                lookupNameFromNumber = null,
+                savedContactByName = true,
+            ),
+        )
+
+        // Unknown / unsaved VoIP or private number
+        assertFalse(
+            IncomingFormatter.isSavedContactCall(
+                number = "",
+                lookupNameFromNumber = null,
+                savedContactByName = false,
+            ),
+        )
+    }
 }

@@ -144,10 +144,12 @@ object FloatingOrb {
             // Focusable only for Back interception while letting outside touches pass through and without stealing IME.
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            dimAmount = 0f
             x = if (useDefault) defaultX else settings.orbX.coerceIn(0, (screen.widthPixels - size).coerceAtLeast(0))
             y = if (useDefault) defaultY else settings.orbY.coerceIn(0, (screen.heightPixels - size).coerceAtLeast(0))
         }

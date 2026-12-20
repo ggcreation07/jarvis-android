@@ -3,15 +3,139 @@ package app.shilex.android.audio
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.os.Process
 import android.os.SystemClock
-import java.util.concurrent.Executors
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
-/** Streams the assistant's PCM voice. Writes happen off the network thread. */
+/**
+ * Pure PCM jitter queue that pre-buffers incoming streaming chunks before draining them in
+ * coalesced blocks so long voice replies play smoothly even over jittery cellular connections.
+ */
+internal class PcmJitterQueue(
+    private val prebufferMs: Long = DEFAULT_PREBUFFER_MS,
+    private val rebufferMs: Long = DEFAULT_REBUFFER_MS,
+    private val maxWriteBytes: Int = DEFAULT_MAX_WRITE_BYTES,
+) {
+    data class Chunk(val pcm: ByteArray, val sampleRate: Int)
+    data class Batch(val pcm: ByteArray, val sampleRate: Int, val firstOfReply: Boolean)
+
+    private val queue = ArrayDeque<Chunk>()
+    private var bufferedBytes = 0L
+    private var replyOpen = false
+    private var startedReply = false
+    private var rebuffering = false
+    private var activeRate = 0
+
+    val isEmpty: Boolean get() = queue.isEmpty()
+
+    fun enqueue(pcm: ByteArray, sampleRate: Int): Boolean {
+        if (pcm.isEmpty() || sampleRate <= 0) return false
+        val first = !replyOpen
+        if (first) {
+            replyOpen = true
+            startedReply = false
+            rebuffering = false
+        }
+        queue.addLast(Chunk(pcm, sampleRate))
+        bufferedBytes += pcm.size
+        activeRate = sampleRate
+        return first
+    }
+
+    fun markEndOfReply() {
+        replyOpen = false
+    }
+
+    fun triggerRebuffer() {
+        if (replyOpen) {
+            rebuffering = true
+        }
+    }
+
+    fun clear() {
+        queue.clear()
+        bufferedBytes = 0L
+        replyOpen = false
+        startedReply = false
+        rebuffering = false
+        activeRate = 0
+    }
+
+    fun bufferedMs(): Long {
+        if (activeRate <= 0 || bufferedBytes <= 0L) return 0L
+        return bufferedBytes / 2L * 1000L / activeRate
+    }
+
+    /** Returns the next coalesced PCM batch to write to AudioTrack, or null if still buffering. */
+    fun pollReadyBatch(): Batch? {
+        val head = queue.firstOrNull() ?: return null
+        val rate = head.sampleRate
+        val waitTargetMs = when {
+            !replyOpen -> 0L // Reply already finished on the server: flush remaining tail immediately.
+            !startedReply -> prebufferMs
+            rebuffering -> rebufferMs
+            else -> 0L
+        }
+        if (waitTargetMs > 0L) {
+            val rateBytes = sameRateBytes(rate)
+            val readyMs = rateBytes / 2L * 1000L / rate
+            if (readyMs < waitTargetMs) return null
+        }
+
+        val firstOfReply = !startedReply
+        startedReply = true
+        rebuffering = false
+
+        // Single chunk already large enough? Return it directly without copying.
+        if (head.pcm.size >= maxWriteBytes || queue.size == 1) {
+            val single = queue.removeFirst()
+            bufferedBytes = (bufferedBytes - single.pcm.size).coerceAtLeast(0L)
+            return Batch(single.pcm, rate, firstOfReply)
+        }
+
+        // Coalesce contiguous small chunks into one smooth AudioTrack write.
+        val out = ByteArrayOutputStream(minOf(maxWriteBytes, sameRateBytes(rate).toInt()))
+        while (queue.isNotEmpty() && queue.first().sampleRate == rate) {
+            val next = queue.first()
+            if (out.size() > 0 && out.size() + next.pcm.size > maxWriteBytes) break
+            queue.removeFirst()
+            bufferedBytes = (bufferedBytes - next.pcm.size).coerceAtLeast(0L)
+            out.write(next.pcm)
+        }
+        return Batch(out.toByteArray(), rate, firstOfReply)
+    }
+
+    private fun sameRateBytes(rate: Int): Long {
+        var total = 0L
+        for (c in queue) {
+            if (c.sampleRate != rate) break
+            total += c.pcm.size
+        }
+        return total
+    }
+
+    companion object {
+        const val DEFAULT_PREBUFFER_MS = 320L
+        const val DEFAULT_REBUFFER_MS = 220L
+        const val DEFAULT_MAX_WRITE_BYTES = 8_192 // ~170 ms at 24 kHz mono 16-bit
+    }
+}
+
+/**
+ * Streams the assistant's PCM voice on a dedicated audio-priority thread with jitter pre-buffering,
+ * chunk coalescing, and a generous AudioTrack buffer so long replies never stutter.
+ */
 class Speaker {
-    private val writer = Executors.newSingleThreadExecutor { Thread(it, "speaker") }
-    @Volatile private var track: AudioTrack? = null
-    @Volatile private var trackRate = 0
-    @Volatile private var trackCallBoost = false
+    private val lock = ReentrantLock()
+    private val wake = lock.newCondition()
+    private val jitter = PcmJitterQueue()
+
+    private var track: AudioTrack? = null
+    private var trackRate = 0
+    private var trackCallBoost = false
+    private var underrunsSeen = 0
 
     /** Set true while speaking into a speakerphone call so audio routes via USAGE_MEDIA at full volume. */
     @Volatile var callOutputBoost = false
@@ -21,42 +145,37 @@ class Speaker {
     private var ringWritten = 0L // samples since the track was created or flushed
     private var resamplePos = 0.0
 
-    // Bumped by flush(); queued writes from before it are dropped.
+    // Bumped by flush() / release() so in-flight work drops immediately.
     @Volatile private var generation = 0
+    @Volatile private var flushPending = false
+    @Volatile private var releasePending = false
     @Volatile private var audibleUntil = 0L
-
-    // A reply runs from its first chunk to endReply() or flush().
-    @Volatile private var replyOpen = false
     @Volatile private var gaps = 0
-    private var underrunsSeen = 0 // speaker thread only
+    @Volatile private var running = true
+
+    private val writerThread = Thread(::runLoop, "speaker").apply {
+        isDaemon = true
+        start()
+    }
 
     fun play(pcm: ByteArray, sampleRate: Int) {
-        val gen = generation
-        val first = !replyOpen
-        replyOpen = true
+        if (pcm.isEmpty() || sampleRate <= 0) return
         val now = SystemClock.elapsedRealtime()
-        val durationMs = pcm.size / 2 * 1000L / sampleRate
-        audibleUntil = maxOf(audibleUntil, now) + durationMs + if (first) LEAD_IN_MS else 0
-        writer.execute {
-            if (gen != generation) return@execute
-            val out = trackFor(sampleRate)
-            if (first) {
-                // A little silence first gives network hiccups room before the speaker runs dry.
-                val lead = ByteArray((sampleRate * LEAD_IN_MS / 1000).toInt() * 2)
-                keep(lead, sampleRate)
-                out.write(lead, 0, lead.size)
-            } else if (out.underrunCount > underrunsSeen) {
-                gaps++
-            }
-            keep(pcm, sampleRate)
-            out.write(pcm, 0, pcm.size)
-            underrunsSeen = out.underrunCount
+        val durationMs = pcm.size / 2L * 1000L / sampleRate
+        lock.withLock {
+            val first = jitter.enqueue(pcm, sampleRate)
+            val prebufferMargin = if (first) LEAD_IN_MS + PcmJitterQueue.DEFAULT_PREBUFFER_MS else 0L
+            audibleUntil = maxOf(audibleUntil, now) + durationMs + prebufferMargin
+            wake.signalAll()
         }
     }
 
-    /** The server finished this reply; the speaker running dry after it is expected. */
+    /** The server finished this reply; flush any remaining pre-buffered tail immediately. */
     fun endReply() {
-        replyOpen = false
+        lock.withLock {
+            jitter.markEndOfReply()
+            wake.signalAll()
+        }
     }
 
     /** Times the speaker ran dry in the middle of a reply since the last call. */
@@ -67,35 +186,129 @@ class Speaker {
         SystemClock.elapsedRealtime() < audibleUntil + tailMs
 
     fun flush() {
-        generation++
-        audibleUntil = 0
-        replyOpen = false
-        writer.execute {
-            track?.run {
-                pause()
-                flush()
-                play()
-            }
-            clearRing() // the track's position starts again at 0
+        lock.withLock {
+            generation++
+            audibleUntil = 0L
+            jitter.clear()
+            flushPending = true
+            wake.signalAll()
         }
     }
 
     fun release() {
-        generation++
-        audibleUntil = 0
-        writer.execute {
-            track?.release()
-            track = null
-            trackRate = 0
-            trackCallBoost = false
-            clearRing()
+        lock.withLock {
+            generation++
+            audibleUntil = 0L
+            jitter.clear()
+            releasePending = true
+            wake.signalAll()
         }
+    }
+
+    private fun runLoop() {
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
+        while (running) {
+            var doFlush = false
+            var doRelease = false
+            var batch: PcmJitterQueue.Batch? = null
+            var gen = 0
+
+            lock.withLock {
+                while (running) {
+                    if (releasePending) {
+                        doRelease = true
+                        releasePending = false
+                        flushPending = false
+                        break
+                    }
+                    if (flushPending) {
+                        doFlush = true
+                        flushPending = false
+                        break
+                    }
+                    batch = jitter.pollReadyBatch()
+                    if (batch != null) {
+                        gen = generation
+                        break
+                    }
+                    wake.await()
+                }
+            }
+
+            if (doRelease) {
+                releaseTrack()
+                continue
+            }
+            if (doFlush) {
+                flushTrack()
+                continue
+            }
+            val current = batch ?: continue
+            if (gen != generation) continue
+
+            writeBatch(current, gen)
+        }
+    }
+
+    private fun writeBatch(batch: PcmJitterQueue.Batch, gen: Int) {
+        val out = trackFor(batch.sampleRate)
+        if (batch.firstOfReply) {
+            // Brief silence lead-in gives AudioFlinger and the radio link headroom before speech starts.
+            val lead = ByteArray((batch.sampleRate * LEAD_IN_MS / 1000L).toInt() * 2)
+            keep(lead, batch.sampleRate)
+            out.write(lead, 0, lead.size, AudioTrack.WRITE_BLOCKING)
+            underrunsSeen = out.underrunCount
+        } else if (out.underrunCount > underrunsSeen) {
+            gaps++
+            underrunsSeen = out.underrunCount
+            // Pause draining briefly to refill the jitter queue instead of stuttering packet by packet.
+            lock.withLock {
+                if (gen == generation) {
+                    jitter.triggerRebuffer()
+                    audibleUntil = maxOf(audibleUntil, SystemClock.elapsedRealtime() + PcmJitterQueue.DEFAULT_REBUFFER_MS)
+                }
+            }
+        }
+        if (gen != generation) return
+
+        keep(batch.pcm, batch.sampleRate)
+        var offset = 0
+        while (offset < batch.pcm.size && gen == generation) {
+            val written = out.write(batch.pcm, offset, batch.pcm.size - offset, AudioTrack.WRITE_BLOCKING)
+            if (written <= 0) break
+            offset += written
+        }
+        underrunsSeen = out.underrunCount
+    }
+
+    private fun flushTrack() {
+        track?.run {
+            runCatching {
+                pause()
+                flush()
+                play()
+            }
+        }
+        underrunsSeen = track?.underrunCount ?: 0
+        clearRing()
+    }
+
+    private fun releaseTrack() {
+        runCatching { track?.release() }
+        track = null
+        trackRate = 0
+        trackCallBoost = false
+        underrunsSeen = 0
+        clearRing()
     }
 
     private fun trackFor(rate: Int): AudioTrack {
         val boost = callOutputBoost
-        track?.let { if (trackRate == rate && trackCallBoost == boost) return it else it.release() }
+        track?.let { if (trackRate == rate && trackCallBoost == boost) return it else runCatching { it.release() } }
         val minBuffer = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        // Use at least ~2 seconds of hardware PCM buffer so long responses glide smoothly past jitter spikes.
+        val twoSecondsBytes = rate * 2 * BUFFER_SECONDS
+        val bufferSize = maxOf(minBuffer * 8, twoSecondsBytes)
         val created = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -110,7 +323,7 @@ class Speaker {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build(),
             )
-            .setBufferSizeInBytes(minBuffer * 4)
+            .setBufferSizeInBytes(bufferSize)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         created.setVolume(if (boost) 1.0f else VoiceVolume.LEVEL)
@@ -173,6 +386,7 @@ class Speaker {
     private companion object {
         const val REF_RATE = 16_000
         const val RING = REF_RATE * 4 // 4 s
-        const val LEAD_IN_MS = 150L
+        const val LEAD_IN_MS = 160L
+        const val BUFFER_SECONDS = 2
     }
 }

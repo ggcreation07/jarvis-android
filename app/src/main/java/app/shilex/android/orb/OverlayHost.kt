@@ -1,6 +1,7 @@
 package app.shilex.android.orb
 
 import android.content.Context
+import android.graphics.Color
 import android.os.Build
 import android.view.KeyEvent
 import android.widget.FrameLayout
@@ -33,6 +34,15 @@ class OverlayHost(context: Context, private val onBack: (() -> Unit)? = null) : 
 
     val view: FrameLayout = object : FrameLayout(context) {
         init {
+            setBackgroundColor(Color.TRANSPARENT)
+            setWillNotDraw(true)
+            elevation = 0f
+            outlineProvider = null
+            clipChildren = false
+            clipToPadding = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                defaultFocusHighlightEnabled = false
+            }
             if (onBack != null) {
                 isFocusable = true
                 isFocusableInTouchMode = true
@@ -88,7 +98,17 @@ class OverlayHost(context: Context, private val onBack: (() -> Unit)? = null) : 
         registry.currentState = Lifecycle.State.RESUMED
         view.setViewTreeLifecycleOwner(this)
         view.setViewTreeSavedStateRegistryOwner(this)
-        view.addView(ComposeView(view.context).apply { setContent(content) })
+        view.addView(
+            ComposeView(view.context).apply {
+                setBackgroundColor(Color.TRANSPARENT)
+                elevation = 0f
+                outlineProvider = null
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    defaultFocusHighlightEnabled = false
+                }
+                setContent(content)
+            },
+        )
     }
 
     fun close() {

@@ -1,5 +1,6 @@
 package app.shilex.android.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
@@ -28,7 +29,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -43,6 +47,43 @@ import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+
+/** Tracks expanded [FolderSection]s in LIFO order so Back closes the most recently opened folder first. */
+class FolderBackController {
+    private val openKeys = mutableStateListOf<String>()
+    private val collapseCallbacks = mutableMapOf<String, () -> Unit>()
+
+    val hasOpen: Boolean get() = openKeys.isNotEmpty()
+
+    fun register(key: String, expanded: Boolean, collapse: () -> Unit) {
+        if (expanded) {
+            collapseCallbacks[key] = collapse
+            if (key !in openKeys) openKeys.add(key)
+        } else {
+            collapseCallbacks.remove(key)
+            openKeys.remove(key)
+        }
+    }
+
+    fun unregister(key: String) {
+        collapseCallbacks.remove(key)
+        openKeys.remove(key)
+    }
+
+    fun collapseLatest(): Boolean {
+        while (openKeys.isNotEmpty()) {
+            val latest = openKeys.removeAt(openKeys.lastIndex)
+            val collapse = collapseCallbacks.remove(latest)
+            if (collapse != null) {
+                collapse()
+                return true
+            }
+        }
+        return false
+    }
+}
+
+val LocalFolderBackController = compositionLocalOf<FolderBackController?> { null }
 
 /** A titled group of rows on a raised card. */
 @Composable
@@ -79,6 +120,16 @@ fun FolderSection(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var expanded by rememberSaveable(title) { mutableStateOf(initiallyExpanded) }
+    val folderController = LocalFolderBackController.current
+    val folderKey = testTag ?: title
+    if (folderController != null) {
+        DisposableEffect(folderController, folderKey, expanded) {
+            folderController.register(folderKey, expanded) { expanded = false }
+            onDispose { folderController.unregister(folderKey) }
+        }
+    } else {
+        BackHandler(enabled = expanded) { expanded = false }
+    }
     val rotation by animateFloatAsState(if (expanded) 180f else 0f, label = "folder_chevron")
     val shape = MaterialTheme.shapes.medium
     val borderColor = if (expanded) Accent.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant

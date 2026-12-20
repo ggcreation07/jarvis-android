@@ -195,6 +195,9 @@ private fun isPhoneCallActive(context: Context): Boolean = runCatching {
     mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION || mode == AudioManager.MODE_RINGTONE
 }.getOrDefault(false)
 
+internal fun isAccessibilityControlRunning(context: Context): Boolean =
+    controlState(context) == ControlState.Running
+
 private fun controlState(context: Context): ControlState {
     if (ControlService.instance != null) return ControlState.Running
     val wanted = ComponentName(context, ControlService::class.java).flattenToString()

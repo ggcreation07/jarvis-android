@@ -1,5 +1,6 @@
 package app.shilex.android.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -23,7 +24,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -39,6 +39,38 @@ import app.shilex.android.local.ActivityLog
 import app.shilex.android.local.LocalPhase
 import app.shilex.android.notify.BusyCallState
 import app.shilex.android.task.Task
+
+/** Pure tab-history stack so Back returns one step at a time back to Home before leaving the app. */
+internal object AppBackStack {
+    const val ROOT_TAB = 0
+
+    fun current(stack: List<Int>): Int = stack.lastOrNull() ?: ROOT_TAB
+
+    fun canGoBack(stack: List<Int>): Boolean = stack.size > 1 || current(stack) != ROOT_TAB
+
+    fun push(stack: List<Int>, targetTab: Int): List<Int> {
+        val base = if (stack.isEmpty()) listOf(ROOT_TAB) else stack
+        if (targetTab == base.last()) return base
+        if (targetTab == ROOT_TAB) return listOf(ROOT_TAB)
+        val deduped = base.filter { it != targetTab }.ifEmpty { listOf(ROOT_TAB) }
+        return deduped + targetTab
+    }
+
+    fun pop(stack: List<Int>): List<Int> =
+        if (stack.size > 1) stack.dropLast(1) else listOf(ROOT_TAB)
+
+    fun encode(stack: List<Int>): String =
+        (if (stack.isEmpty()) listOf(ROOT_TAB) else stack).joinToString(",")
+
+    fun decode(raw: String, maxTabIndex: Int): List<Int> {
+        val parsed = raw.split(',').mapNotNull { it.trim().toIntOrNull() }.filter { it in 0..maxTabIndex }
+        return when {
+            parsed.isEmpty() -> listOf(ROOT_TAB)
+            parsed.first() != ROOT_TAB -> listOf(ROOT_TAB) + parsed.filter { it != ROOT_TAB }
+            else -> parsed
+        }
+    }
+}
 
 private enum class Tab(val label: String, val icon: ImageVector) {
     Home("Home", Icons.Filled.Home),
@@ -59,11 +91,34 @@ fun ShilexApp(assistant: AssistantViewModel) {
     val assistantName by assistant.assistantName.collectAsStateWithLifecycle()
     val busyCallState by assistant.busyCallState.collectAsStateWithLifecycle()
     var onboarded by rememberSaveable { mutableStateOf(assistant.onboarded) }
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var tabStackRaw by rememberSaveable { mutableStateOf(AppBackStack.encode(listOf(AppBackStack.ROOT_TAB))) }
+    val tabStack = AppBackStack.decode(tabStackRaw, Tab.entries.lastIndex)
+    val tab = AppBackStack.current(tabStack)
 
     ShilexTheme {
         Surface(color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
-            Content(assistant, state, localPhase, level, task, activity, wakeWord, userName, assistantName, busyCallState, onboarded, { onboarded = true }, tab) { tab = it }
+            Content(
+                assistant = assistant,
+                state = state,
+                localPhase = localPhase,
+                level = level,
+                task = task,
+                activity = activity,
+                wakeWord = wakeWord,
+                userName = userName,
+                assistantName = assistantName,
+                busyCallState = busyCallState,
+                onboarded = onboarded,
+                onOnboarded = { onboarded = true },
+                tab = tab,
+                canGoBack = AppBackStack.canGoBack(tabStack),
+                setTab = { target ->
+                    tabStackRaw = AppBackStack.encode(AppBackStack.push(tabStack, target))
+                },
+                onBackTab = {
+                    tabStackRaw = AppBackStack.encode(AppBackStack.pop(tabStack))
+                },
+            )
         }
     }
 }
@@ -83,7 +138,9 @@ private fun Content(
     onboarded: Boolean,
     onOnboarded: () -> Unit,
     tab: Int,
+    canGoBack: Boolean,
     setTab: (Int) -> Unit,
+    onBackTab: () -> Unit,
 ) {
     // No Gemini key is fine: voice navigation and local commands work without one.
     if (!onboarded || (assistant.addingKey && !state.hasKey)) {
@@ -96,6 +153,7 @@ private fun Content(
         }
         return
     }
+    BackHandler(enabled = canGoBack, onBack = onBackTab)
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,

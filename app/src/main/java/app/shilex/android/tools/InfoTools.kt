@@ -117,10 +117,14 @@ object InfoTools {
 
     fun developerFacebookIntent(context: Context): Intent {
         val url = Uri.parse(Branding.FACEBOOK_URL)
+        val pm = context.packageManager
+        val appIntent = Intent(Intent.ACTION_VIEW, url).setPackage(FACEBOOK_PACKAGE)
+        if (pm.resolveActivity(appIntent, 0) != null) return appIntent
         return Intent(Intent.ACTION_VIEW, url)
     }
 
     private const val INSTAGRAM_PACKAGE = "com.instagram.android"
+    private const val FACEBOOK_PACKAGE = "com.facebook.katana"
 }
 
 /** Open-Meteo, the same free source as desktop (non-commercial; see docs/PROVENANCE.md). */

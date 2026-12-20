@@ -271,7 +271,7 @@ class LocalActions(private val context: Context) {
             val intent = InfoTools.developerInstagramIntent(context, secondary = true)
             if (start(intent)) LocalResult("Opening @${Branding.INSTAGRAM_SECOND_HANDLE} on Instagram.") else LocalResult("", handOff = true)
         }
-        DeveloperField.Facebook -> LocalResult("The developer's Facebook profile is ${Branding.FACEBOOK_URL}")
+        DeveloperField.Facebook -> LocalResult("Haan, ${Branding.SOCIAL_NAME} Facebook par hain. Boliye to unka Facebook profile open kar doon?")
         DeveloperField.OpenFacebook -> {
             val intent = InfoTools.developerFacebookIntent(context)
             if (start(intent)) LocalResult("Opening ${Branding.SOCIAL_NAME}'s Facebook profile.") else LocalResult("", handOff = true)

@@ -64,6 +64,27 @@ class ContactsReader(private val context: Context) {
         }.getOrNull()
     }
 
+    /** Returns true when [rawName] matches a saved contact's display name with a phone number. */
+    fun hasSavedContactName(rawName: String): Boolean {
+        val clean = rawName.trim()
+        if (clean.isEmpty() || ContactMatch.looksLikePhoneNumber(clean)) return false
+        if (ContextCompat.checkSelfPermission(context, PERMISSION) != PackageManager.PERMISSION_GRANTED) return false
+        return runCatching {
+            context.contentResolver.query(
+                Phone.CONTENT_URI,
+                arrayOf(Phone.DISPLAY_NAME),
+                "${Phone.DISPLAY_NAME} = ? COLLATE NOCASE",
+                arrayOf(clean),
+                null,
+            )?.use { rows ->
+                while (rows.moveToNext()) {
+                    if (rows.getString(0)?.trim()?.equals(clean, ignoreCase = true) == true) return@use true
+                }
+                false
+            } ?: false
+        }.getOrDefault(false)
+    }
+
     fun search(query: String): List<Contact> {
         val firstWord = query.trim().split(Regex("\\s+")).firstOrNull().orEmpty()
         if (firstWord.isEmpty()) return emptyList()

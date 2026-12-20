@@ -6,6 +6,10 @@ object Branding {
     const val DEVELOPER_NAME = "Ghansham Raut"
     const val DEVELOPER_NICKNAME = "Ganesh"
     const val SOCIAL_NAME = "Love Hacker"
+    const val BRAND_EDITION = "A Love Hacker Original"
+    const val BRAND_TAGLINE = "Built for fast, private, everyday intelligence on Android."
+    const val ABOUT_JARVIS =
+        "Your smart bilingual (Hindi, Hinglish & English) Android assistant. Run quick controls right on your device, switch smoothly between voice and mic-free typed chat, let it see and navigate apps when you ask, filter background noise with dual-mic processing, and handle saved-contact calls while you're busy."
     const val INSTAGRAM_HANDLE = "_love__hacker__143_"
     const val INSTAGRAM_URL = "https://www.instagram.com/_love__hacker__143_/"
     const val INSTAGRAM_SECOND_HANDLE = "lhvisualsofficial"

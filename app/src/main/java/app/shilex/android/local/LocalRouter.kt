@@ -298,22 +298,23 @@ object LocalRouter {
         if (has(s, "lhvisuals", "lhvisualsofficial")) {
             return LocalCommand.Developer(DeveloperField.SecondInstagramId)
         }
-        if (insta && secondHint && (has(s, "follow") || (devHint && followOrOpen && !askMeta))) {
+        val devRef = devHint || has(s, "unka", "unki", "unke", "his")
+        if (insta && secondHint && (has(s, "follow") || (devRef && followOrOpen && !askMeta))) {
             return LocalCommand.Developer(DeveloperField.OpenSecondInstagram)
         }
-        if (insta && secondHint && devHint) {
+        if (insta && secondHint && devRef) {
             return LocalCommand.Developer(DeveloperField.SecondInstagramId)
         }
-        if (facebook && (has(s, "follow") || (devHint && followOrOpen && !askMeta))) {
+        if (facebook && (has(s, "follow") || (devRef && followOrOpen && !askMeta))) {
             return LocalCommand.Developer(DeveloperField.OpenFacebook)
         }
-        if (facebook && devHint) {
+        if (facebook && devRef) {
             return LocalCommand.Developer(DeveloperField.Facebook)
         }
-        if (insta && (has(s, "follow") || (devHint && followOrOpen && !askMeta))) {
+        if (insta && (has(s, "follow") || (devRef && followOrOpen && !askMeta))) {
             return LocalCommand.Developer(DeveloperField.OpenInstagram)
         }
-        if (insta && devHint) {
+        if (insta && devRef) {
             return LocalCommand.Developer(DeveloperField.InstagramId)
         }
         if (devHint && has(s, "video editor", "editing", "editor", "lyrics", "typography", "animation", "aesthetic")) {
