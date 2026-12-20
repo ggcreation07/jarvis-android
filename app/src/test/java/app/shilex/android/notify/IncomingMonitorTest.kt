@@ -54,6 +54,23 @@ class IncomingMonitorTest {
     }
 
     @Test
+    fun resolvesHumanAppNamesAndFormatsNotificationText() {
+        assertEquals("Instagram", IncomingFormatter.resolveAppName("com.instagram.android", "com.instagram.android"))
+        assertEquals("Snapchat", IncomingFormatter.resolveAppName("com.snapchat.android", ""))
+        assertEquals("YouTube", IncomingFormatter.resolveAppName("com.google.android.youtube", "YouTube"))
+        assertEquals("WhatsApp Business", IncomingFormatter.resolveAppName("com.whatsapp.w4b", "com.whatsapp.w4b"))
+        assertEquals("Customapp", IncomingFormatter.resolveAppName("com.example.customapp", "com.example.customapp"))
+
+        assertEquals(
+            "Instagram par Rahul: Sent a reel",
+            IncomingFormatter.readNotificationText("Instagram", "Rahul", "Sent a reel"),
+        )
+        assertFalse(
+            IncomingFormatter.readNotificationText("Messages", "OTP", "Your code is 654321", isCode = true).contains("654321"),
+        )
+    }
+
+    @Test
     fun deduperSuppressesRepeatsWithinWindow() {
         val deduper = IncomingDeduper(windowMs = 10_000L)
         assertTrue(deduper.shouldAnnounce("msg|wa|Rahul|Hi", 1_000L))

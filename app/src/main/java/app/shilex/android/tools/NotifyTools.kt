@@ -112,20 +112,37 @@ object NotifyTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Gets the full text and reply_id of the latest incoming message (or from a specific sender) " +
-                "so JARVIS can read it aloud and offer to reply.",
-            Schema.string("sender", "Optional sender name if the user asked for a specific person's message."),
+            "Gets the full text and reply_id of the latest incoming message or notification (optionally from a specific sender or app) " +
+                "so JARVIS can read it aloud directly WITHOUT opening any app.",
+            Schema.string("sender", "Optional sender or app name if the user asked for a specific person's or app's notification."),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
             if (!NotificationWatch.allowed(host.context)) return noAccess()
             val sender = args.text("sender")
             val entry = IncomingMonitor.latestMessage(sender)
-                ?: return Results.failed("no_message", "No recent incoming message found. Offer to run notifications_check.")
-            IncomingMonitor.markRead(entry.id)
-            val line = IncomingFormatter.readMessageText(entry.sender, entry.app, entry.text, isCode = entry.isCode)
-            val replyHint = entry.replyId?.let { " [reply_id=$it]" } ?: " (no inline reply; use whatsapp_send/sms_send if replying)"
-            return Results.done("$line$replyHint")
+            if (entry != null) {
+                IncomingMonitor.markRead(entry.id)
+                val line = IncomingFormatter.readMessageText(entry.sender, entry.app, entry.text, isCode = entry.isCode)
+                val replyHint = entry.replyId?.let { " [reply_id=$it]" } ?: ""
+                return Results.done("Read this aloud directly in 1 short sentence (do NOT open any app): $line$replyHint")
+            }
+            val q = sender.trim().lowercase()
+            val fallback = NotificationWatch.since(System.currentTimeMillis() - DEFAULT_HOURS * HOUR_MS)
+                .filter { it.packageName != host.context.packageName && it.packageName !in setOf("android", "com.android.systemui") }
+                .lastOrNull {
+                    (it.title.isNotBlank() || it.text.isNotBlank()) &&
+                        (q.isEmpty() || q in it.title.lowercase() || q in it.app.lowercase() || q in it.text.lowercase())
+                }
+                ?: return Results.failed("no_message", "No recent notification or message found. Say so directly in one short sentence; do NOT open any app.")
+            val kind = Triage.classify(fallback).kind
+            val line = IncomingFormatter.readNotificationText(
+                app = fallback.app,
+                title = fallback.title,
+                text = fallback.text,
+                isCode = kind == Triage.Kind.Code,
+            )
+            return Results.done("Read this aloud directly in 1 short sentence (do NOT open any app, do NOT say it came from Jarvis): $line")
         }
     }
 
@@ -180,7 +197,10 @@ object NotifyTools {
             val since = System.currentTimeMillis() - hours * HOUR_MS
             val items = Triage.sort(NotificationWatch.since(since), host.context.packageName)
             Diag.i("notifications: ${items.size} sorted, ${items.count { it.kind == Triage.Kind.Needs }} need the user")
-            return Results.done("Last $hours h:\n" + Triage.summary(items))
+            return Results.done(
+                "Last $hours h (name the REAL app for each item, NEVER say from Jarvis, read briefly without opening any app):\n" +
+                    Triage.summary(items),
+            )
         }
     }
 

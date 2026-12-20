@@ -143,8 +143,13 @@ object ScreenTools {
             if (risk == ControlRules.Risk.Money) return payment(label)
             var approval: ActionGate.Approval? = null
             if (risk != ControlRules.Risk.Safe) {
-                val what = "Tap \"${ScreenText.shorten(label.ifEmpty { "this button" })}\""
-                approval = service.overlay.approve(what, service.approvalKey(target))
+                val gateKey = service.approvalKey(target)
+                val viewId = target.viewIdResourceName.orEmpty()
+                approval = host.autoSendApproval(gateKey, label, viewId)
+                    ?: service.overlay.approve(
+                        "Tap \"${ScreenText.shorten(label.ifEmpty { "this button" })}\"",
+                        gateKey,
+                    )
                     ?: return Results.failed("cancelled", "The user didn't allow it. Don't try again unless they ask.")
             }
             if (!service.click(target, approval)) return Results.failed("tap_failed", "The tap didn't go through.")
@@ -329,8 +334,11 @@ object ScreenTools {
             var approval: ActionGate.Approval? = null
             val seenLabel = listOf(target, seen.sees).joinToString(" ")
             if (risk != ControlRules.Risk.Safe) {
-                val gateKey = ActionGate.key(there.ifEmpty { pkg }, listOf(seenLabel, label).joinToString(" "), node?.viewIdResourceName.orEmpty())
-                approval = service.overlay.approve("Tap \"$name\"", gateKey)
+                val nodePkg = there.ifEmpty { pkg }
+                val nodeViewId = node?.viewIdResourceName.orEmpty()
+                val gateKey = ActionGate.key(nodePkg, listOf(seenLabel, label).joinToString(" "), nodeViewId)
+                approval = host.autoSendApproval(gateKey, listOf(seenLabel, label).joinToString(" "), nodeViewId)
+                    ?: service.overlay.approve("Tap \"$name\"", gateKey)
                     ?: return Results.failed("cancelled", "The user didn't allow it. Don't try again unless they ask.")
             }
             if (!service.tapAt(seen.x, seen.y, seenLabel, approval)) return Results.failed("tap_failed", "The tap didn't go through.")

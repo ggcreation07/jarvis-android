@@ -26,8 +26,10 @@ import app.shilex.android.local.Steps
 import app.shilex.android.learn.Habits
 import app.shilex.android.data.Settings as AppSettings
 import app.shilex.android.R
+import app.shilex.android.control.ActionGate
 import app.shilex.android.control.ControlService
 import app.shilex.android.control.LockedUse
+import app.shilex.android.control.SendIntent
 import app.shilex.android.live.FunctionCall
 import app.shilex.android.live.FunctionResult
 import app.shilex.android.tools.AppTools
@@ -94,6 +96,7 @@ class ToolRunner(
     @Volatile private var pending: Pending? = null
     // What the user said and which tools ran since the last turn, for [afterTurn].
     private val heard = StringBuffer()
+    private val turnUserText = StringBuffer()
     @Volatile private var offDone = false
     @Volatile private var dictatingAt = -DICTATION_MS
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -123,7 +126,11 @@ class ToolRunner(
                 } else if (sensitive && !duplicates.allow(call.name, args)) {
                     Diag.w("tool: ${call.name} refused as a duplicate")
                     Results.failed("duplicate", "This exact action was just done. Tell the user; repeat only if they ask again in new words.")
-                } else if (trust.verdict(capability!!) == TurnTrust.Verdict.AskUser && !allowedAfterScreen(capability.title)) {
+                } else if (
+                    trust.verdict(capability!!) == TurnTrust.Verdict.AskUser &&
+                    !userAuthorizedSendTool(capability.tool) &&
+                    !allowedAfterScreen(capability.title)
+                ) {
                     Diag.i("tool: ${call.name} held, screen text was read this turn")
                     Results.failed(
                         "not_allowed",
@@ -171,6 +178,7 @@ class ToolRunner(
             Habits.get(context).stopExpecting()
         }
         heard.append(text)
+        if (text.isNotBlank()) turnUserText.append(' ').append(text)
         offCommand(heard.toString())
         phoneCommand(heard.toString())
     }
@@ -243,6 +251,7 @@ class ToolRunner(
         // Numbers and names only: the plan's outline and the tools used, never the words.
         if (heard.isNotEmpty()) Diag.i("tool: turn check (${Steps.shape(heard.toString())}; tools ${used.joinToString { it.tool }.ifEmpty { "none" }})")
         heard.setLength(0)
+        turnUserText.setLength(0)
         used.clear()
         offDone = false
         cancelPendingChatStop()
@@ -291,10 +300,20 @@ class ToolRunner(
 
     fun reset() {
         pending = null
+        turnUserText.setLength(0)
         cancelPendingChatStop()
         cancelled.clear()
         trust.userSpoke()
     }
+
+    override fun autoSendApproval(gateKey: String, label: String, viewId: String): ActionGate.Approval? {
+        val effectiveViewId = viewId.ifEmpty { gateKey.substringAfterLast('|', "") }
+        if (!SendIntent.mayAutoSend(turnUserText.toString(), label, effectiveViewId)) return null
+        return ActionGate.grant(gateKey, android.os.SystemClock.elapsedRealtime())
+    }
+
+    private fun userAuthorizedSendTool(tool: String): Boolean =
+        tool in MESSAGE_SEND_TOOLS && SendIntent.userAskedToSend(turnUserText.toString())
 
     override fun openApp(intent: Intent, label: String, done: String, then: (suspend () -> String?)?): JSONObject {
         if (pending != null) {
@@ -373,6 +392,7 @@ class ToolRunner(
     companion object {
         /** Tools that take the user's words as content (a message, typed text). */
         private val DICTATION_TOOLS = setOf("reply_prepare", "reply_send", "whatsapp_send", "sms_send", "email_compose", "ui_type")
+        private val MESSAGE_SEND_TOOLS = setOf("reply_send", "whatsapp_send", "sms_send")
         private const val DICTATION_MS = 60_000L
         private const val CHAT_STOP_DEBOUNCE_MS = 1_200L
         private val CHAT_STOPS = setOf("band karo", "ban karo", "bandh karo", "band kar do", "bas", "bas karo", "stop", "stop it", "bye", "that s all", "thats all", "goodbye")

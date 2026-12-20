@@ -233,6 +233,11 @@ class LocalRouterTest {
             "message sunao",
             "kya message aaya hai",
             "kiska message aaya",
+            "notification padho",
+            "read notification",
+            "kya notification aaya hai",
+            "kya notification aya",
+            "last notification batao",
         )
         check(
             LocalCommand.ReplyMessage("main 5 minute me aa raha hu"),

@@ -41,6 +41,12 @@ interface ToolHost {
 
     /** Starts something that shows no screen (Clock app) right away; returns the tool result. */
     fun startNow(intent: Intent, label: String, done: String): JSONObject
+
+    /**
+     * Returns a single-use [app.shilex.android.control.ActionGate.Approval] when the user's own
+     * words in this turn explicitly asked to send a message and this tap is a direct Send button.
+     */
+    fun autoSendApproval(gateKey: String, label: String, viewId: String): app.shilex.android.control.ActionGate.Approval? = null
 }
 
 /** Tool results the model reads. `status` is always one of these words. */

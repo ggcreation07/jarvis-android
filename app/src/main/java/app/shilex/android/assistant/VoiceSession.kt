@@ -503,6 +503,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 _state.update { it.copy(phase = Phase.Listening, problem = null, micActive = micWanted) }
                 pendingText?.let {
                     pendingText = null
+                    if (!busyCallActive) tools.userSpoke(it)
                     client.send(LiveProtocol.userTextMessage(it))
                 }
             }

@@ -44,7 +44,8 @@ class NotificationWatch : NotificationListenerService() {
         val n = sbn.notification ?: return
         val extras = n.extras
         val style = runCatching { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n) }.getOrNull()
-        val label = runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString() }.getOrDefault(sbn.packageName)
+        val rawLabel = runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString() }.getOrDefault("")
+        val label = IncomingFormatter.resolveAppName(sbn.packageName, rawLabel)
         val ranking = Ranking()
         val silent = runCatching { currentRanking.getRanking(sbn.key, ranking) && ranking.importance < android.app.NotificationManager.IMPORTANCE_DEFAULT }.getOrDefault(false)
         val note = Briefing.Note(
@@ -68,9 +69,10 @@ class NotificationWatch : NotificationListenerService() {
         val n = sbn.notification ?: return null
         if (sbn.isOngoing || n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
         val extras = n.extras
-        val label = runCatching {
+        val rawLabel = runCatching {
             packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString()
-        }.getOrDefault(sbn.packageName)
+        }.getOrDefault("")
+        val label = IncomingFormatter.resolveAppName(sbn.packageName, rawLabel)
         val group = extras.getBoolean(NotificationCompat.EXTRA_IS_GROUP_CONVERSATION) ||
             extras.getCharSequence(NotificationCompat.EXTRA_CONVERSATION_TITLE) != null
         val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
@@ -107,9 +109,10 @@ class NotificationWatch : NotificationListenerService() {
         val silent = runCatching { currentRanking.getRanking(sbn.key, ranking) && ranking.importance < android.app.NotificationManager.IMPORTANCE_DEFAULT }.getOrDefault(false)
         if (silent) return
         val item = Triage.classify(seen)
-        if (item.kind != Triage.Kind.Needs && item.kind != Triage.Kind.Code && item.kind != Triage.Kind.Suspicious) return
-        // Skip email notifications for real-time interruption unless explicitly a message/missed call.
-        if (item.kind == Triage.Kind.Mail) return
+        val shouldAnnounce = item.kind == Triage.Kind.Needs ||
+            item.kind == Triage.Kind.Code ||
+            item.kind == Triage.Kind.Suspicious
+        if (!shouldAnnounce && (seen.packageName == "android" || seen.packageName == "com.android.systemui" || seen.category == "promo")) return
 
         val style = runCatching { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n) }.getOrNull()
         val lastMsg = style?.messages?.lastOrNull()
@@ -134,6 +137,7 @@ class NotificationWatch : NotificationListenerService() {
             isCode = item.kind == Triage.Kind.Code,
             isSuspicious = item.kind == Triage.Kind.Suspicious,
             atMillis = seen.atMillis,
+            announce = shouldAnnounce,
         )
     }
 

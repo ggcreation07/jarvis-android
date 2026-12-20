@@ -396,7 +396,8 @@ object LocalRouter {
         }
         if (has(s, "send", "bhejo", "and", "aur", "then", "whatsapp", "open", "kholo")) return null
         val isRead = s in READ_MESSAGE_EXACT ||
-            (has(s, "message", "msg") && has(s, "read", "padho", "padh", "sunao", "batao", "kya", "kiska", "kisne", "aaya", "latest", "naya"))
+            (has(s, "message", "msg", "notification", "notifications") &&
+                has(s, "read", "padho", "padh", "sunao", "batao", "kya", "kiska", "kisne", "aaya", "aya", "latest", "last", "naya", "new", "check"))
         return if (isRead) LocalCommand.ReadMessage else null
     }
 
@@ -452,8 +453,12 @@ object LocalRouter {
     private val MAP_RASTA = Regex("^(.+?)\\s+(?:ka rasta|ke liye rasta|ki direction|ka direction|ke liye direction|ka route|ke liye route|ki location|ka location|ke liye location|ka map|ki navigation|ka navigation)(?:\\s+.*)?$")
     private val READ_MESSAGE_EXACT = setOf(
         "read message", "read the message", "read latest message", "read my message", "read it",
+        "read notification", "read the notification", "read notifications", "read latest notification",
         "message padho", "message padh ke sunao", "message sunao", "message batao",
+        "notification padho", "notification padh ke sunao", "notification sunao", "notification batao",
         "kya message aaya", "kya message aaya hai", "kiska message aaya", "kiska message aaya hai",
+        "kya notification aaya", "kya notification aaya hai", "kya notification aya", "kya notification aya hai",
+        "kiska notification aaya", "kiska notification aaya hai", "latest notification", "last notification",
     )
     private val REPLY_PREFIX = Regex("^(?:message\\s+)?reply(?:\\s+(?:to\\s+(?:the\\s+)?message|karo|kar\\s+do|kardo|kar|bolo|saying|that))?\\s+(.+)$")
     private val RAW_REPLY_PREFIX = Regex("^(?:please\\s+|zara\\s+|jara\\s+)?(?:message\\s+)?reply(?:\\s+(?:to\\s+(?:the\\s+)?message|karo|kar\\s+do|kardo|kar|bolo|saying|that))?\\s+(.+)$", RegexOption.IGNORE_CASE)

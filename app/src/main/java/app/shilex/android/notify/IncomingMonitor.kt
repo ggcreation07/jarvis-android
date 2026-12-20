@@ -79,6 +79,77 @@ object IncomingFormatter {
         }
     }
 
+    /** Formats a human-readable notification announcement line without attributing it to Jarvis. */
+    fun readNotificationText(app: String, title: String, text: String, isCode: Boolean = false): String {
+        val cleanApp = resolveAppName("", app)
+        val cleanTitle = title.trim()
+        val cleanText = text.trim()
+        return when {
+            isCode -> "$cleanApp se ek security code aaya hai, safety ke liye digits nahi padh raha hoon."
+            cleanTitle.isNotEmpty() && cleanText.isNotEmpty() && !cleanTitle.equals(cleanApp, ignoreCase = true) ->
+                "$cleanApp par $cleanTitle: $cleanText"
+            cleanText.isNotEmpty() -> "$cleanApp notification: $cleanText"
+            cleanTitle.isNotEmpty() -> "$cleanApp notification: $cleanTitle"
+            else -> "$cleanApp se ek naya notification aaya hai."
+        }
+    }
+
+    /**
+     * Resolves a human-friendly Android app name even when Android 11+ package visibility blocks
+     * getApplicationInfo() and returns a raw package name like "com.snapchat.android".
+     */
+    fun resolveAppName(packageName: String, resolvedLabel: String): String {
+        val label = resolvedLabel.trim()
+        if (label.isNotEmpty() && !looksLikePackageName(label)) return label
+        val pkg = packageName.trim().lowercase().ifEmpty { label.lowercase() }
+        KNOWN_APPS[pkg]?.let { return it }
+        val parts = pkg.split('.').filter { it.isNotBlank() && it !in PACKAGE_NOISE }
+        val best = parts.lastOrNull() ?: pkg.substringAfterLast('.')
+        return best.replace('_', ' ')
+            .replace('-', ' ')
+            .split(' ')
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
+            .ifEmpty { "Unknown app" }
+    }
+
+    private fun looksLikePackageName(value: String): Boolean =
+        '.' in value && ' ' !in value && value == value.lowercase()
+
+    private val PACKAGE_NOISE = setOf(
+        "com", "org", "net", "in", "io", "app", "apps", "android", "google", "mobile",
+        "client", "lite", "prod", "global", "release", "official", "free", "hd",
+    )
+
+    private val KNOWN_APPS = mapOf(
+        "com.instagram.android" to "Instagram",
+        "com.whatsapp" to "WhatsApp",
+        "com.whatsapp.w4b" to "WhatsApp Business",
+        "org.telegram.messenger" to "Telegram",
+        "com.facebook.katana" to "Facebook",
+        "com.facebook.orca" to "Messenger",
+        "com.facebook.lite" to "Facebook Lite",
+        "com.snapchat.android" to "Snapchat",
+        "com.google.android.youtube" to "YouTube",
+        "com.google.android.apps.youtube.music" to "YouTube Music",
+        "com.google.android.gm" to "Gmail",
+        "com.google.android.apps.messaging" to "Messages",
+        "com.samsung.android.messaging" to "Messages",
+        "com.microsoft.office.outlook" to "Outlook",
+        "com.twitter.android" to "X",
+        "com.reddit.frontpage" to "Reddit",
+        "com.discord" to "Discord",
+        "com.linkedin.android" to "LinkedIn",
+        "com.spotify.music" to "Spotify",
+        "in.swiggy.android" to "Swiggy",
+        "com.application.zomato" to "Zomato",
+        "in.amazon.mShop.android.shopping" to "Amazon",
+        "com.amazon.mShop.android.shopping" to "Amazon",
+        "com.flipkart.android" to "Flipkart",
+        "com.google.android.apps.maps" to "Google Maps",
+        "com.android.chrome" to "Chrome",
+    )
+
     fun isBoilerplateText(text: String): Boolean {
         val t = text.trim().lowercase()
         if (t.isEmpty()) return true
@@ -392,14 +463,16 @@ object IncomingMonitor {
         isCode: Boolean,
         isSuspicious: Boolean,
         atMillis: Long,
+        announce: Boolean = true,
     ) {
         if (IncomingFormatter.isBoilerplateText(text)) return
         if (!deduper.shouldAnnounce("msg|$packageName|$sender|$text", System.currentTimeMillis())) return
 
+        val cleanApp = IncomingFormatter.resolveAppName(packageName, appLabel)
         val entry = MessageEntry(
             id = nextMsgId.getAndIncrement(),
             packageName = packageName,
-            app = appLabel,
+            app = cleanApp,
             sender = sender,
             rawSender = rawSender,
             text = text,
@@ -414,27 +487,30 @@ object IncomingMonitor {
             messages.add(entry)
             while (messages.size > MAX_MESSAGES) messages.removeAt(0)
         }
-        if (!isJarvisActive(context)) return
+        if (!announce || !isJarvisActive(context)) return
 
-        val spoken = IncomingFormatter.messageAnnouncement(sender, appLabel, isCode = isCode, isSuspicious = isSuspicious)
+        val spoken = IncomingFormatter.messageAnnouncement(sender, cleanApp, isCode = isCode, isSuspicious = isSuspicious)
         val note = if (isSuspicious) {
-            "Suspicious message just arrived on $appLabel from $sender with a link (id=${entry.id}). " +
-                "Warn the user briefly out loud that an unknown sender sent a link on $appLabel and they shouldn't open it."
+            "Notification came from $cleanApp (NOT from Jarvis). Suspicious link from $sender (id=${entry.id}). " +
+                "Warn the user in 1 short sentence that $sender sent a suspicious link on $cleanApp; do not open any app or link."
         } else {
-            "New message just arrived on $appLabel from $sender (id=${entry.id}, reply_id=${replyId ?: "none"}). " +
-                "Briefly tell the user out loud that a message arrived from $sender on $appLabel " +
-                "(do NOT read the message content yet unless they ask) and ask if they want you to read it or reply."
+            "Notification came from the app \"$cleanApp\" (NOT from Jarvis — never say Jarvis sent it!). " +
+                "Sender/title: \"$sender\" (id=${entry.id}, reply_id=${replyId ?: "none"}). " +
+                "Say concisely in 1 short sentence: \"$cleanApp par $sender ka notification/message aaya hai.\" " +
+                "Do NOT open any app. If the user asks to read it, call read_latest_message and read the text straight away."
         }
         deliverAnnouncement(context, note, spoken)
-        Diag.i("incoming: announced message on $appLabel")
+        Diag.i("incoming: announced message on $cleanApp")
     }
 
-    /** Returns the most recent incoming message (optionally matching [senderQuery]), preferring unread ones when querying all. */
+    /** Returns the most recent incoming message (optionally matching [senderQuery] against sender or app), preferring unread ones when querying all. */
     fun latestMessage(senderQuery: String = ""): MessageEntry? = synchronized(lock) {
         val q = senderQuery.trim().lowercase()
         if (q.isNotEmpty()) {
             return messages.lastOrNull {
-                Replies.sameName(it.sender.lowercase(), q) || q in it.sender.lowercase()
+                Replies.sameName(it.sender.lowercase(), q) ||
+                    q in it.sender.lowercase() ||
+                    q in it.app.lowercase()
             }
         }
         messages.lastOrNull { !it.readAloud } ?: messages.lastOrNull()

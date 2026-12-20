@@ -319,12 +319,25 @@ class LocalActions(private val context: Context) {
 
     private fun handleReadMessage(): LocalResult {
         if (!NotificationWatch.allowed(context)) {
-            return LocalResult("Message padhne ke liye Settings mein Notification access on karein.")
+            return LocalResult("Notification padhne ke liye Settings mein Notification access on karein.")
         }
         val entry = IncomingMonitor.latestMessage()
-            ?: return LocalResult("Abhi koi naya message nahi mila hai.")
-        IncomingMonitor.markRead(entry.id)
-        return LocalResult(IncomingFormatter.readMessageText(entry.sender, entry.app, entry.text, isCode = entry.isCode))
+        if (entry != null) {
+            IncomingMonitor.markRead(entry.id)
+            return LocalResult(IncomingFormatter.readMessageText(entry.sender, entry.app, entry.text, isCode = entry.isCode))
+        }
+        val seen = NotificationWatch.since(System.currentTimeMillis() - 3 * 60 * 60 * 1000L)
+            .lastOrNull { it.packageName != context.packageName && it.packageName !in setOf("android", "com.android.systemui") && (it.title.isNotBlank() || it.text.isNotBlank()) }
+            ?: return LocalResult("Abhi koi naya notification ya message nahi mila hai.")
+        val kind = app.shilex.android.notify.Triage.classify(seen).kind
+        return LocalResult(
+            IncomingFormatter.readNotificationText(
+                app = seen.app,
+                title = seen.title,
+                text = seen.text,
+                isCode = kind == app.shilex.android.notify.Triage.Kind.Code,
+            ),
+        )
     }
 
     private fun handleReplyMessage(text: String): LocalResult {
