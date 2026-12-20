@@ -59,11 +59,15 @@ jobs:
       - name: Prepare signing keystore
         env:
           KEYSTORE_B64: ${{ secrets.SHILEX_KEYSTORE_BASE64 }}
+          KEYSTORE_PW: ${{ secrets.SHILEX_KEYSTORE_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PW" ]; then
             echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
             echo "SHILEX_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
           elif [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
+            if [ -n "$KEYSTORE_B64" ] && [ -z "$KEYSTORE_PW" ]; then
+              echo "::warning::SHILEX_KEYSTORE_BASE64 is set without SHILEX_KEYSTORE_PASSWORD; falling back to repository debug.keystore.base64."
+            fi
             base64 -d debug.keystore.base64 > debug.keystore
             echo "::notice::Using repository debug.keystore.base64 for consistent release APK signing."
           else
