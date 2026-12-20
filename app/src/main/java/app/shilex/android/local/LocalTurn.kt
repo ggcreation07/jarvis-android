@@ -62,6 +62,9 @@ class LocalTurn private constructor(private val context: Context) {
     @Volatile var active = false
         private set
 
+    /** True only when local turn is actively capturing microphone audio (false during typed turns). */
+    val usesMic: Boolean get() = active && !typedTurn
+
     private val _phase = MutableStateFlow(LocalPhase.Idle)
     val phase: StateFlow<LocalPhase> = _phase.asStateFlow()
 
@@ -116,7 +119,10 @@ class LocalTurn private constructor(private val context: Context) {
      * without the microphone; the reply is spoken. A running Gemini chat gets it as the next turn.
      */
     fun typed(text: String) {
-        if (VoiceSession.get(context).active) return VoiceSession.get(context).start(text)
+        if (VoiceSession.get(context).active) {
+            VoiceSession.get(context).start(firstText = text, recordUser = true, useMic = false)
+            return
+        }
         if (!active && text.isNotBlank()) {
             VoiceSession.get(context).recordChatLine(fromUser = true, text = text)
             begin(text, listenAfter = false)
@@ -308,6 +314,13 @@ class LocalTurn private constructor(private val context: Context) {
         }
         Diag.i("local: ${command.javaClass.simpleName} done in ${SystemClock.elapsedRealtime() - heardAt} ms")
         record(command, result)
+        if (command == LocalCommand.HandleBusyCall && app.shilex.android.notify.BusyCallManager.isHandlingCall) {
+            if (typedTurn && result.reply.isNotBlank()) {
+                VoiceSession.get(context).recordChatLine(fromUser = false, text = result.reply)
+            }
+            finish()
+            return
+        }
         if (result.awaitingConsent) {
             pendingReplyConsent = true
             return reply(result)
@@ -373,13 +386,13 @@ class LocalTurn private constructor(private val context: Context) {
             wifiFor = text.orEmpty()
             return reply(LocalResult("There's no internet. Shall I turn on Wi-Fi?"))
         }
-        VoiceService.workingTone() // Gemini takes a moment: the user hears it was understood
-        text?.let { habits()?.expect(it) }
         val wasTyped = typedTurn
+        if (!wasTyped) VoiceService.workingTone() // Gemini takes a moment: the user hears it was understood
+        text?.let { habits()?.expect(it) }
         active = false
         _phase.value = LocalPhase.Idle
         musicPause.resume()
-        VoiceSession.get(context).start(firstText = text, recordUser = !wasTyped)
+        VoiceSession.get(context).start(firstText = text, recordUser = !wasTyped, useMic = !wasTyped)
     }
 
     private fun habits(): Habits? = if (settings.learning) Habits.get(context) else null

@@ -12,7 +12,9 @@ object DeviceTools {
     fun all(): List<PhoneTool> = listOf(DeviceControl)
 
     private val ACTIONS = listOf(
-        "volume_set", "volume_up", "volume_down", "mute", "unmute", "torch_on", "torch_off", "battery",
+        "volume_set", "volume_up", "volume_down",
+        "brightness_set", "brightness_up", "brightness_down",
+        "mute", "unmute", "torch_on", "torch_off", "battery",
     )
 
     private object DeviceControl : PhoneTool {
@@ -20,16 +22,21 @@ object DeviceTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Phone controls: media volume (set a percent, up, down), mute or unmute (calls vibrate while muted), " +
-                "flashlight on or off, and battery level and charging.",
+            "Phone controls: media volume (set a percent, up, down), screen brightness (set a percent 1-100, up, down), " +
+                "mute or unmute (calls vibrate while muted), flashlight on or off, and battery level and charging.",
             Schema.string("action", "What to do.", required = true, choices = ACTIONS),
-            Schema.integer("percent", "For volume_set: 0 to 100."),
+            Schema.integer("percent", "For volume_set or brightness_set: 0 to 100."),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
             val command = command(args.text("action"), args.optInt("percent", -1))
-                ?: return Results.failed("bad_action", "Ask what to change: volume, mute, flashlight or battery.")
-            val result = LocalActions(host.context).run(command)
+                ?: return Results.failed("bad_action", "Ask what to change: volume, brightness, mute, flashlight or battery.")
+            val actions = LocalActions(host.context)
+            val result = when (command) {
+                is LocalCommand.SetBrightness -> actions.setBrightnessSuspend(command.percent, null)
+                is LocalCommand.StepBrightness -> actions.setBrightnessSuspend(null, command.up)
+                else -> actions.run(command)
+            }
             return Results.done(result.reply.ifEmpty { "Done." })
         }
     }
@@ -39,6 +46,9 @@ object DeviceTools {
         "volume_set" -> if (percent in 0..100) LocalCommand.SetVolume(percent) else null
         "volume_up" -> LocalCommand.StepVolume(true)
         "volume_down" -> LocalCommand.StepVolume(false)
+        "brightness_set" -> if (percent in 0..100) LocalCommand.SetBrightness(percent.coerceAtLeast(1)) else null
+        "brightness_up" -> LocalCommand.StepBrightness(true)
+        "brightness_down" -> LocalCommand.StepBrightness(false)
         "mute" -> LocalCommand.Mute(true)
         "unmute" -> LocalCommand.Mute(false)
         "torch_on" -> LocalCommand.Torch(true)

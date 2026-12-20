@@ -84,6 +84,7 @@ fun SettingsScreen(assistant: AssistantViewModel) {
         }
     }
     var callAlertsGranted by remember { mutableStateOf(hasCallAlerts()) }
+    var writeSettingsGranted by remember { mutableStateOf(Settings.System.canWrite(context)) }
     val askCallAlerts = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         callAlertsGranted = hasCallAlerts()
     }
@@ -91,6 +92,7 @@ fun SettingsScreen(assistant: AssistantViewModel) {
         batteryExempt = assistant.batteryExempt
         engine = assistant.speechEngine
         callAlertsGranted = hasCallAlerts()
+        writeSettingsGranted = Settings.System.canWrite(context)
         isDefaultAssistant = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
             roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true
         onPauseOrDispose { }
@@ -115,6 +117,8 @@ fun SettingsScreen(assistant: AssistantViewModel) {
         JarvisModificationSection(assistant)
 
         UserNameSection(assistant, assistantName)
+
+        BusyCallSection(assistant, assistantName)
 
         val state by assistant.state.collectAsStateWithLifecycle()
         FolderSection(
@@ -166,15 +170,26 @@ fun SettingsScreen(assistant: AssistantViewModel) {
         var selectedLang by remember { mutableStateOf(assistant.replyLanguage) }
         var talkOn by remember { mutableStateOf(assistant.talkOver) }
         var waveOn by remember { mutableStateOf(assistant.waveToStop) }
+        var noiseCancelOn by remember { mutableStateOf(assistant.noiseCancellation) }
+        val micHardware = remember { app.shilex.android.audio.MicRecorder.inspectHardware(context) }
         FolderSection(
             title = "Conversation",
             summary = Languages.label(selectedLang).substringBefore(" (") +
-                if (talkOn) " · Talk-over on" else "",
+                (if (noiseCancelOn) " · Dual-mic NR" else "") +
+                (if (talkOn) " · Talk-over on" else ""),
             testTag = "folder_conversation",
         ) {
             LanguageRow(selectedLang) {
                 selectedLang = it
                 assistant.replyLanguage = it
+            }
+            SwitchRow(
+                if (micHardware.hasDualMic) "Dual-mic noise cancellation" else "Noise cancellation",
+                micHardware.describe(),
+                noiseCancelOn,
+            ) {
+                noiseCancelOn = it
+                assistant.noiseCancellation = it
             }
             SwitchRow(
                 "Talk over $assistantName",
@@ -323,6 +338,24 @@ fun SettingsScreen(assistant: AssistantViewModel) {
                         }
                     },
                 ) { Text(if (callAlertsGranted) "Open" else "Allow") }
+            }
+            InfoRow(
+                "Screen brightness control",
+                if (writeSettingsGranted) {
+                    "Allowed. $assistantName can set screen brightness directly (e.g. \"brightness full karo\" or \"50%\")."
+                } else {
+                    "Allow Modify system settings so $assistantName can change screen brightness directly anytime."
+                },
+            ) {
+                TextButton(
+                    modifier = Modifier.testTag("brightness_permission_button"),
+                    onClick = {
+                        context.startActivity(
+                            Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    },
+                ) { Text(if (writeSettingsGranted) "Change" else "Allow") }
             }
             InfoRow("Background running", if (batteryExempt) "Allowed. The phone won't stop the wake word." else "The phone may stop the wake word to save battery. Allow $assistantName under Battery → Unrestricted.") {
                 TextButton(onClick = { open(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS) }) { Text("Open") }

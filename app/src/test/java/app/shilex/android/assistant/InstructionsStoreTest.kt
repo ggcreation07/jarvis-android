@@ -1,5 +1,8 @@
 package app.shilex.android.assistant
 
+import app.shilex.android.control.ScreenElement
+import app.shilex.android.control.ScreenText
+import java.time.ZonedDateTime
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -13,6 +16,39 @@ class InstructionsStoreTest {
         assertFalse("ui_click" in play)
         assertFalse("ui tools" in play)
         assertTrue("show numbers" in play)
+    }
+
+    @Test
+    fun buildIncludesLiveVisionGesturesAppKnowledgeAndStripsCleanlyForStore() {
+        val built = Instructions.build("english", ZonedDateTime.now())
+        val play = Instructions.forStore(built, screenControl = false)
+        assertTrue("device_control" in built)
+        assertTrue("brightness_set" in built)
+        if ("ui_see" in built) {
+            assertTrue("ui_long_press" in built)
+            assertTrue("ui_swipe" in built)
+            assertTrue("Switch accounts" in built)
+            assertTrue("Instagram" in built)
+        }
+        assertFalse("ui_see" in play)
+        assertFalse("ui_long_press" in play)
+        assertFalse("ui_swipe" in play)
+        assertFalse("ui_click" in play)
+        assertTrue("show numbers" in play)
+    }
+
+    @Test
+    fun screenTextIncludesRoleHintsAndSliders() {
+        val text = ScreenText.describe(
+            "Settings",
+            listOf(
+                ScreenElement(1, "button", "More options", hint = "top-right"),
+                ScreenElement(2, "slider", "Brightness", value = "40%", hint = "top"),
+            ),
+            more = false,
+        )
+        assertTrue("1. [button · top-right] More options" in text)
+        assertTrue("""2. [slider · top] Brightness = "40%"""" in text)
     }
 
     private val sample = """

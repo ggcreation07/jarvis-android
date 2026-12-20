@@ -58,4 +58,30 @@ class TalkOverTest {
         repeat(3) { t.duringReply(chunk(5_000), chunk(150)) }
         assertFalse(t.ready)
     }
+
+    @Test
+    fun dualMicSourcesPrioritizeVoiceCommunication() {
+        assertEquals(
+            android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            MicRecorder.NOISE_CANCEL_SOURCES.first(),
+        )
+        assertEquals(
+            android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MicRecorder.PLAIN_SOURCES.first(),
+        )
+    }
+
+    @Test
+    fun micHardwareDescribesDualMicAndSingleMic() {
+        val dual = MicRecorder.MicHardware(builtInMicCount = 2, hasDualMic = true, hardwareNoiseSuppressor = true)
+        assertTrue(dual.describe().contains("Dual-mic detected (2 mics"))
+        val single = MicRecorder.MicHardware(builtInMicCount = 1, hasDualMic = false, hardwareNoiseSuppressor = true)
+        assertFalse(single.describe().contains("Dual-mic detected"))
+    }
+
+    @Test
+    fun typedSessionDefaultsMicInactive() {
+        val state = app.shilex.android.assistant.UiState(hasKey = true)
+        assertFalse(state.micActive)
+    }
 }

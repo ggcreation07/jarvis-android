@@ -18,7 +18,7 @@ import org.json.JSONObject
  * Allow on JARVIS's own card; money, password and settings apps are never touched.
  */
 object ScreenTools {
-    fun all(): List<PhoneTool> = listOf(UiRead, UiClick, UiTapSeen, UiType, UiScroll, UiKey, HandToUser)
+    fun all(): List<PhoneTool> = listOf(UiRead, UiSee, UiClick, UiLongPress, UiTapSeen, UiType, UiScroll, UiSwipe, UiKey, HandToUser)
 
     /** The control service, or the tool result explaining why it can't be used. */
     private fun control(): Pair<ControlService?, JSONObject?> {
@@ -77,6 +77,45 @@ object ScreenTools {
         }
     }
 
+    private object UiSee : PhoneTool {
+        override val name = "ui_see"
+
+        override fun declaration() = Schema.function(
+            name,
+            "Looks at a live screenshot of the current phone screen using vision. Use when the user asks what is on screen, " +
+                "when ui_read misses icons/sliders/popups (like 3 dots, gear, arrows, or quick settings), or to find where an option lives.",
+            Schema.string("question", "Optional focus question about what to look for, e.g. \"Where is the 3-dots menu or brightness slider?\"."),
+        )
+
+        override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
+            val (service, problem) = control()
+            service ?: return problem!!
+            val pkg = service.foregroundPackage()
+            if (pkg == host.context.packageName) {
+                return Results.failed(
+                    "own_screen",
+                    "The user is looking at ${Branding.ASSISTANT_NAME} itself. Open another app first or ask them what app they want.",
+                )
+            }
+            if (ControlRules.blocked(pkg)) return blocked("this app")
+            val key = KeyVault(host.context).read(KeyVault.GEMINI_KEY)
+                ?: return Results.failed("no_key", "Looking at the live screen needs the Gemini key.")
+            val shot = service.screenshot() ?: return Results.failed(
+                "no_sight",
+                "This screen can't be looked at (protected window or Android older than 11). Use ui_read instead.",
+            )
+            val snap = service.snapshot()
+            val visionText = when (val seen = SightAim(host.http, key).describeScreen(shot, args.text("question"))) {
+                is SightAim.DescribeOutcome.Ready -> seen.description
+                is SightAim.DescribeOutcome.Failed -> return Results.failed("sight_failed", seen.message)
+            }
+            val treeText = snap?.takeUnless { it.blocked }
+                ?.let { "\n\nNumbered controls for ui_click / ui_long_press:\n" + ScreenText.describe(it.appLabel, it.elements, it.more) }
+                .orEmpty()
+            return Results.done("Live screen sight:\n$visionText$treeText")
+        }
+    }
+
     private object UiClick : PhoneTool {
         override val name = "ui_click"
 
@@ -128,6 +167,94 @@ object ScreenTools {
                 )
                 else -> service.node(matches.single().number)?.let { it to null }
             }
+        }
+    }
+
+    private object UiLongPress : PhoneTool {
+        override val name = "ui_long_press"
+
+        override fun declaration() = Schema.function(
+            name,
+            "Long-presses (press and hold) an element from ui_read by number or label, OR by visual description (target) when not listed.",
+            Schema.integer("number", "Element number from ui_read."),
+            Schema.string("label", "Element label from ui_read, if no number."),
+            Schema.string("target", "Visual description if not listed in ui_read, e.g. \"profile icon at bottom-right\"."),
+        )
+
+        override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
+            val (service, problem) = control()
+            service ?: return problem!!
+            val number = args.optInt("number", 0)
+            val labelArg = args.text("label")
+            val targetDesc = args.text("target")
+            if (number > 0 || labelArg.isNotEmpty()) {
+                val node = if (number > 0) {
+                    service.node(number)
+                } else {
+                    val snap = service.snapshot() ?: return Results.failed("no_screen", "The screen couldn't be read.")
+                    if (snap.blocked) return blocked(snap.appLabel)
+                    val matches = ScreenText.find(snap.elements, labelArg)
+                    when {
+                        matches.isEmpty() -> null
+                        matches.size > 1 -> return Results.ask(
+                            "Several elements match. Ask which, or use a number.",
+                            matches.take(6).map { "${it.number}. ${it.label}" },
+                        )
+                        else -> service.node(matches.single().number)
+                    }
+                }
+                if (node != null) {
+                    val pkg = node.packageName?.toString().orEmpty()
+                    if (ControlRules.blocked(pkg)) return blocked(pkg)
+                    val lbl = service.labelOf(node)
+                    val risk = ControlRules.clickRisk(lbl, node.viewIdResourceName.orEmpty())
+                    if (risk == ControlRules.Risk.Money) return payment(lbl)
+                    var approval: ActionGate.Approval? = null
+                    if (risk != ControlRules.Risk.Safe) {
+                        approval = service.overlay.approve("Long-press \"${ScreenText.shorten(lbl.ifEmpty { "this item" })}\"", service.approvalKey(node))
+                            ?: return Results.failed("cancelled", "The user didn't allow it.")
+                    }
+                    if (!service.longPress(node, approval)) return Results.failed("long_press_failed", "Long press didn't work.")
+                    return afterAction(service, "Long-pressed \"${ScreenText.shorten(lbl)}\".")
+                }
+            }
+            val visualQuery = targetDesc.ifEmpty { labelArg }.ifEmpty {
+                return Results.failed("not_found", "Specify number, label, or visual target to long press.")
+            }
+            val pkg = service.foregroundPackage()
+            if (pkg == host.context.packageName) return Results.failed("own_screen", "That's ${Branding.ASSISTANT_NAME} itself.")
+            if (ControlRules.blocked(pkg)) return blocked("this app")
+            val key = KeyVault(host.context).read(KeyVault.GEMINI_KEY)
+                ?: return Results.failed("no_key", "Visual long press needs the Gemini key.")
+            val shot = service.screenshot()
+                ?: return Results.failed("no_sight", "This screen can't be looked at right now.")
+            val seen = when (val found = SightAim(host.http, key).locate(shot, visualQuery)) {
+                is SightAim.Outcome.Found -> found
+                SightAim.Outcome.NotFound -> return Results.failed("not_seen", "Couldn't find \"$visualQuery\" on screen.")
+                is SightAim.Outcome.Failed -> return Results.failed("sight_failed", found.message)
+            }
+            val node = service.nodeAt(seen.x, seen.y)
+            val there = node?.packageName?.toString().orEmpty()
+            if (there == host.context.packageName) return Results.failed("own_screen", "That's ${Branding.ASSISTANT_NAME}'s own control.")
+            if (ControlRules.blocked(there)) return blocked("this app")
+            val lbl = node?.let(service::labelOf).orEmpty()
+            val risk = listOf(
+                ControlRules.clickRisk(visualQuery, ""),
+                ControlRules.clickRisk(seen.sees, ""),
+                ControlRules.clickRisk(lbl, node?.viewIdResourceName.orEmpty()),
+            ).maxBy { it.ordinal }
+            val name = ScreenText.shorten(lbl.ifEmpty { seen.sees }.ifEmpty { visualQuery })
+            if (risk == ControlRules.Risk.Money) return payment(name)
+            var approval: ActionGate.Approval? = null
+            if (risk != ControlRules.Risk.Safe) {
+                val gateKey = ActionGate.key(there.ifEmpty { pkg }, "$visualQuery ${seen.sees} $lbl", node?.viewIdResourceName.orEmpty())
+                approval = service.overlay.approve("Long-press \"$name\"", gateKey)
+                    ?: return Results.failed("cancelled", "The user didn't allow it.")
+            }
+            if (!service.longPressAt(seen.x, seen.y, "$visualQuery ${seen.sees}", approval)) {
+                return Results.failed("long_press_failed", "Long press didn't go through.")
+            }
+            return afterAction(service, "Long-pressed \"$name\".")
         }
     }
 
@@ -257,6 +384,44 @@ object ScreenTools {
             if (ControlRules.blocked(service.foregroundPackage())) return blocked("this app")
             if (!service.scroll(down = args.text("direction") != "up")) return Results.failed("no_scroll", "Nothing to scroll here.")
             return afterAction(service, "Scrolled.")
+        }
+    }
+
+    private object UiSwipe : PhoneTool {
+        override val name = "ui_swipe"
+
+        override fun declaration() = Schema.function(
+            name,
+            "Swipes the screen in any direction (left, right, up, down) OR slides a slider/seekbar (like brightness or video bar) to a percent (0-100).",
+            Schema.string("direction", "Swipe direction across screen: left, right, up, down.", choices = listOf("left", "right", "up", "down")),
+            Schema.string("distance", "Swipe distance: short, medium, long.", choices = listOf("short", "medium", "long")),
+            Schema.integer("slider_number", "Element number of a [slider] from ui_read to slide to percent."),
+            Schema.integer("percent", "Target percent 0 to 100 when sliding a slider."),
+        )
+
+        override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
+            val (service, problem) = control()
+            service ?: return problem!!
+            if (ControlRules.blocked(service.foregroundPackage())) return blocked("this app")
+            val sliderNum = args.optInt("slider_number", 0)
+            val pct = args.optInt("percent", -1)
+            if (sliderNum > 0 && pct in 0..100) {
+                val node = service.node(sliderNum)
+                    ?: return Results.failed("not_found", "Slider #$sliderNum not found on screen. Call ui_read again.")
+                if (!service.slideControl(node, pct)) {
+                    return Results.failed("slide_failed", "Couldn't slide element #$sliderNum.")
+                }
+                return afterAction(service, "Slid control to $pct%.")
+            }
+            val direction = args.text("direction").lowercase()
+            if (direction !in setOf("left", "right", "up", "down")) {
+                return Results.failed("bad_swipe", "Specify direction (left, right, up, down) or slider_number + percent.")
+            }
+            val distance = args.text("distance").ifEmpty { "medium" }
+            if (!service.swipeDirection(direction, distance)) {
+                return Results.failed("swipe_failed", "Couldn't swipe $direction.")
+            }
+            return afterAction(service, "Swiped $direction.")
         }
     }
 

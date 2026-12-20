@@ -11,6 +11,10 @@ class Speaker {
     private val writer = Executors.newSingleThreadExecutor { Thread(it, "speaker") }
     @Volatile private var track: AudioTrack? = null
     @Volatile private var trackRate = 0
+    @Volatile private var trackCallBoost = false
+
+    /** Set true while speaking into a speakerphone call so audio routes via USAGE_MEDIA at full volume. */
+    @Volatile var callOutputBoost = false
 
     // A 16 kHz copy of everything written to the track, for the echo canceller (TalkOver).
     private val ring = ShortArray(RING)
@@ -83,17 +87,19 @@ class Speaker {
             track?.release()
             track = null
             trackRate = 0
+            trackCallBoost = false
             clearRing()
         }
     }
 
     private fun trackFor(rate: Int): AudioTrack {
-        track?.let { if (trackRate == rate) return it else it.release() }
+        val boost = callOutputBoost
+        track?.let { if (trackRate == rate && trackCallBoost == boost) return it else it.release() }
         val minBuffer = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val created = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setUsage(if (boost) AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_ASSISTANT)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build(),
             )
@@ -107,11 +113,12 @@ class Speaker {
             .setBufferSizeInBytes(minBuffer * 4)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
-        created.setVolume(VoiceVolume.LEVEL)
+        created.setVolume(if (boost) 1.0f else VoiceVolume.LEVEL)
         created.play()
         clearRing()
         track = created
         trackRate = rate
+        trackCallBoost = boost
         underrunsSeen = 0
         return created
     }

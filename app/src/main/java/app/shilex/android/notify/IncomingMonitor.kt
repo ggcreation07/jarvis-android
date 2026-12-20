@@ -18,6 +18,7 @@ import app.shilex.android.Diag
 import app.shilex.android.assistant.VoiceSession
 import app.shilex.android.control.ControlService
 import app.shilex.android.control.ControlSession
+import app.shilex.android.data.Settings
 import app.shilex.android.local.LocalTurn
 import app.shilex.android.tools.ContactMatch
 import app.shilex.android.tools.ContactsReader
@@ -219,8 +220,14 @@ object IncomingMonitor {
                     )
                 }
                 VoiceSession.get(context).setInActiveCall(false)
-                if (!isJarvisActive(context)) return
                 val callSnapshot = currentCall ?: return
+                val busySettings = Settings(context)
+                val autoBusy = busySettings.busyCallMode && busySettings.busyAutoAnswer
+                if (autoBusy) {
+                    BusyCallManager.scheduleAutoHandle(context, callSnapshot.displayCaller)
+                    return
+                }
+                if (!isJarvisActive(context)) return
                 if (callSnapshot.name.isNotEmpty() || callSnapshot.number.isNotEmpty()) {
                     cancelPendingCallAnnounce()
                     announceIncomingCallIfNeeded(context, callSnapshot)
@@ -234,7 +241,8 @@ object IncomingMonitor {
                 synchronized(lock) {
                     callPhase = CallPhase.ACTIVE
                 }
-                VoiceSession.get(context).setInActiveCall(true)
+                BusyCallManager.onCallOffhook(context)
+                VoiceSession.get(context).setInActiveCall(!BusyCallManager.isHandlingCall)
             }
             TelephonyManager.EXTRA_STATE_IDLE -> {
                 cancelPendingCallAnnounce()
@@ -243,6 +251,7 @@ object IncomingMonitor {
                     announcedCallCycle = false
                     if (currentCall?.isVoip != true) currentCall = null
                 }
+                BusyCallManager.onCallEnded(context)
                 VoiceSession.get(context).setInActiveCall(false)
             }
         }
@@ -300,7 +309,11 @@ object IncomingMonitor {
             if (isVoip) callPhase = CallPhase.RINGING
         }
 
-        if (isJarvisActive(context)) {
+        val busySettings = Settings(context)
+        val autoBusy = isVoip && busySettings.busyCallMode && busySettings.busyAutoAnswer
+        if (autoBusy) {
+            BusyCallManager.scheduleAutoHandle(context, updated.displayCaller)
+        } else if (isJarvisActive(context)) {
             if (!isVoip) {
                 cancelPendingCallAnnounce()
                 announceIncomingCallIfNeeded(context, updated)
@@ -446,6 +459,8 @@ object IncomingMonitor {
                     currentCall = null
                     announcedCallCycle = false
                 }
+                BusyCallManager.onCallEnded(context)
+                VoiceSession.get(context).setInActiveCall(false)
                 Diag.i("incoming: rejected VoIP call via notification action")
                 return CallOutcome.Done("${call.displayCaller} ka call reject kar diya.")
             }
@@ -462,6 +477,7 @@ object IncomingMonitor {
                     currentCall = null
                     announcedCallCycle = false
                 }
+                BusyCallManager.onCallEnded(context)
                 VoiceSession.get(context).setInActiveCall(false)
                 Diag.i("incoming: rejected/ended call via TelecomManager")
                 val who = call?.displayCaller?.let { "$it ka " } ?: ""
@@ -476,6 +492,8 @@ object IncomingMonitor {
                     currentCall = null
                     announcedCallCycle = false
                 }
+                BusyCallManager.onCallEnded(context)
+                VoiceSession.get(context).setInActiveCall(false)
                 Diag.i("incoming: rejected call via notification PendingIntent")
                 return CallOutcome.Done("${call.displayCaller} ka call cut kar diya.")
             }
@@ -487,6 +505,7 @@ object IncomingMonitor {
                 currentCall = null
                 announcedCallCycle = false
             }
+            BusyCallManager.onCallEnded(context)
             VoiceSession.get(context).setInActiveCall(false)
             Diag.i("incoming: rejected call via Accessibility UI")
             val who = call?.displayCaller?.let { "$it ka " } ?: ""
@@ -527,13 +546,18 @@ object IncomingMonitor {
 
     private fun announceIncomingCallNow(context: Context, call: IncomingCall) {
         val caller = call.displayCaller
-        val spoken = IncomingFormatter.callAnnouncement(caller, isVoip = call.isVoip, app = call.app)
-        val appNote = if (call.isVoip) {
-            "Incoming ${call.app} call right now from $caller. Immediately announce out loud who is calling " +
-                "and ask whether to answer or reject it."
+        val busyMode = Settings(context).busyCallMode
+        val spoken = IncomingFormatter.callAnnouncement(caller, isVoip = call.isVoip, app = call.app) +
+            if (busyMode) " Agar aap busy hain to boliye call utha ke baat karo." else ""
+        val optionsPrompt = if (busyMode) {
+            "ask whether to answer, let you answer and talk on their behalf, or reject it."
         } else {
-            "Incoming phone call right now from $caller. Immediately announce out loud who is calling " +
-                "and ask whether to answer or reject it."
+            "ask whether to answer, let you talk if they are busy, or reject it."
+        }
+        val appNote = if (call.isVoip) {
+            "Incoming ${call.app} call right now from $caller. Immediately announce out loud who is calling and $optionsPrompt"
+        } else {
+            "Incoming phone call right now from $caller. Immediately announce out loud who is calling and $optionsPrompt"
         }
         deliverAnnouncement(context, appNote, spoken)
         Diag.i("incoming: announced call (voip=${call.isVoip})")

@@ -37,6 +37,7 @@ import app.shilex.android.assistant.AssistantViewModel
 import app.shilex.android.assistant.UiState
 import app.shilex.android.local.ActivityLog
 import app.shilex.android.local.LocalPhase
+import app.shilex.android.notify.BusyCallState
 import app.shilex.android.task.Task
 
 private enum class Tab(val label: String, val icon: ImageVector) {
@@ -56,12 +57,13 @@ fun ShilexApp(assistant: AssistantViewModel) {
     val task by assistant.task.collectAsStateWithLifecycle()
     val userName by assistant.userName.collectAsStateWithLifecycle()
     val assistantName by assistant.assistantName.collectAsStateWithLifecycle()
+    val busyCallState by assistant.busyCallState.collectAsStateWithLifecycle()
     var onboarded by rememberSaveable { mutableStateOf(assistant.onboarded) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
 
     ShilexTheme {
         Surface(color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
-            Content(assistant, state, localPhase, level, task, activity, wakeWord, userName, assistantName, onboarded, { onboarded = true }, tab) { tab = it }
+            Content(assistant, state, localPhase, level, task, activity, wakeWord, userName, assistantName, busyCallState, onboarded, { onboarded = true }, tab) { tab = it }
         }
     }
 }
@@ -77,6 +79,7 @@ private fun Content(
     wakeWord: Boolean,
     userName: String,
     assistantName: String,
+    busyCallState: BusyCallState,
     onboarded: Boolean,
     onOnboarded: () -> Unit,
     tab: Int,
@@ -138,6 +141,10 @@ private fun Content(
                     favourites = remember(activity.size) { assistant.favourites() },
                     userName = userName,
                     assistantName = assistantName,
+                    busyCallState = busyCallState,
+                    onTakeOverCall = assistant::takeOverBusyCall,
+                    onEndBusyCall = assistant::endBusyCall,
+                    onDismissBusySummary = assistant::dismissBusyCallSummary,
                 )
                 Tab.Automations -> AutomationsScreen()
                 Tab.Activity -> ActivityScreen(

@@ -62,6 +62,11 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("wave_to_stop", true)
         set(value) = prefs.edit().putBoolean("wave_to_stop", value).apply()
 
+    /** Dual-mic & DSP noise cancellation during voice chat. */
+    var noiseCancellation: Boolean
+        get() = prefs.getBoolean("noise_cancellation", true)
+        set(value) = prefs.edit().putBoolean("noise_cancellation", value).apply()
+
     /** Listen on the phone for the wake phrase between sessions (debug builds only for now). */
     var wakeWord: Boolean
         get() = prefs.getBoolean("wake_word", false)
@@ -162,6 +167,26 @@ class Settings(context: Context) {
         get() = prefs.getString("user_name", "")?.trim().orEmpty()
         set(value) = prefs.edit().putString("user_name", value.trim().take(60)).apply()
 
+    /** Busy call assistant mode: enables talking to callers on the user's behalf when busy. */
+    var busyCallMode: Boolean
+        get() = prefs.getBoolean("busy_call_mode", false)
+        set(value) = prefs.edit().putBoolean("busy_call_mode", value).apply()
+
+    /** Auto-answer incoming calls after ~2.5s when Busy call assistant mode is active. */
+    var busyAutoAnswer: Boolean
+        get() = prefs.getBoolean("busy_auto_answer", false)
+        set(value) = prefs.edit().putBoolean("busy_auto_answer", value).apply()
+
+    /** Custom reason spoken to callers when the user is busy. */
+    var busyCallReason: String
+        get() = prefs.getString("busy_call_reason", DEFAULT_BUSY_REASON)?.trim().orEmpty().ifEmpty { DEFAULT_BUSY_REASON }
+        set(value) {
+            val cleaned = value.trim().take(100)
+            prefs.edit().apply {
+                if (cleaned.isEmpty()) remove("busy_call_reason") else putString("busy_call_reason", cleaned)
+            }.apply()
+        }
+
     /** Calls [onChange] after any setting changes, from any screen or the notification. */
     fun watch(onChange: () -> Unit): SharedPreferences.OnSharedPreferenceChangeListener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> onChange() }
@@ -174,5 +199,6 @@ class Settings(context: Context) {
 
     companion object {
         const val DEFAULT_MODEL = "gemini-3.1-flash-live-preview"
+        const val DEFAULT_BUSY_REASON = "abhi busy hain"
     }
 }

@@ -97,7 +97,11 @@ class TaskTest {
     fun geminiUsesTheSamePhoneControls() {
         assertEquals(app.shilex.android.local.LocalCommand.Torch(false), DeviceTools.command("torch_off", -1))
         assertEquals(app.shilex.android.local.LocalCommand.SetVolume(30), DeviceTools.command("volume_set", 30))
+        assertEquals(app.shilex.android.local.LocalCommand.SetBrightness(100), DeviceTools.command("brightness_set", 100))
+        assertEquals(app.shilex.android.local.LocalCommand.StepBrightness(true), DeviceTools.command("brightness_up", -1))
+        assertEquals(app.shilex.android.local.LocalCommand.StepBrightness(false), DeviceTools.command("brightness_down", -1))
         assertNull(DeviceTools.command("volume_set", -1))
+        assertNull(DeviceTools.command("brightness_set", -1))
         assertNull(DeviceTools.command("airplane_mode", -1))
     }
 

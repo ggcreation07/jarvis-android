@@ -113,16 +113,31 @@ class ControlService : AccessibilityService() {
         val active = rootInActiveWindow
         val activePkg = active?.packageName?.toString()
         val own = { pkg: String? -> pkg == packageName && !Practice.active }
+        val windowsList = runCatching { windows }.getOrDefault(emptyList())
+        val minPanelHeight = resources.displayMetrics.heightPixels / 5
+        val systemOverlay = windowsList
+            .filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM }
+            .sortedByDescending { it.layer }
+            .firstNotNullOfOrNull { w ->
+                w.root?.takeIf { r ->
+                    val pkg = r.packageName?.toString()
+                    if (pkg != "com.android.systemui" || own(pkg)) return@takeIf false
+                    val b = Rect().also(r::getBoundsInScreen)
+                    b.height() >= minPanelHeight
+                }
+            }
+        val systemActive = activePkg == "com.android.systemui" ||
+            windowsList.any { it.isActive && it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM }
+        if (systemOverlay != null && systemActive) return systemOverlay
         if (active != null && !own(activePkg) && activeIsApp()) return active
-        val top = runCatching {
-            windows.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
-                .sortedByDescending { it.layer }
-                .firstNotNullOfOrNull { w -> w.root?.takeIf { !own(it.packageName?.toString()) } }
-        }.getOrNull()
+        val top = windowsList
+            .filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+            .sortedByDescending { it.layer }
+            .firstNotNullOfOrNull { w -> w.root?.takeIf { !own(it.packageName?.toString()) } }
         if (top?.packageName?.toString() != activePkg) {
             Diag.i("control: active window is ${activePkg ?: "none"}, reading the app ${top?.packageName ?: "none"}")
         }
-        top ?: active
+        top ?: systemOverlay ?: active
     }.getOrNull()
 
     private fun activeIsApp(): Boolean = runCatching {
@@ -140,6 +155,9 @@ class ControlService : AccessibilityService() {
             lastNodes = emptyMap()
             return Snapshot(pkg, label, emptyList(), false)
         }
+        val metrics = resources.displayMetrics
+        val sw = metrics.widthPixels.coerceAtLeast(1)
+        val sh = metrics.heightPixels.coerceAtLeast(1)
         val elements = mutableListOf<ScreenElement>()
         val nodes = mutableMapOf<Int, AccessibilityNodeInfo>()
         var more = false
@@ -147,7 +165,8 @@ class ControlService : AccessibilityService() {
             runCatching {
                 if (!node.isVisibleToUser) return
                 if (node.isScrollable) more = true
-                val tappable = node.isClickable || node.isEditable || node.isCheckable
+                val isSlider = node.rangeInfo != null
+                val tappable = node.isClickable || node.isLongClickable || node.isEditable || node.isCheckable || isSlider
                 val own = ownLabel(node)
                 val include = when {
                     tappable -> true
@@ -155,10 +174,22 @@ class ControlService : AccessibilityService() {
                     else -> false
                 }
                 if (include && elements.size < ScreenText.MAX_ELEMENTS) {
-                    val text = own.ifEmpty { childText(node) }.ifEmpty { node.viewIdResourceName?.substringAfterLast('/').orEmpty() }
+                    val pos = regionHint(node, sw, sh)
+                    val idFallback = node.viewIdResourceName?.substringAfterLast('/')?.replace('_', ' ').orEmpty()
+                    val baseText = own.ifEmpty { childText(node) }.ifEmpty { idFallback }
+                    val text = if (baseText.isNotEmpty()) baseText else if (tappable) "icon (${pos.ifEmpty { "control" }})" else ""
                     if (text.isNotEmpty() || node.isEditable) {
                         val number = elements.size + 1
-                        elements += ScreenElement(number, role(node), text, if (node.isEditable) node.text?.toString().orEmpty() else "")
+                        val value = when {
+                            isSlider -> sliderPercent(node)?.let { "$it%" }.orEmpty()
+                            node.isEditable -> node.text?.toString().orEmpty()
+                            else -> ""
+                        }
+                        val hintParts = buildList {
+                            if (pos.isNotEmpty() && (tappable || isSlider)) add(pos)
+                            if (node.isLongClickable && !node.isClickable) add("long-press")
+                        }
+                        elements += ScreenElement(number, role(node), text, value, hintParts.joinToString(", "))
                         nodes[number] = node
                     }
                 }
@@ -264,6 +295,170 @@ class ControlService : AccessibilityService() {
         if (target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) return true
         val bounds = Rect().also(node::getBoundsInScreen)
         return tap(bounds.exactCenterX(), bounds.exactCenterY())
+    }
+
+    /** Long-presses [node] via ACTION_LONG_CLICK or a 750ms hold gesture, guarded by [ActionGate]. */
+    fun longPress(node: AccessibilityNodeInfo, approval: ActionGate.Approval? = null): Boolean {
+        val decision = decide(node, approval)
+        if (decision.verdict != ActionGate.Verdict.Allow) {
+            Diag.i("control: long-press refused (${decision.reason})")
+            return false
+        }
+        var target: AccessibilityNodeInfo? = node
+        while (target != null && !target.isLongClickable && !target.isClickable) target = target.parent
+        if (target?.isLongClickable == true && target.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
+            return true
+        }
+        val bounds = Rect().also((target ?: node)::getBoundsInScreen)
+        if (bounds.isEmpty) return false
+        return swipe(bounds.exactCenterX(), bounds.exactCenterY(), bounds.exactCenterX(), bounds.exactCenterY(), durationMs = LONG_PRESS_MS)
+    }
+
+    /** Long-presses a screen coordinate (for image-only controls found via SightAim). */
+    fun longPressAt(x: Float, y: Float, label: String = "", approval: ActionGate.Approval? = null): Boolean {
+        if (overlay.confirming) return false
+        val node = nodeAt(x, y)
+        val pkg = node?.packageName?.toString() ?: foregroundPackage()
+        val decision = ActionGate.tap(
+            pkg, guardPackage(), listOfNotNull(label, node?.let(::labelOf)).joinToString(" "),
+            node?.viewIdResourceName.orEmpty(), node?.isPassword == true, locked(), approval,
+            android.os.SystemClock.elapsedRealtime(),
+            adNearby = node?.let(::nearAd) == true,
+        )
+        if (decision.verdict != ActionGate.Verdict.Allow) {
+            Diag.i("control: longPressAt refused (${decision.reason})")
+            return false
+        }
+        return swipe(x, y, x, y, durationMs = LONG_PRESS_MS)
+    }
+
+    /** Performs a directional swipe ("left", "right", "up", "down") or drag on the screen. */
+    fun swipeDirection(direction: String, distance: String = "medium"): Boolean = runCatching {
+        if (ActionGate.navigate(foregroundPackage(), guardPackage(), locked()).verdict != ActionGate.Verdict.Allow) return false
+        val m = resources.displayMetrics
+        val w = m.widthPixels.toFloat()
+        val h = m.heightPixels.toFloat()
+        val ratio = when (distance.lowercase()) {
+            "short" -> 0.25f
+            "long" -> 0.72f
+            else -> 0.5f
+        }
+        val dur = when (distance.lowercase()) {
+            "short" -> 220L
+            "long" -> 420L
+            else -> 320L
+        }
+        val dir = direction.lowercase().trim()
+        val (x1, y1, x2, y2) = when (dir) {
+            "left" -> arrayOf(w * (0.5f + ratio / 2f), h * 0.5f, w * (0.5f - ratio / 2f), h * 0.5f)
+            "right" -> arrayOf(w * (0.5f - ratio / 2f), h * 0.5f, w * (0.5f + ratio / 2f), h * 0.5f)
+            "up" -> arrayOf(w * 0.5f, h * (0.5f + ratio / 2f), w * 0.5f, h * (0.5f - ratio / 2f))
+            else -> arrayOf(w * 0.5f, h * (0.5f - ratio / 2f), w * 0.5f, h * (0.5f + ratio / 2f))
+        }
+        swipe(x1, y1, x2, y2, dur)
+    }.getOrDefault(false)
+
+    /** Adjusts a slider/seekbar node to [percent] (0..100) via progress action or horizontal drag. */
+    fun slideControl(node: AccessibilityNodeInfo, percent: Int): Boolean {
+        val pkg = node.packageName?.toString().orEmpty()
+        if (ActionGate.navigate(pkg, guardPackage(), locked()).verdict != ActionGate.Verdict.Allow) return false
+        val p = percent.coerceIn(0, 100)
+        val range = node.rangeInfo
+        if (range != null && range.max > range.min && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val target = range.min + (range.max - range.min) * (p / 100f)
+            val args = Bundle().apply {
+                putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, target)
+            }
+            if (node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, args)) return true
+        }
+        val bounds = Rect().also(node::getBoundsInScreen)
+        if (bounds.isEmpty || bounds.width() < 8) return false
+        val pad = (bounds.width() * 0.04f).coerceAtMost(12f)
+        val left = bounds.left + pad
+        val right = bounds.right - pad
+        val currentRatio = if (range != null && range.max > range.min) {
+            ((range.current - range.min) / (range.max - range.min)).coerceIn(0f, 1f)
+        } else {
+            0.5f
+        }
+        val startX = left + (right - left) * currentRatio
+        val endX = left + (right - left) * (p / 100f)
+        val cy = bounds.exactCenterY()
+        return swipe(startX, cy, endX, cy, durationMs = 360L)
+    }
+
+    /** Fallback brightness adjustment via Quick Settings slider when WRITE_SETTINGS isn't granted. */
+    suspend fun adjustBrightnessViaQuickSettings(targetPercent: Int?, stepUp: Boolean?): Int? {
+        if (locked()) return null
+        val alreadySystemUi = foregroundPackage() == "com.android.systemui"
+        if (!alreadySystemUi) {
+            performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+            delay(500)
+        }
+        var slider = findBrightnessSlider()
+        if (slider == null) {
+            val m = resources.displayMetrics
+            swipe(m.widthPixels * 0.5f, m.heightPixels * 0.16f, m.widthPixels * 0.5f, m.heightPixels * 0.65f, 320L)
+            delay(420)
+            slider = findBrightnessSlider()
+        }
+        if (slider == null) {
+            if (!alreadySystemUi && foregroundPackage() == "com.android.systemui") {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+            }
+            return null
+        }
+        val current = sliderPercent(slider) ?: 50
+        val next = when {
+            targetPercent != null -> targetPercent.coerceIn(1, 100)
+            stepUp == true -> (current + 20).coerceIn(5, 100)
+            stepUp == false -> (current - 20).coerceIn(5, 100)
+            else -> current
+        }
+        val moved = slideControl(slider, next)
+        delay(250)
+        if (!alreadySystemUi) {
+            repeat(2) {
+                if (foregroundPackage() == "com.android.systemui") {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                    delay(180)
+                }
+            }
+        }
+        return if (moved) next else null
+    }
+
+    private fun findBrightnessSlider(): AccessibilityNodeInfo? {
+        val roots = buildList {
+            runCatching {
+                windows.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM }
+                    .sortedByDescending { it.layer }
+                    .mapNotNull { it.root }
+            }.getOrDefault(emptyList()).forEach(::add)
+            appRoot()?.let { if (it !in this) add(it) }
+        }
+        fun search(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
+            if (depth > MAX_TREE_DEPTH) return null
+            if (runCatching { node.isVisibleToUser }.getOrDefault(false)) {
+                val label = runCatching { labelOf(node).lowercase() }.getOrDefault("")
+                val viewId = runCatching { node.viewIdResourceName?.lowercase().orEmpty() }.getOrDefault("")
+                val cls = runCatching { node.className?.toString()?.lowercase().orEmpty() }.getOrDefault("")
+                val isSeek = node.rangeInfo != null || "seekbar" in cls || "slider" in cls
+                if (isSeek && ("bright" in label || "bright" in viewId || node.packageName?.toString() == "com.android.systemui")) {
+                    return node
+                }
+            }
+            val count = runCatching { node.childCount }.getOrDefault(0)
+            for (i in 0 until count) {
+                val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                search(child, depth + 1)?.let { return it }
+            }
+            return null
+        }
+        for (r in roots) {
+            search(r, 0)?.let { return it }
+        }
+        return null
     }
 
     /**
@@ -447,10 +642,35 @@ class ControlService : AccessibilityService() {
     }
 
     private fun role(node: AccessibilityNodeInfo): String = when {
+        node.rangeInfo != null -> "slider"
         node.isEditable -> "field"
         node.isCheckable -> if (node.isChecked) "switch on" else "switch off"
-        node.isClickable -> "button"
+        node.isClickable || node.isLongClickable -> "button"
         else -> "text"
+    }
+
+    private fun sliderPercent(node: AccessibilityNodeInfo): Int? {
+        val range = node.rangeInfo ?: return null
+        if (range.max <= range.min) return null
+        return (((range.current - range.min) / (range.max - range.min)) * 100f).toInt().coerceIn(0, 100)
+    }
+
+    private fun regionHint(node: AccessibilityNodeInfo, sw: Int, sh: Int): String {
+        val r = Rect().also(node::getBoundsInScreen)
+        if (r.isEmpty) return ""
+        val cx = r.exactCenterX()
+        val cy = r.exactCenterY()
+        val v = when {
+            cy < sh * 0.16f -> "top"
+            cy > sh * 0.84f -> "bottom"
+            else -> ""
+        }
+        val h = when {
+            cx < sw * 0.25f -> "left"
+            cx > sw * 0.75f -> "right"
+            else -> ""
+        }
+        return listOfNotNull(v.ifEmpty { null }, h.ifEmpty { null }).joinToString("-")
     }
 
 
@@ -653,6 +873,7 @@ class ControlService : AccessibilityService() {
     companion object {
         private const val MAX_TREE_DEPTH = 40
         private const val CARD_SHARE = 0.12 // a control bigger than this part of the screen is content
+        private const val LONG_PRESS_MS = 750L
         @Volatile var instance: ControlService? = null
             private set
     }

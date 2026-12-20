@@ -32,12 +32,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -67,8 +70,11 @@ import app.shilex.android.local.ActivityLog
 import app.shilex.android.local.LocalCommand
 import app.shilex.android.local.LocalPhase
 import app.shilex.android.local.MediaKey
+import app.shilex.android.notify.BusyCallState
 import app.shilex.android.task.Task
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
 
 /** What the assistant is doing, in words and a colour, from the session and the local turn. */
 private data class Status(val title: String, val hint: String, val badge: String, val orb: Phase, val live: Boolean)
@@ -78,7 +84,8 @@ private fun status(state: UiState, local: LocalPhase, session: Boolean, userName
     local == LocalPhase.Doing -> Status("Working", "Doing it on this phone.", "On phone", Phase.Connecting, true)
     local == LocalPhase.Speaking -> Status("Speaking", "Answered on this phone.", "On phone", Phase.Speaking, true)
     state.phase == Phase.Connecting -> Status("Thinking", "Connecting to Gemini…", "Gemini", Phase.Connecting, true)
-    state.phase == Phase.Listening -> Status("Listening", "Talk any time, in your language.", "Gemini", Phase.Listening, true)
+    state.phase == Phase.Listening && state.micActive -> Status("Listening", "Talk any time, in your language.", "Gemini", Phase.Listening, true)
+    state.phase == Phase.Listening -> Status("Text chat", "Type below — mic is off. Tap the mic to talk.", "Text", Phase.Off, false)
     state.phase == Phase.Speaking -> Status("Speaking", "Tap the orb to cut in.", "Gemini", Phase.Speaking, true)
     session && state.problem == null -> Status(
         "Active",
@@ -115,6 +122,10 @@ fun HomeScreen(
     favourites: List<LocalCommand> = emptyList(),
     userName: String = "",
     assistantName: String = Branding.ASSISTANT_NAME,
+    busyCallState: BusyCallState = BusyCallState(),
+    onTakeOverCall: () -> Unit = {},
+    onEndBusyCall: () -> Unit = {},
+    onDismissBusySummary: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -138,7 +149,7 @@ fun HomeScreen(
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(assistantName, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            if (hasChat && state.phase == Phase.Off && localPhase == LocalPhase.Idle) {
+            if (hasChat && !now.live) {
                 TextButton(
                     onClick = onClearChat,
                     modifier = Modifier.testTag("clear_chat_button"),
@@ -166,9 +177,10 @@ fun HomeScreen(
                         .testTag("jarvis_orb")
                         .semantics { contentDescription = "$assistantName: ${now.title}" }
                         .clickable(remember { MutableInteractionSource() }, indication = null) {
-                            when (state.phase) {
-                                Phase.Off -> if (localPhase == LocalPhase.Idle) startListening()
-                                Phase.Speaking -> onInterrupt()
+                            when {
+                                state.phase == Phase.Off && localPhase == LocalPhase.Idle -> startListening()
+                                state.phase == Phase.Listening && !state.micActive -> startListening()
+                                state.phase == Phase.Speaking -> onInterrupt()
                                 else -> Unit
                             }
                         },
@@ -189,6 +201,13 @@ fun HomeScreen(
                 )
             }
             recentTask?.let { TaskCard(it, Modifier.padding(bottom = 8.dp)) }
+            BusyCallCard(
+                busyCallState = busyCallState,
+                assistantName = assistantName,
+                onTakeOver = onTakeOverCall,
+                onEndCall = onEndBusyCall,
+                onDismissSummary = onDismissBusySummary,
+            )
         }
 
         if (hasChat) {
@@ -354,6 +373,79 @@ private fun Conversation(lines: List<Line>, imeVisible: Boolean, assistantName: 
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun BusyCallCard(
+    busyCallState: BusyCallState,
+    assistantName: String,
+    onTakeOver: () -> Unit,
+    onEndCall: () -> Unit,
+    onDismissSummary: () -> Unit,
+) {
+    if (busyCallState.active) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp)
+                .background(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.shapes.medium)
+                .border(1.dp, Accent, MaterialTheme.shapes.medium)
+                .padding(14.dp)
+                .testTag("busy_call_banner"),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Call, contentDescription = null, tint = Accent, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "$assistantName is talking: ${busyCallState.callerName}",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+            Text(
+                busyCallState.callerMessages.lastOrNull()?.let { "Caller: \"$it\"" } ?: busyCallState.statusText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onTakeOver,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("take_over_call_button"),
+                ) { Text("Take over") }
+                Button(
+                    onClick = onEndCall,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("end_busy_call_button"),
+                ) { Text("End call") }
+            }
+        }
+        return
+    }
+    busyCallState.lastRecord?.let { record ->
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp)
+                .background(Surface, MaterialTheme.shapes.medium)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .testTag("busy_call_summary_card"),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Call handled · ${record.callerName} (${record.timeLabel})",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = onDismissSummary,
+                    modifier = Modifier.testTag("dismiss_busy_summary_button"),
+                ) { Text("Dismiss") }
+            }
+            Text(record.summary, style = MaterialTheme.typography.bodySmall, color = Muted)
         }
     }
 }

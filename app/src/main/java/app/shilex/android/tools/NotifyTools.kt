@@ -2,12 +2,15 @@ package app.shilex.android.tools
 
 import app.shilex.android.Branding
 import app.shilex.android.Diag
+import app.shilex.android.assistant.VoiceSession
+import app.shilex.android.notify.BusyCallManager
 import app.shilex.android.notify.IncomingFormatter
 import app.shilex.android.notify.IncomingMonitor
 import app.shilex.android.notify.MessageWatch
 import app.shilex.android.notify.NotificationWatch
 import app.shilex.android.notify.Replies
 import app.shilex.android.notify.Triage
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 /** "What did I miss?": recent notifications, sorted by [Triage] before the model sees them. */
@@ -69,17 +72,28 @@ object NotifyTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Answers, rejects, or ends a ringing or active phone or WhatsApp/VoIP call. " +
-                "Use action=\"answer\" to pick up/accept, or action=\"reject\" / \"end\" to decline/cut.",
-            Schema.string("action", "Call action to perform.", required = true, choices = listOf("answer", "reject", "end")),
+            "Answers, answers and talks on speakerphone for a busy user, rejects, or ends a ringing or active phone or WhatsApp/VoIP call. " +
+                "Use action=\"answer\" to pick up, action=\"answer_and_talk\" to answer and talk to the caller on the user's behalf, or action=\"reject\" / \"end\" to decline/cut.",
+            Schema.string("action", "Call action to perform.", required = true, choices = listOf("answer", "answer_and_talk", "reject", "end")),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
             val action = args.text("action").lowercase()
             val outcome = when (action) {
                 "answer" -> IncomingMonitor.answerCall(host.context)
-                "reject", "end" -> IncomingMonitor.rejectCall(host.context)
-                else -> return Results.failed("bad_action", "Ask whether to answer or reject the call.")
+                "answer_and_talk" -> BusyCallManager.handleCall(host.context, answerFirst = true)
+                "reject", "end" -> {
+                    if (BusyCallManager.isHandlingCall) {
+                        val session = VoiceSession.get(host.context)
+                        var waited = 0
+                        while (session.isSpeakerAudible() && waited < GOODBYE_WAIT_MS) {
+                            delay(150L)
+                            waited += 150
+                        }
+                    }
+                    IncomingMonitor.rejectCall(host.context)
+                }
+                else -> return Results.failed("bad_action", "Ask whether to answer, answer and talk, or reject the call.")
             }
             return when (outcome) {
                 is IncomingMonitor.CallOutcome.Done -> Results.done(outcome.message)
@@ -176,4 +190,5 @@ object NotifyTools {
     private const val MAX_REPLY = 500
     private const val MAX_HOURS = 12
     private const val HOUR_MS = 60 * 60 * 1000L
+    private const val GOODBYE_WAIT_MS = 2_400
 }

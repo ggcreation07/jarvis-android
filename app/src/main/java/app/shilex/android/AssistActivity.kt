@@ -180,6 +180,7 @@ private fun AssistBottomDock(
     }
 
     val phase = when {
+        state.phase == Phase.Listening && !state.micActive -> Phase.Off
         state.phase != Phase.Off -> state.phase
         localPhase == LocalPhase.Listening -> Phase.Listening
         localPhase == LocalPhase.Doing -> Phase.Connecting
@@ -195,6 +196,7 @@ private fun AssistBottomDock(
         phase == Phase.Connecting -> "Connecting…"
         phase == Phase.Listening -> "Listening… keep talking across apps"
         phase == Phase.Speaking -> "Speaking… tap orb to cut in"
+        state.phase == Phase.Listening && !state.micActive -> "Type below, or tap the circle to talk"
         else -> "Tap the circle to talk"
     }
 

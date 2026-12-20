@@ -38,14 +38,18 @@ class TalkOver(private val speaker: Speaker, private val level: Int = VOICE, pri
     var cleanPeak = 0
         private set
 
-    /** The mic chunk with the reply's echo removed (unchanged without the canceller). */
-    fun clean(pcm: ByteArray): ByteArray {
+    /**
+     * The mic chunk cleaned of speaker echo, and (when [suppressNoise] is true) background noise
+     * suppressed via SpeexDSP's spectral denoiser. Unchanged if the native library is absent.
+     */
+    fun clean(pcm: ByteArray, suppressNoise: Boolean = false): ByteArray {
         val canceller = aec ?: return pcm
         if (pcm.size != EchoCanceller.CHUNK * 2) return pcm
         ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(mic)
         speaker.reference(ref, REF_BACK)
         canceller.process(mic, ref)
-        return ByteArray(pcm.size).also { ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(canceller.cleaned) }
+        val samples = if (suppressNoise) canceller.suppressed else canceller.cleaned
+        return ByteArray(pcm.size).also { ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(samples) }
     }
 
     /** A cleaned chunk while the reply plays: null keeps the mic muted; else the voice so far. */

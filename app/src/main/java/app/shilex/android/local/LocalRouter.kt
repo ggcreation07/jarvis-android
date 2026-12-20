@@ -4,6 +4,8 @@ package app.shilex.android.local
 sealed interface LocalCommand {
     data class SetVolume(val percent: Int) : LocalCommand
     data class StepVolume(val up: Boolean) : LocalCommand
+    data class SetBrightness(val percent: Int) : LocalCommand
+    data class StepBrightness(val up: Boolean) : LocalCommand
     data class Mute(val on: Boolean) : LocalCommand
     data class Media(val key: MediaKey) : LocalCommand
     data class Torch(val on: Boolean) : LocalCommand
@@ -53,6 +55,10 @@ sealed interface LocalCommand {
     data object WhoAmI : LocalCommand
     /** Answer "what's your name?" / "who are you?" using the configured assistant name & category. */
     data object WhoAreYou : LocalCommand
+    /** Toggle Busy Call Assistant mode on/off by voice. */
+    data class SetBusyCallMode(val on: Boolean) : LocalCommand
+    /** Answer/attend the active or ringing call and talk to the caller on speakerphone. */
+    data object HandleBusyCall : LocalCommand
 }
 
 enum class DeveloperField {
@@ -103,8 +109,8 @@ object LocalRouter {
         callCommand(s)?.let { return it }
         messageCommand(s, rawLatin)?.let { return it }
         if (MORE.containsMatchIn(s)) return null // several requests or a message: Gemini's job
-        return stop(s) ?: timer(s) ?: alarm(s) ?: torch(s) ?: volume(s) ?: mute(s) ?: media(s) ?: battery(s) ?: time(s)
-            ?: whoAreYou(rawLatin, s) ?: whoAmI(rawLatin, s) ?: developer(s) ?: mapCommand(s) ?: openApp(s)
+        return stop(s) ?: timer(s) ?: alarm(s) ?: torch(s) ?: brightness(s) ?: volume(s) ?: mute(s) ?: media(s) ?: battery(s) ?: time(s)
+            ?: busyModeCommand(s) ?: whoAreYou(rawLatin, s) ?: whoAmI(rawLatin, s) ?: developer(s) ?: mapCommand(s) ?: openApp(s)
     }
 
     fun normalize(text: String, assistantName: String = ""): String {
@@ -191,6 +197,23 @@ object LocalRouter {
         return when {
             has(s, "off", "of", "band", "bujha", "bujhao", "bujha do") -> LocalCommand.Torch(false)
             has(s, "on", "jala", "jalao", "chalu", "start") -> LocalCommand.Torch(true)
+            else -> null
+        }
+    }
+
+    private fun brightness(s: String): LocalCommand? {
+        val mentionsBrightness = has(s, "brightness", "briteness", "brightnes", "bright") ||
+            Regex("\\b(screen|display)\\s+(light|roshni|ujala)\\b").containsMatchIn(s)
+        if (!mentionsBrightness) return null
+        Regex("\\b(\\d{1,3})\\b").find(s)?.let {
+            return LocalCommand.SetBrightness(it.groupValues[1].toInt().coerceIn(1, 100))
+        }
+        return when {
+            has(s, "max", "maximum", "full", "poori", "pura", "poora", "tez", "zyada se zyada") -> LocalCommand.SetBrightness(100)
+            has(s, "half", "aadha", "aadhi", "mid", "medium") -> LocalCommand.SetBrightness(50)
+            has(s, "zero", "min", "minimum", "lowest", "sabse kam") -> LocalCommand.SetBrightness(5)
+            has(s, "up", "badha", "badhao", "increase", "zyada", "jyada", "high", "raise") -> LocalCommand.StepBrightness(true)
+            has(s, "down", "kam", "ghata", "ghatao", "decrease", "lower", "dheere", "dheema", "low", "reduce", "dim") -> LocalCommand.StepBrightness(false)
             else -> null
         }
     }
@@ -339,7 +362,14 @@ object LocalRouter {
 
     private fun callCommand(s: String): LocalCommand? {
         val hasCallWord = has(s, "call", "phone", "incoming")
+        val hasTalkIntent = has(s, "baat", "bat", "talk", "speak", "bol", "bolo", "bolna", "handle", "attend")
+        if (hasTalkIntent && (hasCallWord || has(s, "busy", "bussy", "utha", "uthao", "uthalo", "answer", "pick", "caller"))) {
+            return LocalCommand.HandleBusyCall
+        }
         if (!hasCallWord && s !in setOf("pick up", "hang up", "hangup", "uthao", "utha lo")) return null
+        if (hasCallWord && has(s, "busy", "bussy")) {
+            return LocalCommand.HandleBusyCall
+        }
         if (has(s, "uthao", "utha", "uthalo", "answer", "pick", "receive", "accept")) {
             return LocalCommand.CallControl(accept = true)
         }
@@ -347,6 +377,12 @@ object LocalRouter {
             return LocalCommand.CallControl(accept = false)
         }
         return null
+    }
+
+    private fun busyModeCommand(s: String): LocalCommand? = when {
+        s in BUSY_MODE_ON -> LocalCommand.SetBusyCallMode(true)
+        s in BUSY_MODE_OFF -> LocalCommand.SetBusyCallMode(false)
+        else -> null
     }
 
     private fun messageCommand(s: String, rawLatin: String): LocalCommand? {
@@ -391,6 +427,7 @@ object LocalRouter {
         "what s up" to "whatsapp", "whats up" to "whatsapp", "whats app" to "whatsapp", "what s app" to "whatsapp",
         "you tube" to "youtube", "kidney" to "kitni", "ghana" to "gaana", "garner" to "gaana", "flash light" to "flashlight",
         "bund" to "band", "bond" to "band", "jello" to "jalao", "chalo" to "chalao",
+        "briteness" to "brightness", "brightnes" to "brightness",
     )
     private val LEADS = listOf("hey jarvis", "hi jarvis", "ok jarvis", "okay jarvis", "jarvis", "hey shilex", "shilex")
     private val FILLERS = listOf("please", "plz", "zara", "jara", "ji", "na", "can you", "could you", "mera", "meri", "the")
@@ -438,5 +475,15 @@ object LocalRouter {
             "|(?:tumhara|tumara|tera|aapka|apka)\\s+(?:naam|name)\\s+(?:kya|batao|bata)" +
             "|(?:tum|tu|aap)\\s+(?:kaun|kon)\\s+(?:ho|hain|hai)" +
             ")\\b.*$",
+    )
+    private val BUSY_MODE_ON = setOf(
+        "busy mode on", "busy call mode on", "busy call on", "turn on busy mode", "enable busy mode",
+        "busy mode chalu", "main busy hoon", "main bussy hoon", "mai busy hoon", "mein busy hoon",
+        "abhi busy hoon", "abhi bussy hoon", "i am busy", "im busy",
+    )
+    private val BUSY_MODE_OFF = setOf(
+        "busy mode off", "busy call mode off", "busy call off", "turn off busy mode", "disable busy mode",
+        "busy mode band", "main free hoon", "mai free hoon", "mein free hoon", "ab main free hoon",
+        "i am free", "im free",
     )
 }

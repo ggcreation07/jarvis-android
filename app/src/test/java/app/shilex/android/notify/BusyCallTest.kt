@@ -1,0 +1,94 @@
+package app.shilex.android.notify
+
+import app.shilex.android.assistant.Instructions
+import app.shilex.android.data.AssistantCategory
+import app.shilex.android.local.LocalCommand
+import app.shilex.android.local.LocalRouter
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.ZoneId
+import java.time.ZonedDateTime
+
+class BusyCallTest {
+    private val now = ZonedDateTime.of(2026, 12, 19, 14, 30, 0, 0, ZoneId.of("Asia/Kolkata"))
+
+    @Test
+    fun localRouterMatchesBusyCallTalkAndToggleCommands() {
+        assertEquals(LocalCommand.HandleBusyCall, LocalRouter.match("call utha ke baat karo"))
+        assertEquals(LocalCommand.HandleBusyCall, LocalRouter.match("main busy hoon tum baat kar lo"))
+        assertEquals(LocalCommand.HandleBusyCall, LocalRouter.match("answer and talk"))
+        assertEquals(LocalCommand.HandleBusyCall, LocalRouter.match("handle this call"))
+        assertEquals(LocalCommand.HandleBusyCall, LocalRouter.match("call pe baat karo"))
+
+        assertEquals(LocalCommand.SetBusyCallMode(true), LocalRouter.match("main busy hoon"))
+        assertEquals(LocalCommand.SetBusyCallMode(true), LocalRouter.match("busy mode on"))
+        assertEquals(LocalCommand.SetBusyCallMode(false), LocalRouter.match("main free hoon"))
+        assertEquals(LocalCommand.SetBusyCallMode(false), LocalRouter.match("busy mode off"))
+
+        // Regular answer/reject remain unchanged
+        assertEquals(LocalCommand.CallControl(accept = true), LocalRouter.match("call uthao"))
+        assertEquals(LocalCommand.CallControl(accept = false), LocalRouter.match("call cut karo"))
+    }
+
+    @Test
+    fun busyGreetingTextRespectsCategoryNameAndReason() {
+        val female = CallAudioBridge.busyGreetingText(
+            assistantName = "FRIDAY",
+            category = AssistantCategory.Female,
+            userName = "Rohit",
+            reason = "meeting me hain",
+        )
+        assertTrue(female.contains("FRIDAY bol rahi hoon"))
+        assertTrue(female.contains("Rohit"))
+        assertTrue(female.contains("meeting me hain"))
+        assertTrue(female.contains("pahuncha dungi"))
+
+        val male = CallAudioBridge.busyGreetingText(
+            assistantName = "JARVIS",
+            category = AssistantCategory.Male,
+            userName = "",
+            reason = "",
+        )
+        assertTrue(male.contains("JARVIS bol raha hoon"))
+        assertTrue(male.contains("abhi busy hain"))
+        assertTrue(male.contains("pahuncha dunga"))
+    }
+
+    @Test
+    fun busyCallInstructionsSpeakToCallerWithGenderAndReason() {
+        val prompt = Instructions.buildBusyCall(
+            replyLanguage = "hinglish",
+            now = now,
+            userName = "Aman",
+            callerName = "Rahul",
+            busyReason = "driving kar rahe hain",
+            assistantName = "FRIDAY",
+            assistantCategory = AssistantCategory.Female,
+        )
+        assertTrue(prompt.contains("talking directly to the CALLER (Rahul)"))
+        assertTrue(prompt.contains("driving kar rahe hain"))
+        assertTrue(prompt.contains("kar rahi hoon"))
+        assertTrue(prompt.contains("bata dungi"))
+        assertTrue(prompt.contains("call_control"))
+        assertFalse(prompt.contains("bata dunga"))
+    }
+
+    @Test
+    fun summaryFormattingUsesCallerLinesWhenPresent() {
+        val withMsg = BusyCallManager.buildSummary(
+            caller = "Priya",
+            callerLines = listOf("5 baje call back karna"),
+            usedAi = true,
+        )
+        assertEquals("5 baje call back karna", withMsg)
+
+        val fallback = BusyCallManager.buildSummary(
+            caller = "Priya",
+            callerLines = emptyList(),
+            usedAi = false,
+        )
+        assertTrue(fallback.contains("Priya"))
+    }
+}

@@ -7,6 +7,9 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission
+        android:name="android.permission.WRITE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
     <!-- A2 phone basics: contacts for calls and messages, Clock app alarms, reminders. -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <!-- Only for calls confirmed by voice on a locked phone (the dialer can't open there). -->

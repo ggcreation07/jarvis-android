@@ -25,6 +25,7 @@ import app.shilex.android.live.LiveEvent
 import app.shilex.android.learn.Habits
 import app.shilex.android.live.LiveProtocol
 import app.shilex.android.local.LocalTurn
+import app.shilex.android.notify.BusyCallManager
 import app.shilex.android.orb.FloatingOrb
 import app.shilex.android.task.TaskTracker
 import kotlinx.coroutines.CoroutineScope
@@ -50,11 +51,14 @@ data class UiState(
     val problem: String? = null,
     /** A permission a tool needs; the screen asks for it, then calls permissionAnswered. */
     val permissionNeeded: String? = null,
+    /** True while the microphone is actively capturing voice for this session (false during typed chat). */
+    val micActive: Boolean = false,
 )
 
 /**
  * Voice session: mic → Gemini Live → speaker, with seamless reconnects and continuous background
- * operation via [VoiceService] until the user explicitly stops it.
+ * operation via [VoiceService] until the user explicitly stops it. Typed chat turns run without
+ * opening the microphone while still delivering both text and spoken voice replies.
  */
 class VoiceSession private constructor(private val app: Application) : LiveClient.Listener {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -63,7 +67,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     private val http = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
     private val client = LiveClient(http)
     private val speaker = Speaker()
-    private val mic = MicRecorder(::onMicChunk)
+    private val mic = MicRecorder(app, ::onMicChunk)
     private val wave = WaveStop(app) { interrupt("a wave") }
     private val talkOver = TalkOver(speaker)
     private val transcript = Transcript()
@@ -91,16 +95,22 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     val level: StateFlow<Float> = _level.asStateFlow()
 
     @Volatile private var wanted = false; @Volatile private var startedAt = 0L
+    @Volatile private var micWanted = false
     @Volatile private var socketReady = false
     @Volatile private var musicAsked = false // a tool started music: don't pause it again
     @Volatile private var pendingText: String? = null
 
     /** True from start() until stop(). */
     val active: Boolean get() = wanted
+
+    /** True only when this session is using the microphone (false during pure typing chat). */
+    val usesMic: Boolean get() = wanted && micWanted
     @Volatile private var resumeHandle: String? = null
     @Volatile private var droppingReply = false
     @Volatile private var lastActivity = 0L
     @Volatile private var inActiveCall = false
+    @Volatile private var busyCallActive = false
+    @Volatile private var busyCallInstruction: String? = null
     private var retries = 0
     private var reconnectJob: Job? = null
     private var micRetryJob: Job? = null
@@ -135,22 +145,37 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         _state.update { it.copy(hasKey = false) }
     }
 
-    /** Call only after the mic is allowed. [firstText], heard or typed, goes to Gemini as the user's turn. */
-    fun start(firstText: String? = null, recordUser: Boolean = true) {
+    /**
+     * Starts or continues a Gemini session.
+     * When [useMic] is false (typing chat), the microphone is never opened and stays off if already
+     * running, while Gemini still streams back both text and spoken voice replies.
+     */
+    fun start(firstText: String? = null, recordUser: Boolean = true, useMic: Boolean = true) {
         if (firstText != null && recordUser) {
             recordChatLine(fromUser = true, text = firstText)
         }
-        // Typed during a session (floating orb or Home): send now, or once connected.
-        if (wanted && firstText != null) return tools.userSpoke(firstText).also {
-            if (!socketReady || _state.value.phase == Phase.Connecting) pendingText = firstText else client.send(LiveProtocol.userTextMessage(firstText))
+        // Typed or followed-up during an existing session (Home, Assist, or floating orb).
+        if (wanted && firstText != null) {
+            setMicMode(useMic)
+            tools.userSpoke(firstText)
+            if (!socketReady || _state.value.phase == Phase.Connecting) {
+                pendingText = firstText
+            } else {
+                client.send(LiveProtocol.userTextMessage(firstText))
+            }
+            return
         }
         pendingText = firstText
         // Stop any local speech turn first so nothing else holds the microphone.
         if (LocalTurn.get(app).active) LocalTurn.get(app).stop()
-        // Music playing is allowed concurrently (MusicPause is a no-op).
-        musicPause.pause()
-        if (wanted) return
+        if (useMic) musicPause.pause()
+        if (wanted) {
+            // Switching an existing text-chat session into voice mode when the user taps the mic.
+            if (useMic && !micWanted) setMicMode(true)
+            return
+        }
         wanted = true
+        micWanted = useMic
         socketReady = false
         retries = 0
         resumeHandle = null
@@ -159,9 +184,91 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         micRetryJob?.cancel()
         resetTurnLog()
         musicAsked = false
-        Diag.i("session: start (headphones=${headphonesConnected(app)})")
+        Diag.i("session: start (useMic=$useMic, headphones=${headphonesConnected(app)})")
         talkOver.reset(newConversation = true)
-        // Start the microphone foreground service while in foreground so background listening never stops.
+        _state.update { it.copy(micActive = useMic) }
+        if (useMic) {
+            // Keep the microphone foreground service alive only when the mic is actually used.
+            VoiceService.start(app)
+        } else {
+            VoiceService.stop(app)
+        }
+        FloatingOrb.sync(app)
+        ControlService.instance?.overlay?.stopped = false
+        lastActivity = SystemClock.elapsedRealtime()
+        startedAt = lastActivity
+        connect()
+        if (useMic) ensureMicStarted()
+    }
+
+    private fun setMicMode(enable: Boolean) {
+        if (micWanted == enable && (!enable || mic.active)) return
+        micWanted = enable
+        _state.update { it.copy(micActive = enable) }
+        if (enable) {
+            musicPause.pause()
+            VoiceService.start(app)
+            ensureMicStarted()
+        } else {
+            micRetryJob?.cancel()
+            micRetryJob = null
+            mic.stop()
+            clearPreRoll()
+            VoiceService.stop(app)
+        }
+    }
+
+    /**
+     * Connects or switches Gemini Live into speakerphone Busy Call mode to speak directly
+     * to an incoming caller on the user's behalf.
+     */
+    fun startBusyCall(
+        callerName: String,
+        userName: String,
+        busyReason: String,
+        assistantName: String,
+        assistantCategory: AssistantCategory,
+    ) {
+        if (LocalTurn.get(app).active) LocalTurn.get(app).stop()
+        busyCallInstruction = Instructions.buildBusyCall(
+            replyLanguage = settings.replyLanguage,
+            now = java.time.ZonedDateTime.now(),
+            userName = userName,
+            callerName = callerName,
+            busyReason = busyReason,
+            assistantName = assistantName,
+            assistantCategory = assistantCategory,
+        )
+        busyCallActive = true
+        speaker.callOutputBoost = true
+        val owner = userName.trim().ifEmpty { "your user" }
+        val cleanReason = busyReason.trim().ifEmpty { "abhi busy hain" }
+        pendingText = "[Call connected on speakerphone. Greet $callerName right now, tell them $owner $cleanReason, and ask who is calling or what message to pass on.]"
+        if (wanted) {
+            Diag.i("session: switching to busy-call mode ($callerName)")
+            micWanted = true
+            _state.update { it.copy(micActive = true) }
+            VoiceService.start(app)
+            resumeHandle = null
+            socketReady = false
+            client.close()
+            connect()
+            ensureMicStarted()
+            return
+        }
+        wanted = true
+        micWanted = true
+        socketReady = false
+        retries = 0
+        resumeHandle = null
+        clearPreRoll()
+        reconnectJob?.cancel()
+        micRetryJob?.cancel()
+        resetTurnLog()
+        musicAsked = false
+        Diag.i("session: start busy-call ($callerName)")
+        talkOver.reset(newConversation = true)
+        _state.update { it.copy(micActive = true) }
         VoiceService.start(app)
         FloatingOrb.sync(app)
         ControlService.instance?.overlay?.stopped = false
@@ -171,13 +278,31 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         ensureMicStarted()
     }
 
+    /** Exits Busy Call mode and restores standard speaker attributes. */
+    fun finishBusyCall(stopSession: Boolean = true) {
+        val wasBusy = busyCallActive
+        busyCallActive = false
+        busyCallInstruction = null
+        speaker.callOutputBoost = false
+        if (stopSession && wasBusy && wanted) {
+            stop("busy call ended")
+        }
+    }
+
+    /** True while Gemini speech is actively playing out of the speaker. */
+    fun isSpeakerAudible(): Boolean = speaker.isAudible(0)
+
     /** Ends the session; [reason] goes to the diagnostic log. */
     fun stop(reason: String) {
         if (wanted) Diag.i("session: stop ($reason)")
         // One Gemini conversation in which the user was heard counts as one task (opt-in usage counts).
         if (wanted && lastActivity > startedAt) UsageStats.geminiDone(app, reason, SystemClock.elapsedRealtime() - startedAt)
         wanted = false
+        micWanted = false
         socketReady = false
+        busyCallActive = false
+        busyCallInstruction = null
+        speaker.callOutputBoost = false
         clearPreRoll()
         reconnectJob?.cancel()
         reconnectJob = null
@@ -193,7 +318,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         speaker.flush()
         transcript.endTurn()
         VoiceService.stop(app)
-        _state.update { it.copy(phase = Phase.Off) }
+        _state.update { it.copy(phase = Phase.Off, micActive = false) }
         _level.value = 0f
     }
 
@@ -223,10 +348,10 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         }
     }
 
-    /** Pauses sending mic audio while the user is actively talking on a phone call. */
+    /** Pauses sending mic audio while the user is actively talking on a phone call (unless JARVIS is handling it). */
     fun setInActiveCall(inCall: Boolean) {
         inActiveCall = inCall
-        if (inCall) silenceOutput()
+        if (inCall && !busyCallActive) silenceOutput()
     }
 
     /** Injects a proactive real-time note into the active Gemini session; returns false if socket isn't ready. */
@@ -299,13 +424,13 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     }
 
     private fun ensureMicStarted() {
-        if (!wanted) return
+        if (!wanted || !micWanted) return
         if (mic.start()) return
         Diag.w("session: mic busy, retrying shortly")
         micRetryJob?.cancel()
         micRetryJob = scope.launch {
             var attempts = 0
-            while (isActive && wanted && attempts < MIC_RETRY_LIMIT) {
+            while (isActive && wanted && micWanted && attempts < MIC_RETRY_LIMIT) {
                 delay(MIC_RETRY_MS)
                 attempts++
                 if (mic.start()) {
@@ -313,7 +438,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                     return@launch
                 }
             }
-            if (wanted) Diag.w("session: mic still busy after $attempts retries")
+            if (wanted && micWanted) Diag.w("session: mic still busy after $attempts retries")
         }
     }
 
@@ -326,26 +451,32 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         val key = vault.read(KeyVault.GEMINI_KEY)
         if (key == null) {
             wanted = false
+            micWanted = false
             socketReady = false
             VoiceService.stop(app)
             FloatingOrb.sync(app)
-            _state.update { it.copy(hasKey = false, phase = Phase.Off) }
+            _state.update { it.copy(hasKey = false, phase = Phase.Off, micActive = false) }
             return
         }
         socketReady = false
         _state.update { it.copy(phase = Phase.Connecting, problem = null) }
         connectAt = SystemClock.elapsedRealtime()
         Diag.i("socket: connecting (try ${retries + 1}, resume=${resumeHandle != null}, model=${settings.model})")
-        val setup = LiveProtocol.Setup(
-            model = settings.model,
-            systemInstruction = Instructions.build(
+        val systemInstruction = if (busyCallActive && busyCallInstruction != null) {
+            busyCallInstruction!!
+        } else {
+            Instructions.build(
                 replyLanguage = settings.replyLanguage,
                 now = java.time.ZonedDateTime.now(),
                 habits = if (settings.learning) Habits.get(app).summaryUnlessLocked(app, java.time.LocalTime.now().hour) else "",
                 userName = settings.userName,
                 assistantName = settings.assistantName,
                 assistantCategory = settings.assistantCategory,
-            ),
+            )
+        }
+        val setup = LiveProtocol.Setup(
+            model = settings.model,
+            systemInstruction = systemInstruction,
             voice = settings.voice,
             languages = settings.speechLanguages,
             resumeHandle = resumeHandle,
@@ -360,16 +491,16 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             LiveEvent.SetupComplete -> {
                 Diag.i("socket: ready in ${SystemClock.elapsedRealtime() - connectAt} ms")
                 retries = 0
-                ensureMicStarted()
+                if (micWanted) ensureMicStarted()
                 val buffered = synchronized(preRollLock) {
-                    val out = if (preRollHasSpeech) preRoll.toList() else emptyList()
+                    val out = if (micWanted && preRollHasSpeech) preRoll.toList() else emptyList()
                     preRoll.clear()
                     preRollHasSpeech = false
                     socketReady = true
                     out
                 }
                 buffered.forEach { client.sendAudio(it) }
-                _state.update { it.copy(phase = Phase.Listening, problem = null) }
+                _state.update { it.copy(phase = Phase.Listening, problem = null, micActive = micWanted) }
                 pendingText?.let {
                     pendingText = null
                     client.send(LiveProtocol.userTextMessage(it))
@@ -393,11 +524,18 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                     TaskTracker.heard()
                 }
                 heardUser = true
-                tools.userSpoke(event.text)
+                if (busyCallActive) {
+                    BusyCallManager.recordSpokenLine(fromCaller = true, event.text)
+                } else {
+                    tools.userSpoke(event.text)
+                }
                 _state.update { it.copy(lines = transcript.add(fromUser = true, event.text)) }
             }
             is LiveEvent.AssistantText -> if (!droppingReply) {
                 lastActivity = SystemClock.elapsedRealtime()
+                if (busyCallActive) {
+                    BusyCallManager.recordSpokenLine(fromCaller = false, event.text)
+                }
                 _state.update { it.copy(lines = transcript.add(fromUser = false, event.text)) }
             }
             LiveEvent.Interrupted -> {
@@ -451,6 +589,11 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             return
         }
         val cleanReset = problem == "Gemini ended the session."
+        if (!micWanted && cleanReset && pendingText == null) {
+            Diag.i("session: typed chat idle timeout, returning to standby")
+            stop("typed chat idle")
+            return
+        }
         retries = if (cleanReset) 0 else retries + 1
         val waitMs = if (cleanReset) 300L else (1_000L * retries).coerceAtMost(MAX_RETRY_DELAY_MS)
         Diag.w("socket: lost (${problem ?: "closed"}), reconnecting in $waitMs ms (try $retries)")
@@ -474,13 +617,15 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     }
 
     private fun onMicChunk(raw: ByteArray) {
-        if (!wanted || inActiveCall) return
-        val pcm = talkOver.clean(raw)
-        val level = pcmLevel(pcm)
+        if (!wanted || !micWanted || (inActiveCall && !busyCallActive)) return
         val audible = speaker.isAudible()
+        val suppressNoise = settings.noiseCancellation && (!audible || headphonesConnected(app))
+        val pcm = talkOver.clean(raw, suppressNoise = suppressNoise)
+        val level = pcmLevel(pcm)
         // Prevent speaker echo from feeding back into Gemini and cutting off JARVIS's own reply.
-        if (audible && !headphonesConnected(app) && settings.halfDuplex) {
-            if (settings.talkOver && talkOver.available) {
+        val muteForEcho = audible && (busyCallActive || (!headphonesConnected(app) && settings.halfDuplex))
+        if (muteForEcho) {
+            if (!busyCallActive && settings.talkOver && talkOver.available) {
                 val cut = talkOver.duringReply(raw, pcm)
                 if (cut == null) {
                     mutedChunks++

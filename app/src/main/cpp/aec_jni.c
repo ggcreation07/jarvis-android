@@ -20,7 +20,10 @@ Java_app_shilex_android_audio_EchoCanceller_nativeCreate(JNIEnv *env, jclass cls
     speex_echo_ctl(aec->echo, SPEEX_ECHO_SET_SAMPLING_RATE, &rate);
     speex_preprocess_ctl(aec->pre, SPEEX_PREPROCESS_SET_ECHO_STATE, aec->echo);
     int on = 1;
+    int suppressDb = -28;
     speex_preprocess_ctl(aec->pre, SPEEX_PREPROCESS_SET_DENOISE, &on);
+    speex_preprocess_ctl(aec->pre, SPEEX_PREPROCESS_SET_NOISE_SUPPRESS, &suppressDb);
+    speex_preprocess_ctl(aec->pre, SPEEX_PREPROCESS_SET_DEREVERB, &on);
     return (jlong) (intptr_t) aec;
 }
 

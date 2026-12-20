@@ -12,6 +12,9 @@ import app.shilex.android.local.ActivityLog
 import app.shilex.android.local.LocalCommand
 import app.shilex.android.local.LocalPhase
 import app.shilex.android.local.LocalTurn
+import app.shilex.android.notify.BusyCallManager
+import app.shilex.android.notify.BusyCallState
+import app.shilex.android.notify.IncomingMonitor
 import app.shilex.android.task.Task
 import app.shilex.android.task.TaskTracker
 import app.shilex.android.wake.VoiceProfile
@@ -63,6 +66,17 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     /** Configured Gemini voice ID for the selected category, live across screens. */
     val assistantVoice: StateFlow<String> = _assistantVoice.asStateFlow()
 
+    private val _busyCallMode = MutableStateFlow(settings.busyCallMode)
+    val busyCallMode: StateFlow<Boolean> = _busyCallMode.asStateFlow()
+
+    private val _busyAutoAnswer = MutableStateFlow(settings.busyAutoAnswer)
+    val busyAutoAnswer: StateFlow<Boolean> = _busyAutoAnswer.asStateFlow()
+
+    private val _busyCallReason = MutableStateFlow(settings.busyCallReason)
+    val busyCallReason: StateFlow<String> = _busyCallReason.asStateFlow()
+
+    val busyCallState: StateFlow<BusyCallState> = BusyCallManager.state
+
     // Android holds preference listeners weakly, so keep this one referenced.
     private val watcher = settings.watch {
         _wakeWord.value = settings.wakeWord
@@ -70,6 +84,9 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         _assistantCategory.value = settings.assistantCategory
         _assistantName.value = settings.assistantName
         _assistantVoice.value = settings.voice
+        _busyCallMode.value = settings.busyCallMode
+        _busyAutoAnswer.value = settings.busyAutoAnswer
+        _busyCallReason.value = settings.busyCallReason
     }
 
     override fun onCleared() {
@@ -139,6 +156,30 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    fun setBusyCallMode(on: Boolean) {
+        settings.busyCallMode = on
+        _busyCallMode.value = on
+    }
+
+    fun setBusyAutoAnswer(on: Boolean) {
+        settings.busyAutoAnswer = on
+        _busyAutoAnswer.value = on
+    }
+
+    fun saveBusyCallReason(reason: String) {
+        settings.busyCallReason = reason
+        _busyCallReason.value = settings.busyCallReason
+    }
+
+    fun takeOverBusyCall() = BusyCallManager.takeOverByUser(getApplication())
+
+    fun endBusyCall() {
+        IncomingMonitor.rejectCall(getApplication())
+        BusyCallManager.onCallEnded(getApplication())
+    }
+
+    fun dismissBusyCallSummary() = BusyCallManager.dismissSummary()
+
     var localCommands: Boolean
         get() = settings.localCommands
         set(value) { settings.localCommands = value }
@@ -150,6 +191,10 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     var waveToStop: Boolean
         get() = settings.waveToStop
         set(value) { settings.waveToStop = value }
+
+    var noiseCancellation: Boolean
+        get() = settings.noiseCancellation
+        set(value) { settings.noiseCancellation = value }
 
     var networkSpeech: Boolean
         get() = settings.networkSpeech

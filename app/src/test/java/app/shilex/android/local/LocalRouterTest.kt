@@ -4,7 +4,9 @@ import app.shilex.android.local.LocalCommand.Alarm
 import app.shilex.android.local.LocalCommand.Media
 import app.shilex.android.local.LocalCommand.Mute
 import app.shilex.android.local.LocalCommand.OpenApp
+import app.shilex.android.local.LocalCommand.SetBrightness
 import app.shilex.android.local.LocalCommand.SetVolume
+import app.shilex.android.local.LocalCommand.StepBrightness
 import app.shilex.android.local.LocalCommand.StepVolume
 import app.shilex.android.local.LocalCommand.Timer
 import app.shilex.android.local.LocalCommand.Torch
@@ -32,6 +34,15 @@ class LocalRouterTest {
         check(StepVolume(false), "volume kam karo", "lower the volume", "awaaz dheere karo")
         check(Mute(true), "Phone mute karo.", "mute", "volume mute kar do", "silent mode")
         check(Mute(false), "unmute", "phone unmute karo")
+    }
+
+    @Test
+    fun brightness() {
+        check(SetBrightness(100), "brightness full karo", "briteness full karo", "brightness max kar do")
+        check(SetBrightness(45), "brightness 45%", "set brightness to 45")
+        check(SetBrightness(50), "brightness half kar do")
+        check(StepBrightness(true), "brightness badhao", "brightness up", "screen light badhao")
+        check(StepBrightness(false), "brightness kam karo", "brightness down", "lower the brightness")
     }
 
     @Test

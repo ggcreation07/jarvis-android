@@ -5,14 +5,19 @@ import android.content.Intent
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.net.Uri
 import android.os.BatteryManager
 import android.provider.AlarmClock
 import android.provider.Settings
 import android.view.KeyEvent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import app.shilex.android.Branding
 import app.shilex.android.Diag
 import app.shilex.android.control.ControlService
 import app.shilex.android.control.GoogleMapsPip
+import app.shilex.android.notify.BusyCallManager
 import app.shilex.android.notify.IncomingFormatter
 import app.shilex.android.notify.IncomingMonitor
 import app.shilex.android.notify.NotificationWatch
@@ -49,6 +54,8 @@ class LocalActions(private val context: Context) {
             audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_SAME, AudioManager.FLAG_SHOW_UI)
             LocalResult("Volume ${volumePercent()} percent.")
         }
+        is LocalCommand.SetBrightness -> brightnessSync(command.percent, null)
+        is LocalCommand.StepBrightness -> brightnessSync(null, command.up)
         is LocalCommand.Mute -> mute(command.on)
         is LocalCommand.Media -> media(command.key)
         is LocalCommand.Torch -> torch(command.on)
@@ -79,6 +86,8 @@ class LocalActions(private val context: Context) {
         is LocalCommand.ReplyMessage -> handleReplyMessage(command.text)
         LocalCommand.WhoAmI -> handleWhoAmI()
         LocalCommand.WhoAreYou -> handleWhoAreYou()
+        is LocalCommand.SetBusyCallMode -> handleSetBusyCallMode(command.on)
+        LocalCommand.HandleBusyCall -> handleBusyCall()
     }
 
     private fun setVolume(percent: Int): LocalResult {
@@ -89,6 +98,76 @@ class LocalActions(private val context: Context) {
 
     private fun volumePercent(): Int =
         audio.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+
+    suspend fun setBrightnessSuspend(percent: Int?, up: Boolean?): LocalResult {
+        applyBrightnessDirect(percent, up)?.let { pct ->
+            return LocalResult("Brightness $pct percent kar di hai.")
+        }
+        val service = ControlService.instance
+        if (service != null) {
+            val adjusted = service.adjustBrightnessViaQuickSettings(percent, up)
+            if (adjusted != null) {
+                return LocalResult("Brightness $adjusted percent kar di hai.")
+            }
+        }
+        return openWriteSettingsPrompt()
+    }
+
+    private fun brightnessSync(percent: Int?, up: Boolean?): LocalResult {
+        applyBrightnessDirect(percent, up)?.let { pct ->
+            return LocalResult("Brightness $pct percent kar di hai.")
+        }
+        val service = ControlService.instance
+        if (service != null) {
+            CoroutineScope(Dispatchers.Main).launch {
+                service.adjustBrightnessViaQuickSettings(percent, up)
+            }
+            val msg = when {
+                percent == 100 -> "Quick Settings slider se brightness full kar raha hoon."
+                percent != null -> "Quick Settings slider se brightness $percent percent kar raha hoon."
+                up == true -> "Quick Settings slider se brightness badha raha hoon."
+                else -> "Quick Settings slider se brightness kam kar raha hoon."
+            }
+            return LocalResult(msg)
+        }
+        return openWriteSettingsPrompt()
+    }
+
+    private fun applyBrightnessDirect(percent: Int?, up: Boolean?): Int? {
+        if (!Settings.System.canWrite(context)) return null
+        return runCatching {
+            val cr = context.contentResolver
+            Settings.System.putInt(
+                cr,
+                Settings.System.SCREEN_BRIGHTNESS_MODE,
+                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+            )
+            val currentRaw = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS, 128).coerceIn(0, 255)
+            val currentPct = (currentRaw * 100f / 255f).roundToInt().coerceIn(1, 100)
+            val targetPct = when {
+                percent != null -> percent.coerceIn(1, 100)
+                up == true -> (currentPct + 20).coerceIn(5, 100)
+                up == false -> (currentPct - 20).coerceIn(5, 100)
+                else -> currentPct
+            }
+            val targetRaw = (targetPct * 255f / 100f).roundToInt().coerceIn(3, 255)
+            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, targetRaw)
+            targetPct
+        }.onFailure {
+            Diag.w("local: direct brightness failed (${it.javaClass.simpleName})")
+        }.getOrNull()
+    }
+
+    private fun openWriteSettingsPrompt(): LocalResult {
+        if (canOpenApps()) {
+            start(
+                Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}")),
+            )
+        }
+        return LocalResult(
+            "Brightness adjust karne ke liye Settings mein Modify system settings allow karein ya Phone control on karein.",
+        )
+    }
 
     /** Media muted, and calls set to vibrate (silent needs Do Not Disturb access). */
     private fun mute(on: Boolean): LocalResult {
@@ -273,6 +352,24 @@ class LocalActions(private val context: Context) {
         }
         return LocalResult("Mera naam $name hai, $role.")
     }
+
+    private fun handleSetBusyCallMode(on: Boolean): LocalResult {
+        app.shilex.android.data.Settings(context).busyCallMode = on
+        return if (on) {
+            LocalResult("Busy call assistant mode on kar diya hai. Jab bhi call aayega, boliye call utha ke baat karo.")
+        } else {
+            LocalResult("Busy call assistant mode band kar diya hai.")
+        }
+    }
+
+    private fun handleBusyCall(): LocalResult =
+        when (val outcome = BusyCallManager.handleCall(context, answerFirst = true)) {
+            is IncomingMonitor.CallOutcome.Done -> LocalResult(outcome.message)
+            is IncomingMonitor.CallOutcome.NeedsPermission -> LocalResult(
+                "Call control ke liye Settings mein Phone permission allow karein.",
+            )
+            is IncomingMonitor.CallOutcome.Failed -> LocalResult(outcome.message)
+        }
 
     // Android lets apps with a running Accessibility service open other apps from the background.
     private fun canOpenApps() = ControlService.instance != null || Settings.canDrawOverlays(context)

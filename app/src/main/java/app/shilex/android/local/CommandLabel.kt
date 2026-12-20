@@ -4,6 +4,7 @@ package app.shilex.android.local
 val LocalCommand.label: String
     get() = when (val command = this) {
         is LocalCommand.SetVolume, is LocalCommand.StepVolume -> "Volume"
+        is LocalCommand.SetBrightness, is LocalCommand.StepBrightness -> "Brightness"
         is LocalCommand.Mute -> if (command.on) "Mute" else "Unmute"
         is LocalCommand.Media -> "Music: ${command.key.name.lowercase()}"
         is LocalCommand.Torch -> "Flashlight"
@@ -36,4 +37,6 @@ val LocalCommand.label: String
         is LocalCommand.ReplyMessage -> "Reply"
         LocalCommand.WhoAmI -> "Your name"
         LocalCommand.WhoAreYou -> "Assistant identity"
+        is LocalCommand.SetBusyCallMode -> if (command.on) "Busy mode on" else "Busy mode off"
+        LocalCommand.HandleBusyCall -> "Talk on busy call"
     }

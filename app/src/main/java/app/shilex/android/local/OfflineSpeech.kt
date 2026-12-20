@@ -4,11 +4,15 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
-import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import app.shilex.android.Diag
+import app.shilex.android.audio.MicRecorder
+import app.shilex.android.data.Settings
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
@@ -50,19 +54,40 @@ class OfflineSpeech private constructor(private val context: Context) {
     private fun hear(): List<String> {
         val rate = 16_000
         val minBuffer = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val record = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuffer, rate * 2 * BUFFER_S),
-        )
-        if (record.state != AudioRecord.STATE_INITIALIZED) {
-            record.release()
+        val noiseCancel = Settings(context).noiseCancellation
+        val sources = if (noiseCancel) MicRecorder.NOISE_CANCEL_SOURCES else MicRecorder.PLAIN_SOURCES
+        var record: AudioRecord? = null
+        for (source in sources) {
+            val candidate = runCatching {
+                AudioRecord(
+                    source, rate, AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuffer, rate * 2 * BUFFER_S),
+                )
+            }.getOrNull()
+            if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                record = candidate
+                break
+            }
+            runCatching { candidate?.release() }
+        }
+        if (record == null) {
             Diag.w("local: mic busy")
             return emptyList()
+        }
+        val effects = if (noiseCancel) {
+            listOfNotNull(
+                runCatching { if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(record.audioSessionId) else null }.getOrNull(),
+                runCatching { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(record.audioSessionId) else null }.getOrNull(),
+                runCatching { if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(record.audioSessionId) else null }.getOrNull(),
+            ).onEach { runCatching { it.enabled = true } }
+        } else {
+            emptyList()
         }
         // Record first: the mic buffer keeps what the user says while the model loads.
         record.startRecording()
         val loaded = runCatching { model() }.getOrElse {
-            record.stop()
+            runCatching { record.stop() }
+            effects.forEach { e -> runCatching { e.release() } }
             record.release()
             throw it
         }
@@ -99,7 +124,8 @@ class OfflineSpeech private constructor(private val context: Context) {
                     }
                 }
             } finally {
-                record.stop()
+                runCatching { record.stop() }
+                effects.forEach { e -> runCatching { e.release() } }
                 record.release()
             }
             val tail = alternatives(recognizer.finalResult)

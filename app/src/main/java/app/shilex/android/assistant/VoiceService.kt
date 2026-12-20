@@ -107,7 +107,8 @@ class VoiceService : Service() {
             if (fromStartCommand && !foreground) stopQuickly()
             return
         }
-        if (VoiceSession.get(this).active || LocalTurn.get(this).active) {
+        val sessionUsesMic = VoiceSession.get(this).usesMic || LocalTurn.get(this).usesMic
+        if (sessionUsesMic) {
             wake.stop()
             acquireWakeLock()
             if (!show(sessionNotification())) {
@@ -118,6 +119,7 @@ class VoiceService : Service() {
         }
         wake.stop()
         releaseWakeLock()
+        if (foreground) runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }.also { foreground = false }
         if (fromStartCommand && !foreground) stopQuickly() else stopSelf()
     }
 
@@ -303,8 +305,8 @@ class VoiceService : Service() {
                 LocalTurn.get(context).speak("Hands-free can't listen: the microphone permission is off. A caregiver needs to allow it for ${Branding.ASSISTANT_NAME}.")
             }
             if (micAllowed(context)) micNoticeGiven = false
-            // Nothing to run; starting would oblige a notification Android then crashes without.
-            if (!VoiceSession.get(context).active && !LocalTurn.get(context).active && !wakeWordWanted(context)) return
+            // Nothing using the mic; starting would show an unnecessary mic foreground notification.
+            if (!VoiceSession.get(context).usesMic && !LocalTurn.get(context).usesMic && !wakeWordWanted(context)) return
             runCatching { ContextCompat.startForegroundService(context, Intent(context, VoiceService::class.java)) }
                 .onFailure { Diag.w("service: could not start (${it.javaClass.simpleName})") }
         }
