@@ -42,4 +42,24 @@ class ReminderRulesTest {
         assertEquals(listOf(2L), ReminderRules.matching(list, "mummy").map { it.id })
         assertEquals(emptyList<Reminder>(), ReminderRules.matching(list, " "))
     }
+
+    @Test
+    fun shouldSpeakGuardsCallsAndSilentMode() {
+        org.junit.Assert.assertTrue(ReminderRules.shouldSpeak(ringerNormal = true, inCall = false))
+        org.junit.Assert.assertFalse(ReminderRules.shouldSpeak(ringerNormal = false, inCall = false))
+        org.junit.Assert.assertFalse(ReminderRules.shouldSpeak(ringerNormal = true, inCall = true))
+        org.junit.Assert.assertFalse(ReminderRules.shouldSpeak(ringerNormal = false, inCall = true))
+    }
+
+    @Test
+    fun spokenAlertFormatsHinglishAndEnglishClearly() {
+        val hinglish = ReminderRules.spokenAlert("dawai leni hai.", userName = "Rohit", replyLanguage = "hinglish")
+        org.junit.Assert.assertTrue(hinglish.contains("Rohit, aapka reminder hai."))
+        org.junit.Assert.assertTrue(hinglish.contains("dawai leni hai"))
+        org.junit.Assert.assertFalse(hinglish.contains(".."))
+
+        val english = ReminderRules.spokenAlert("Call the bank!", userName = "", replyLanguage = "english")
+        org.junit.Assert.assertTrue(english.contains("This is your reminder."))
+        org.junit.Assert.assertTrue(english.contains("Call the bank"))
+    }
 }

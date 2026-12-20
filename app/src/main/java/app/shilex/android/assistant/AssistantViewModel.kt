@@ -66,6 +66,16 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     /** Configured Gemini voice ID for the selected category, live across screens. */
     val assistantVoice: StateFlow<String> = _assistantVoice.asStateFlow()
 
+    private val _avatarStyle = MutableStateFlow(settings.avatarStyle)
+
+    /** Visual avatar style (4:4 Orb vs gender-matched talking Anime avatar), live across screens. */
+    val avatarStyle: StateFlow<app.shilex.android.data.AvatarStyle> = _avatarStyle.asStateFlow()
+
+    private val _avatarCharacterId = MutableStateFlow(settings.activeAvatarCharacterId())
+
+    /** Active glowing anime character ID for the selected Male / Female category. */
+    val avatarCharacterId: StateFlow<String> = _avatarCharacterId.asStateFlow()
+
     private val _busyCallMode = MutableStateFlow(settings.busyCallMode)
     val busyCallMode: StateFlow<Boolean> = _busyCallMode.asStateFlow()
 
@@ -84,6 +94,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         _assistantCategory.value = settings.assistantCategory
         _assistantName.value = settings.assistantName
         _assistantVoice.value = settings.voice
+        _avatarStyle.value = settings.avatarStyle
+        _avatarCharacterId.value = settings.activeAvatarCharacterId()
         _busyCallMode.value = settings.busyCallMode
         _busyAutoAnswer.value = settings.busyAutoAnswer
         _busyCallReason.value = settings.busyCallReason
@@ -148,12 +160,24 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         _assistantCategory.value = category
         _assistantName.value = settings.assistantName
         _assistantVoice.value = settings.voice
+        _avatarCharacterId.value = settings.activeAvatarCharacterId(category)
         session.notifyPersonaChanged(
             category = category,
             name = settings.assistantName,
             voice = settings.voice,
             voiceChanged = !oldVoice.equals(settings.voice, ignoreCase = true),
         )
+    }
+
+    fun setAvatarStyle(style: app.shilex.android.data.AvatarStyle) {
+        settings.avatarStyle = style
+        _avatarStyle.value = style
+    }
+
+    fun setAvatarCharacter(characterId: String) {
+        val category = settings.assistantCategory
+        settings.setActiveAvatarCharacterId(characterId, category)
+        _avatarCharacterId.value = settings.activeAvatarCharacterId(category)
     }
 
     fun setBusyCallMode(on: Boolean) {
@@ -224,7 +248,10 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         local.stop()
     }
 
-    fun interrupt() = session.interrupt()
+    fun interrupt() {
+        if (local.active) local.stop()
+        session.interrupt()
+    }
 
     fun clearChat() = session.clearChat()
 

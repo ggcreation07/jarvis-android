@@ -130,4 +130,15 @@ class BusyCallTest {
             ),
         )
     }
+
+    @Test
+    fun statusTextWarnsOnHeadsetAndMentionsAndroidLimitation() {
+        val headset = CallAudioBridge.buildStatusText("Rahul", useLiveAi = true, externalHeadset = true)
+        assertTrue(headset.contains("Headset/Bluetooth"))
+        assertTrue(headset.contains("Rahul"))
+
+        val speaker = CallAudioBridge.buildStatusText("Rahul", useLiveAi = true, externalHeadset = false)
+        assertTrue(speaker.contains("max speakerphone"))
+        assertTrue(speaker.contains("Android blocks direct voice injection"))
+    }
 }

@@ -3,12 +3,16 @@ package app.shilex.android.assistant
 import android.app.Application
 import android.content.Context
 import android.os.SystemClock
+import app.shilex.android.BuildConfig
 import app.shilex.android.Diag
 import app.shilex.android.audio.MicRecorder
 import app.shilex.android.audio.TalkOver
 import app.shilex.android.audio.WaveStop
 import app.shilex.android.audio.MusicPause
 import app.shilex.android.control.ControlService
+import app.shilex.android.control.LockedUse
+import app.shilex.android.control.ScreenShare
+import app.shilex.android.control.ScreenShareIntent
 import app.shilex.android.audio.Speaker
 import app.shilex.android.audio.VOICE_LEVEL
 import app.shilex.android.audio.headphonesConnected
@@ -25,6 +29,9 @@ import app.shilex.android.live.LiveEvent
 import app.shilex.android.learn.Habits
 import app.shilex.android.live.LiveProtocol
 import app.shilex.android.local.LocalTurn
+import app.shilex.android.memory.ChatMemory
+import app.shilex.android.memory.ConversationMemoryRules
+import app.shilex.android.memory.MemoryStore
 import app.shilex.android.notify.BusyCallManager
 import app.shilex.android.orb.FloatingOrb
 import app.shilex.android.task.TaskTracker
@@ -71,6 +78,13 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     private val wave = WaveStop(app) { interrupt("a wave") }
     private val talkOver = TalkOver(speaker)
     private val transcript = Transcript()
+    private val memory = MemoryStore(app)
+    private val screenShare = ScreenShare(
+        context = app,
+        scope = scope,
+        isSessionReady = { wanted && socketReady && !busyCallActive },
+        onFrame = { jpeg -> client.sendVideo(jpeg) },
+    )
     private val tools = ToolRunner(
         app,
         http,
@@ -80,6 +94,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         onScreen = { screenVisible },
         note = { if (wanted) client.send(LiveProtocol.appNoteMessage(it)) },
         endSoon = ::endAfterReply,
+        onScreenShare = { enabled -> if (enabled) screenShare.start() else screenShare.stop() },
     )
     private val musicPause = MusicPause(app)
 
@@ -88,6 +103,18 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
 
     private val _state = MutableStateFlow(UiState(hasKey = vault.read(KeyVault.GEMINI_KEY) != null))
     val state: StateFlow<UiState> = _state.asStateFlow()
+
+    init {
+        BusyCallManager.hydrate(app)
+        val savedLines = runCatching { memory.recentTranscript() }.getOrDefault(emptyList())
+        if (savedLines.isNotEmpty()) {
+            savedLines.forEach { saved ->
+                transcript.add(fromUser = saved.fromUser, saved.text)
+                transcript.endTurn()
+            }
+            _state.update { it.copy(lines = transcript.snapshot()) }
+        }
+    }
 
     private val _level = MutableStateFlow(0f)
 
@@ -107,6 +134,8 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     val usesMic: Boolean get() = wanted && micWanted
     @Volatile private var resumeHandle: String? = null
     @Volatile private var droppingReply = false
+    @Volatile private var interruptedByVoice = false
+    @Volatile private var droppedAtMs = 0L
     @Volatile private var lastActivity = 0L
     @Volatile private var inActiveCall = false
     @Volatile private var busyCallActive = false
@@ -156,8 +185,12 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         }
         // Typed or followed-up during an existing session (Home, Assist, or floating orb).
         if (wanted && firstText != null) {
+            if (_state.value.phase == Phase.Speaking || speaker.isAudible()) {
+                interrupt("typed follow-up", expectNewReply = true)
+            }
             setMicMode(useMic)
             tools.userSpoke(firstText)
+            maybeToggleScreenShare(firstText, announce = false)
             if (!socketReady || _state.value.phase == Phase.Connecting) {
                 pendingText = firstText
             } else {
@@ -309,6 +342,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         micRetryJob?.cancel()
         micRetryJob = null
         wave.watch(false)
+        screenShare.stop()
         FloatingOrb.sync(app)
         musicPause.resume()
         tools.reset()
@@ -317,6 +351,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         client.close()
         speaker.flush()
         transcript.endTurn()
+        persistConversationMemory()
         VoiceService.stop(app)
         _state.update { it.copy(phase = Phase.Off, micActive = false) }
         _level.value = 0f
@@ -324,18 +359,35 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
 
     private fun loudness(level: Int) = (level / LOUD_LEVEL).coerceIn(0f, 1f)
 
+    /** Starts or stops live screen sharing when the user speaks or types a matching request. */
+    private fun maybeToggleScreenShare(text: String, announce: Boolean) {
+        if (!BuildConfig.AI_SCREEN_CONTROL || busyCallActive) return
+        val outcome = when {
+            ScreenShareIntent.matchesStop(text) -> screenShare.stop()
+            ScreenShareIntent.matchesStart(text) -> screenShare.start()
+            else -> return
+        }
+        if (announce && wanted && socketReady && outcome.code != "not_sharing" && outcome.code != "already_sharing") {
+            client.send(LiveProtocol.appNoteMessage("Live screen share status: ${outcome.message}"))
+        }
+    }
+
     /** Keep listening even after music starts; the user decides when to stop JARVIS. */
     private fun endAfterReply() {
         musicAsked = true
     }
 
-    /** Tap while it speaks: silence the rest of this reply. */
-    fun interrupt(how: String = "tap") {
-        if (_state.value.phase != Phase.Speaking) return
+    /** Cuts off the current spoken reply immediately (by tap, wave, voice barge-in, or new typed message). */
+    fun interrupt(how: String = "tap", expectNewReply: Boolean = false) {
+        if (_state.value.phase != Phase.Speaking && !speaker.isAudible()) return
         Diag.i("reply: stopped by $how")
         wave.watch(false)
         droppingReply = true
+        interruptedByVoice = expectNewReply
+        droppedAtMs = SystemClock.elapsedRealtime()
+        replyStarted = false
         speaker.flush()
+        transcript.endTurn()
         _state.update { it.copy(phase = Phase.Listening) }
     }
 
@@ -403,12 +455,35 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         val updated = transcript.add(fromUser = fromUser, clean)
         transcript.endTurn()
         _state.update { it.copy(lines = updated) }
+        if (!busyCallActive) {
+            runCatching {
+                memory.addChatHighlight(clean, fromUser = fromUser)
+                saveTranscriptSnapshot(updated)
+            }
+        }
     }
 
     /** Clears the visible conversation lines from the Home screen. */
     fun clearChat() {
         transcript.clear()
+        runCatching { memory.clearRecentTranscript() }
         _state.update { it.copy(lines = emptyList()) }
+    }
+
+    private fun persistConversationMemory() {
+        val lines = transcript.snapshot()
+        if (lines.isEmpty()) return
+        runCatching {
+            saveTranscriptSnapshot(lines)
+            lines.takeLast(10).forEach { line ->
+                memory.addChatHighlight(line.text, fromUser = line.fromUser)
+            }
+        }
+    }
+
+    private fun saveTranscriptSnapshot(lines: List<Line>) {
+        val nowMs = System.currentTimeMillis()
+        memory.saveRecentTranscript(lines.map { ChatMemory(it.text, it.fromUser, nowMs) })
     }
 
     /** The user answered a tool's permission request; tell the model so it can carry on. */
@@ -425,7 +500,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
 
     private fun ensureMicStarted() {
         if (!wanted || !micWanted) return
-        if (mic.start()) return
+        if (mic.start(duringCall = busyCallActive)) return
         Diag.w("session: mic busy, retrying shortly")
         micRetryJob?.cancel()
         micRetryJob = scope.launch {
@@ -433,7 +508,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             while (isActive && wanted && micWanted && attempts < MIC_RETRY_LIMIT) {
                 delay(MIC_RETRY_MS)
                 attempts++
-                if (mic.start()) {
+                if (mic.start(duringCall = busyCallActive)) {
                     Diag.i("session: mic acquired on retry $attempts")
                     return@launch
                 }
@@ -465,6 +540,15 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         val systemInstruction = if (busyCallActive && busyCallInstruction != null) {
             busyCallInstruction!!
         } else {
+            val memoryContext = if (runCatching { LockedUse.locked(app) }.getOrDefault(false)) {
+                ""
+            } else {
+                ConversationMemoryRules.buildPromptContext(
+                    notes = memory.notes(),
+                    calls = memory.busyCalls(),
+                    highlights = memory.chatHighlights(),
+                )
+            }
             Instructions.build(
                 replyLanguage = settings.replyLanguage,
                 now = java.time.ZonedDateTime.now(),
@@ -472,6 +556,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 userName = settings.userName,
                 assistantName = settings.assistantName,
                 assistantCategory = settings.assistantCategory,
+                memoryContext = memoryContext,
             )
         }
         val setup = LiveProtocol.Setup(
@@ -501,25 +586,47 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 }
                 buffered.forEach { client.sendAudio(it) }
                 _state.update { it.copy(phase = Phase.Listening, problem = null, micActive = micWanted) }
-                pendingText?.let {
-                    pendingText = null
-                    if (!busyCallActive) tools.userSpoke(it)
-                    client.send(LiveProtocol.userTextMessage(it))
+                val textToSend = pendingText
+                pendingText = null
+                if (textToSend != null) {
+                    if (!busyCallActive) {
+                        tools.userSpoke(textToSend)
+                        maybeToggleScreenShare(textToSend, announce = true)
+                    }
+                    client.send(LiveProtocol.userTextMessage(textToSend))
+                } else if (!busyCallActive && !runCatching { LockedUse.locked(app) }.getOrDefault(false)) {
+                    val unseen = memory.busyCalls().filter { !it.seenByOwner }
+                    if (unseen.isNotEmpty()) {
+                        val note = ConversationMemoryRules.unseenCallsBriefingNote(unseen)
+                        memory.markBusyCallsSeen()
+                        client.send(LiveProtocol.appNoteMessage(note))
+                    }
                 }
             }
-            is LiveEvent.Audio -> if (!droppingReply) {
-                if (!replyStarted) {
-                    replyStarted = true
-                    val wait = if (voiceAt > 0) "${SystemClock.elapsedRealtime() - voiceAt} ms after you stopped talking" else "with no voice heard"
-                    Diag.i("reply: first audio $wait")
+            is LiveEvent.Audio -> {
+                if (droppingReply && interruptedByVoice && SystemClock.elapsedRealtime() - droppedAtMs > DROP_TIMEOUT_MS) {
+                    droppingReply = false
+                    interruptedByVoice = false
                 }
-                speaker.play(event.pcm, event.sampleRate)
-                _level.value = loudness(pcmLevel(event.pcm))
-                _state.update { it.copy(phase = Phase.Speaking) }
-                wave.watch(settings.waveToStop)
+                if (!droppingReply) {
+                    if (!replyStarted) {
+                        replyStarted = true
+                        val wait = if (voiceAt > 0) "${SystemClock.elapsedRealtime() - voiceAt} ms after you stopped talking" else "with no voice heard"
+                        Diag.i("reply: first audio $wait")
+                    }
+                    speaker.play(event.pcm, event.sampleRate)
+                    _level.value = loudness(pcmLevel(event.pcm))
+                    _state.update { it.copy(phase = Phase.Speaking) }
+                    wave.watch(settings.waveToStop)
+                }
             }
             is LiveEvent.UserText -> {
                 lastActivity = SystemClock.elapsedRealtime()
+                if (droppingReply && interruptedByVoice) {
+                    // Gemini already received the interrupting utterance; let its upcoming reply play.
+                    droppingReply = false
+                    interruptedByVoice = false
+                }
                 if (!heardUser) {
                     Diag.i("user: speech heard")
                     TaskTracker.heard()
@@ -529,6 +636,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                     BusyCallManager.recordSpokenLine(fromCaller = true, event.text)
                 } else {
                     tools.userSpoke(event.text)
+                    maybeToggleScreenShare(event.text, announce = true)
                 }
                 _state.update { it.copy(lines = transcript.add(fromUser = true, event.text)) }
             }
@@ -544,15 +652,19 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 Diag.i("reply: interrupted by the user's voice")
                 wave.watch(false)
                 droppingReply = false
+                interruptedByVoice = false
                 replyStarted = false
                 speaker.flush()
                 transcript.endTurn()
+                _state.update { if (it.phase == Phase.Speaking) it.copy(phase = Phase.Listening) else it }
             }
             LiveEvent.TurnComplete -> {
                 speaker.endReply()
                 logTurnEnd()
                 droppingReply = false
+                interruptedByVoice = false
                 transcript.endTurn()
+                if (!busyCallActive) persistConversationMemory()
                 scope.launch {
                     while (speaker.isAudible(tailMs = 0)) delay(100)
                     wave.watch(false)
@@ -632,7 +744,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                     mutedChunks++
                     return
                 }
-                interrupt("talk-over")
+                interrupt("talk-over", expectNewReply = true)
                 if (socketReady) cut.forEach(client::sendAudio)
                 return
             }
@@ -684,6 +796,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         private const val MIC_RETRY_MS = 350L
         private const val MIC_RETRY_LIMIT = 15
         private const val PRE_ROLL_CHUNKS = 25 // up to 2.5 s while SetupComplete finishes
+        private const val DROP_TIMEOUT_MS = 1_200L
         private const val LOUD_LEVEL = 3_000f // a clear voice near the phone
 
         @Volatile private var instance: VoiceSession? = null

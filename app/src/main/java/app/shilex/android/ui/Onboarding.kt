@@ -1,15 +1,8 @@
 package app.shilex.android.ui
 
-import android.Manifest
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -43,99 +36,36 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import app.shilex.android.Branding
 import app.shilex.android.assistant.AssistantViewModel
 import app.shilex.android.assistant.Phase
-import app.shilex.android.notify.NotificationWatch
+import app.shilex.android.permissions.PermissionManager
 
-private enum class Step { Welcome, Key, LocalCloud, Mic, Notify, Permissions, Control, Done }
+/**
+ * Onboarding only includes special permissions that have NO Android Allow/Deny pop-up
+ * (Notification Listener, Accessibility Service, Overlay, Battery Unrestricted).
+ * Normal runtime permissions are requested straight from MainActivity on launch.
+ */
+private enum class Step { Welcome, Key, LocalCloud, Notify, Control, Overlay, Battery, Done }
 
-/** Runtime permission groups requested natively via Android system popups during onboarding. */
+/** Thin compatibility wrapper delegating to [PermissionManager]. */
 internal object OnboardingPermissions {
-    data class Group(
-        val id: String,
-        val title: String,
-        val detail: String,
-        val permissions: List<String>,
-    )
-
-    fun groups(sdkInt: Int = Build.VERSION.SDK_INT): List<Group> = buildList {
-        add(
-            Group(
-                id = "contacts",
-                title = "Contacts",
-                detail = "Find saved names for calls, WhatsApp, and saved-contact auto-answer",
-                permissions = listOf(Manifest.permission.READ_CONTACTS),
-            ),
-        )
-        add(
-            Group(
-                id = "phone_calls",
-                title = "Phone & Call logs",
-                detail = "See caller names/numbers and answer or end calls",
-                permissions = listOf(
-                    Manifest.permission.READ_PHONE_STATE,
-                    Manifest.permission.READ_CALL_LOG,
-                    Manifest.permission.ANSWER_PHONE_CALLS,
-                    Manifest.permission.CALL_PHONE,
-                ),
-            ),
-        )
-        add(
-            Group(
-                id = "calendar",
-                title = "Calendar",
-                detail = "Read today's events and schedule when you ask",
-                permissions = listOf(Manifest.permission.READ_CALENDAR),
-            ),
-        )
-        add(
-            Group(
-                id = "audio",
-                title = "Music & audio",
-                detail = "Access audio files on this device when requested",
-                permissions = listOf(
-                    if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
-                        Manifest.permission.READ_MEDIA_AUDIO
-                    } else {
-                        Manifest.permission.READ_EXTERNAL_STORAGE
-                    },
-                ),
-            ),
-        )
-        if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
-            add(
-                Group(
-                    id = "notifications",
-                    title = "Notifications",
-                    detail = "Show reminders, wake-word status, and active task controls",
-                    permissions = listOf(Manifest.permission.POST_NOTIFICATIONS),
-                ),
-            )
-        }
-    }
-
-    fun allPermissions(sdkInt: Int = Build.VERSION.SDK_INT): List<String> =
-        groups(sdkInt).flatMap { it.permissions }.distinct()
+    fun allPermissions(
+        sdkInt: Int = Build.VERSION.SDK_INT,
+        includeSms: Boolean = PermissionManager.smsAllowedInBuild(),
+    ): List<String> = PermissionManager.runtimePermissions(sdkInt, includeSms)
 
     fun missingPermissions(
         grantedSet: Set<String>,
         sdkInt: Int = Build.VERSION.SDK_INT,
-    ): List<String> = allPermissions(sdkInt).filterNot { it in grantedSet }
+        includeSms: Boolean = PermissionManager.smsAllowedInBuild(),
+    ): List<String> = PermissionManager.missingRuntimePermissions(grantedSet, sdkInt, includeSms)
 
-    fun grantedPermissions(context: Context, sdkInt: Int = Build.VERSION.SDK_INT): Set<String> =
-        allPermissions(sdkInt).filter {
-            ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
-        }.toSet()
+    fun grantedPermissions(context: Context): Set<String> =
+        PermissionManager.grantedRuntimePermissions(context)
 }
 
-/**
- * First run: welcome, Gemini key (optional), what runs where, microphone, notification listener,
- * native system runtime permissions (Contacts, Phone & Call logs, Calendar, Music & audio,
- * Notifications), and optional Accessibility control.
- */
 @Composable
 fun Onboarding(assistant: AssistantViewModel, hasKey: Boolean, onFinished: () -> Unit) {
     // Coming back for a new key only: skip the introduction.
@@ -195,10 +125,10 @@ fun Onboarding(assistant: AssistantViewModel, hasKey: Boolean, onFinished: () ->
                         Spacer(Modifier.height(24.dp))
                         Primary("Continue", next, tag = "onboarding_local_continue")
                     }
-                    Step.Mic -> MicStep(next)
                     Step.Notify -> NotifyStep(next)
-                    Step.Permissions -> PermissionsStep(next)
                     Step.Control -> ControlStep(next)
+                    Step.Overlay -> OverlayStep(next)
+                    Step.Battery -> BatteryStep(next)
                     Step.Done -> Page("You're set", "Tap the mic or use the Home button. Settings has everything you chose here.") {
                         Spacer(Modifier.height(16.dp))
                         Primary("Start", onFinished, tag = "onboarding_finish_start")
@@ -210,120 +140,30 @@ fun Onboarding(assistant: AssistantViewModel, hasKey: Boolean, onFinished: () ->
 }
 
 @Composable
-private fun MicStep(next: () -> Unit) {
-    val context = LocalContext.current
-    var allowed by remember { mutableStateOf(micAllowed(context)) }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        allowed = it || micAllowed(context)
-    }
-    LifecycleResumeEffect(Unit) {
-        allowed = micAllowed(context)
-        onPauseOrDispose { }
-    }
-    Page("Microphone", "Needed to hear you. Audio for the wake word and local commands stays on the phone; Gemini hears you only during a conversation with it.") {
-        if (allowed) {
-            Text("Microphone allowed.", color = Accent, style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(16.dp))
-            Primary("Continue", next, tag = "onboarding_mic_continue")
-        } else {
-            Primary("Allow microphone", { ask.launch(Manifest.permission.RECORD_AUDIO) }, tag = "onboarding_mic_allow")
-            TextButton(
-                onClick = next,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("onboarding_mic_skip"),
-            ) { Text("Not now") }
-        }
-    }
-}
-
-@Composable
 private fun NotifyStep(next: () -> Unit) {
     val context = LocalContext.current
-    var allowed by remember { mutableStateOf(NotificationWatch.allowed(context)) }
+    var allowed by remember { mutableStateOf(PermissionManager.isNotificationListenerEnabled(context)) }
     LifecycleResumeEffect(Unit) {
-        allowed = NotificationWatch.allowed(context)
+        allowed = PermissionManager.isNotificationListenerEnabled(context)
         onPauseOrDispose { }
     }
-    Page("Notifications (\"What did I miss?\")", "Allows ${Branding.ASSISTANT_NAME} to read incoming messages and notify you when you ask. Stored in memory on this phone only.") {
+    Page(
+        "Notification Listener",
+        "Android doesn't show a pop-up for this. Turn on ${Branding.ASSISTANT_NAME} in Settings so it can read incoming messages and notifications when you ask.",
+    ) {
         if (allowed) {
-            Text("Notification access allowed.", color = Accent, style = MaterialTheme.typography.titleMedium)
+            Text("Notification access enabled.", color = Accent, style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(16.dp))
             Primary("Continue", next, tag = "onboarding_notify_continue")
         } else {
             Primary(
-                "Turn on notifications",
-                {
-                    context.startActivity(
-                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                },
+                "Open Notification settings",
+                { PermissionManager.openNotificationListenerSettings(context) },
                 tag = "onboarding_notify_turn_on",
             )
             TextButton(
                 onClick = next,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("onboarding_notify_skip"),
-            ) { Text("Not now") }
-        }
-    }
-}
-
-@Composable
-private fun PermissionsStep(next: () -> Unit) {
-    val context = LocalContext.current
-    val groups = remember { OnboardingPermissions.groups() }
-    var grantedSet by remember { mutableStateOf(OnboardingPermissions.grantedPermissions(context)) }
-    var askedOnce by rememberSaveable { mutableStateOf(false) }
-
-    val askAll = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        askedOnce = true
-        grantedSet = OnboardingPermissions.grantedPermissions(context)
-    }
-    LifecycleResumeEffect(Unit) {
-        grantedSet = OnboardingPermissions.grantedPermissions(context)
-        onPauseOrDispose { }
-    }
-
-    val missing = OnboardingPermissions.missingPermissions(grantedSet)
-    Page(
-        "Phone & App Permissions",
-        "Android will ask you directly with system popups for Contacts, Phone & Call logs, Calendar, Music & audio, and Notifications so you don't need to open App info.",
-    ) {
-        Section(null) {
-            groups.forEach { group ->
-                val groupGranted = group.permissions.all { it in grantedSet }
-                InfoRow(group.title, group.detail) {
-                    Pill(
-                        text = if (groupGranted) "Allowed" else "Needed",
-                        color = if (groupGranted) Accent else Warning,
-                        dot = false,
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.height(20.dp))
-        if (missing.isEmpty()) {
-            Text("All permissions allowed.", color = Accent, style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(12.dp))
-            Primary("Continue", next, tag = "onboarding_permissions_continue")
-        } else {
-            Primary(
-                if (askedOnce) "Allow remaining permissions" else "Allow permissions",
-                { askAll.launch(missing.toTypedArray()) },
-                tag = "onboarding_permissions_allow",
-            )
-            if (askedOnce) {
-                TextButton(
-                    onClick = {
-                        context.startActivity(
-                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("onboarding_permissions_app_info"),
-                ) { Text("Blocked by Android? Open App info") }
-            }
-            TextButton(
-                onClick = next,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("onboarding_permissions_skip"),
             ) { Text("Skip for now") }
         }
     }
@@ -338,8 +178,8 @@ private fun ControlStep(next: () -> Unit) {
         onPauseOrDispose { }
     }
     Page(
-        "Accessibility (optional)",
-        "Lets ${Branding.ASSISTANT_NAME} read the screen and tap for you, e.g. press Play or fill in a message. You can turn it on later in Settings.",
+        "Accessibility Service (optional)",
+        "Lets ${Branding.ASSISTANT_NAME} view the screen, slide, long-press, and tap apps for you. Opens Android Accessibility Settings.",
     ) {
         ControlCard(showWhenOn = true)
         Spacer(Modifier.height(20.dp))
@@ -356,8 +196,65 @@ private fun ControlStep(next: () -> Unit) {
     }
 }
 
-private fun micAllowed(context: Context): Boolean =
-    ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+@Composable
+private fun OverlayStep(next: () -> Unit) {
+    val context = LocalContext.current
+    var allowed by remember { mutableStateOf(PermissionManager.isOverlayEnabled(context)) }
+    LifecycleResumeEffect(Unit) {
+        allowed = PermissionManager.isOverlayEnabled(context)
+        onPauseOrDispose { }
+    }
+    Page(
+        "Display over other apps (optional)",
+        "Shows the floating ${Branding.ASSISTANT_NAME} orb and controls over other apps. Opens Android overlay settings.",
+    ) {
+        if (allowed) {
+            Text("Overlay permission enabled.", color = Accent, style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(16.dp))
+            Primary("Continue", next, tag = "onboarding_overlay_continue")
+        } else {
+            Primary(
+                "Open Overlay settings",
+                { PermissionManager.openOverlaySettings(context) },
+                tag = "onboarding_overlay_open",
+            )
+            TextButton(
+                onClick = next,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("onboarding_overlay_skip"),
+            ) { Text("Skip for now") }
+        }
+    }
+}
+
+@Composable
+private fun BatteryStep(next: () -> Unit) {
+    val context = LocalContext.current
+    var unrestricted by remember { mutableStateOf(PermissionManager.isBatteryUnrestricted(context)) }
+    LifecycleResumeEffect(Unit) {
+        unrestricted = PermissionManager.isBatteryUnrestricted(context)
+        onPauseOrDispose { }
+    }
+    Page(
+        "Battery Unrestricted (optional)",
+        "Prevents Android from stopping ${Branding.ASSISTANT_NAME} reminders, incoming call alerts, and voice sessions in the background.",
+    ) {
+        if (unrestricted) {
+            Text("Unrestricted battery already enabled.", color = Accent, style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(16.dp))
+            Primary("Continue", next, tag = "onboarding_battery_continue")
+        } else {
+            Primary(
+                "Open Battery settings",
+                { PermissionManager.openBatteryOptimizationSettings(context) },
+                tag = "onboarding_battery_open",
+            )
+            TextButton(
+                onClick = next,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("onboarding_battery_skip"),
+            ) { Text("Skip for now") }
+        }
+    }
+}
 
 @Composable
 private fun Page(title: String, detail: String, content: @Composable ColumnScope.() -> Unit) {

@@ -18,7 +18,7 @@ import org.json.JSONObject
  * Allow on JARVIS's own card; money, password and settings apps are never touched.
  */
 object ScreenTools {
-    fun all(): List<PhoneTool> = listOf(UiRead, UiSee, UiClick, UiLongPress, UiTapSeen, UiType, UiScroll, UiSwipe, UiKey, HandToUser)
+    fun all(): List<PhoneTool> = listOf(UiRead, UiSee, ScreenShareTool, UiClick, UiLongPress, UiTapSeen, UiType, UiScroll, UiSwipe, UiKey, HandToUser)
 
     /** The control service, or the tool result explaining why it can't be used. */
     private fun control(): Pair<ControlService?, JSONObject?> {
@@ -113,6 +113,24 @@ object ScreenTools {
                 ?.let { "\n\nNumbered controls for ui_click / ui_long_press:\n" + ScreenText.describe(it.appLabel, it.elements, it.more) }
                 .orEmpty()
             return Results.done("Live screen sight:\n$visionText$treeText")
+        }
+    }
+
+    private object ScreenShareTool : PhoneTool {
+        override val name = "screen_share"
+
+        override fun declaration() = Schema.function(
+            name,
+            "Starts or stops live continuous screen sharing directly into this voice session so you can watch the user's phone screen in real time. " +
+                "Call with action=\"start\" when the user says \"mere phone ki screen dekho\", \"screen dekho\", \"screen share karo\", or \"look at my screen\". " +
+                "Call with action=\"stop\" when they ask to stop sharing.",
+            Schema.string("action", "Whether to start or stop live screen sharing.", required = true, choices = listOf("start", "stop")),
+        )
+
+        override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
+            val enable = args.text("action").lowercase() != "stop"
+            val outcome = host.setScreenSharing(enable)
+            return if (outcome.ok) Results.done(outcome.message) else Results.failed(outcome.code, outcome.message)
         }
     }
 

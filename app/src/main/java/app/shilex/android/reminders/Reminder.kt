@@ -38,6 +38,30 @@ object ReminderRules {
 
     fun spoken(at: LocalDateTime): String = at.format(SPOKEN)
 
+    /** Speak a reminder aloud only when not in a phone call and not on silent/vibrate. */
+    fun shouldSpeak(ringerNormal: Boolean, inCall: Boolean): Boolean = ringerNormal && !inCall
+
+    /**
+     * Natural spoken phrasing explaining why the reminder was set and what the user needs to do.
+     * Adapts cleanly to English vs Hindi/Hinglish and the user's saved name.
+     */
+    fun spokenAlert(
+        text: String,
+        userName: String = "",
+        replyLanguage: String = "hinglish",
+    ): String {
+        val clean = text.trim().trimEnd('.', '!', '?')
+        val owner = userName.trim()
+        val isEnglish = replyLanguage.equals("english", ignoreCase = true)
+        return if (isEnglish) {
+            val prefix = if (owner.isNotEmpty()) "$owner, this is your reminder." else "This is your reminder."
+            "$prefix You asked me to remind you: $clean. It's time to do this now."
+        } else {
+            val prefix = if (owner.isNotEmpty()) "$owner, aapka reminder hai." else "Aapka reminder hai."
+            "$prefix Aapne yaad dilane ko kaha tha: $clean. Ab ye karne ka time ho gaya hai."
+        }
+    }
+
     fun encode(reminders: List<Reminder>): String = JSONArray().apply {
         reminders.forEach { put(JSONObject().put("id", it.id).put("text", it.text).put("at", it.at.toString())) }
     }.toString()

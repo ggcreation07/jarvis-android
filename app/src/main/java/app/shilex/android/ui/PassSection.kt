@@ -26,41 +26,12 @@ fun PassSection(assistant: AssistantViewModel, assistantName: String = Branding.
     val context = LocalContext.current
     if (Store.ADS) {
         val pass by Store.state.collectAsStateWithLifecycle()
-        var message by remember { mutableStateOf<String?>(null) }
-        LifecycleResumeEffect(Unit) {
-            Store.refresh(context)
-            onPauseOrDispose { }
-        }
         FolderSection(
             title = "Ads",
             summary = if (pass.adFree) "Ad-free pass active" else "Ad preferences & pass",
             testTag = "folder_ads",
         ) {
-            InfoRow(
-                "Ad-free pass",
-                message ?: pass.status.ifEmpty {
-                    "$assistantName shows an occasional small ad on its Activity page and, at most twice a day, a " +
-                        "full-screen ad after a conversation ends on its screen. Never while it listens or works, and never in " +
-                        "hands-free mode. Every accessibility feature is free. " +
-                        if (app.shilex.android.BuildConfig.PLAY_BILLING) {
-                            "The pass removes ads for 12 months" + (pass.price?.let { " for $it" } ?: "") +
-                                ", paid once; it never renews or charges by itself."
-                        } else {
-                            "The ad-free pass is sold in the Google Play version."
-                        }
-                },
-            ) {
-                if (pass.canBuy && !pass.pending) {
-                    TextButton(onClick = { message = context.activity()?.let(Store::buy) }) {
-                        Text(if (pass.adFree) "Add 12 months" else "Buy ${pass.price.orEmpty()}")
-                    }
-                }
-            }
-            if (Store.privacyOptionsRequired(context)) {
-                InfoRow("Ad privacy choices", "Change what you agreed to for ads.") {
-                    TextButton(onClick = { context.activity()?.let(Store::showPrivacyOptions) }) { Text("Open") }
-                }
-            }
+            AdsContent(assistantName)
         }
     }
     var consent by remember { mutableStateOf(assistant.analyticsConsent) }
@@ -69,16 +40,62 @@ fun PassSection(assistant: AssistantViewModel, assistantName: String = Branding.
         summary = if (consent == true) "Sharing anonymous counts" else "Off",
         testTag = "folder_usage_statistics",
     ) {
-        SwitchRow(
-            "Share anonymous usage counts",
-            "Off until you turn it on. Sends to Google Analytics for Firebase only which kind of command ran (e.g. \"Back\"), " +
-                "whether it worked and roughly how long it took, plus app opens and verified pass purchases. Never your voice, " +
-                "words, contacts, messages, screen contents or keys.",
-            consent == true,
-        ) {
-            consent = it
-            assistant.analyticsConsent = it
+        UsageStatisticsContent(assistant) { consent = it }
+    }
+}
+
+@Composable
+internal fun AdsContent(assistantName: String = Branding.ASSISTANT_NAME) {
+    val context = LocalContext.current
+    val pass by Store.state.collectAsStateWithLifecycle()
+    var message by remember { mutableStateOf<String?>(null) }
+    LifecycleResumeEffect(Unit) {
+        Store.refresh(context)
+        onPauseOrDispose { }
+    }
+    InfoRow(
+        "Ad-free pass",
+        message ?: pass.status.ifEmpty {
+            "$assistantName shows an occasional small ad on its Activity page and, at most twice a day, a " +
+                "full-screen ad after a conversation ends on its screen. Never while it listens or works, and never in " +
+                "hands-free mode. Every accessibility feature is free. " +
+                if (app.shilex.android.BuildConfig.PLAY_BILLING) {
+                    "The pass removes ads for 12 months" + (pass.price?.let { " for $it" } ?: "") +
+                        ", paid once; it never renews or charges by itself."
+                } else {
+                    "The ad-free pass is sold in the Google Play version."
+                }
+        },
+    ) {
+        if (pass.canBuy && !pass.pending) {
+            TextButton(onClick = { message = context.activity()?.let(Store::buy) }) {
+                Text(if (pass.adFree) "Add 12 months" else "Buy ${pass.price.orEmpty()}")
+            }
         }
+    }
+    if (Store.privacyOptionsRequired(context)) {
+        InfoRow("Ad privacy choices", "Change what you agreed to for ads.") {
+            TextButton(onClick = { context.activity()?.let(Store::showPrivacyOptions) }) { Text("Open") }
+        }
+    }
+}
+
+@Composable
+internal fun UsageStatisticsContent(
+    assistant: AssistantViewModel,
+    onChanged: (Boolean) -> Unit = {},
+) {
+    var consent by remember { mutableStateOf(assistant.analyticsConsent) }
+    SwitchRow(
+        "Share anonymous usage counts",
+        "Off until you turn it on. Sends to Google Analytics for Firebase only which kind of command ran (e.g. \"Back\"), " +
+            "whether it worked and roughly how long it took, plus app opens and verified pass purchases. Never your voice, " +
+            "words, contacts, messages, screen contents or keys.",
+        consent == true,
+    ) {
+        consent = it
+        assistant.analyticsConsent = it
+        onChanged(it)
     }
 }
 

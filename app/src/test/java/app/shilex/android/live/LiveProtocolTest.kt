@@ -32,7 +32,9 @@ class LiveProtocolTest {
         assertEquals(2, body.getJSONObject("inputAudioTranscription").getJSONArray("languageCodes").length())
         assertTrue(body.has("outputAudioTranscription"))
         assertFalse(body.getJSONObject("sessionResumption").has("handle"))
-        val detection = body.getJSONObject("realtimeInputConfig").getJSONObject("automaticActivityDetection")
+        val realtime = body.getJSONObject("realtimeInputConfig")
+        assertEquals("START_OF_ACTIVITY_INTERRUPTS", realtime.getString("activityHandling"))
+        val detection = realtime.getJSONObject("automaticActivityDetection")
         assertEquals(2000, detection.getInt("silenceDurationMs"))
         assertEquals("END_SENSITIVITY_LOW", detection.getString("endOfSpeechSensitivity"))
     }
@@ -49,6 +51,14 @@ class LiveProtocolTest {
         val audio = JSONObject(LiveProtocol.audioMessage(pcm)).getJSONObject("realtimeInput").getJSONObject("audio")
         assertEquals("audio/pcm;rate=16000", audio.getString("mimeType"))
         assertArrayEquals(pcm, Base64.getDecoder().decode(audio.getString("data")))
+    }
+
+    @Test
+    fun videoIsBase64Jpeg() {
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01, 0x02, 0xFF.toByte(), 0xD9.toByte())
+        val video = JSONObject(LiveProtocol.videoMessage(jpeg)).getJSONObject("realtimeInput").getJSONObject("video")
+        assertEquals("image/jpeg", video.getString("mimeType"))
+        assertArrayEquals(jpeg, Base64.getDecoder().decode(video.getString("data")))
     }
 
     @Test

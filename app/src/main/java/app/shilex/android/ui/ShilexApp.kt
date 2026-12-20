@@ -89,6 +89,9 @@ fun ShilexApp(assistant: AssistantViewModel) {
     val task by assistant.task.collectAsStateWithLifecycle()
     val userName by assistant.userName.collectAsStateWithLifecycle()
     val assistantName by assistant.assistantName.collectAsStateWithLifecycle()
+    val assistantCategory by assistant.assistantCategory.collectAsStateWithLifecycle()
+    val avatarStyle by assistant.avatarStyle.collectAsStateWithLifecycle()
+    val avatarCharacterId by assistant.avatarCharacterId.collectAsStateWithLifecycle()
     val busyCallState by assistant.busyCallState.collectAsStateWithLifecycle()
     var onboarded by rememberSaveable { mutableStateOf(assistant.onboarded) }
     var tabStackRaw by rememberSaveable { mutableStateOf(AppBackStack.encode(listOf(AppBackStack.ROOT_TAB))) }
@@ -107,6 +110,9 @@ fun ShilexApp(assistant: AssistantViewModel) {
                 wakeWord = wakeWord,
                 userName = userName,
                 assistantName = assistantName,
+                assistantCategory = assistantCategory,
+                avatarStyle = avatarStyle,
+                avatarCharacterId = avatarCharacterId,
                 busyCallState = busyCallState,
                 onboarded = onboarded,
                 onOnboarded = { onboarded = true },
@@ -134,6 +140,9 @@ private fun Content(
     wakeWord: Boolean,
     userName: String,
     assistantName: String,
+    assistantCategory: app.shilex.android.data.AssistantCategory,
+    avatarStyle: app.shilex.android.data.AvatarStyle,
+    avatarCharacterId: String,
     busyCallState: BusyCallState,
     onboarded: Boolean,
     onOnboarded: () -> Unit,
@@ -155,19 +164,56 @@ private fun Content(
     }
     BackHandler(enabled = canGoBack, onBack = onBackTab)
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val isSettingsTab = Tab.entries[tab] == Tab.Settings
+    val settingsColors = SettingsPalette.current()
+    val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(view, systemDark) {
+        val window = (view.context as? android.app.Activity)?.window
+        val controller = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
+        if (controller != null) {
+            controller.isAppearanceLightStatusBars = !systemDark
+            controller.isAppearanceLightNavigationBars = !systemDark
+        }
+        onDispose { }
+    }
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = if (isSettingsTab) settingsColors.background else MaterialTheme.colorScheme.background,
         bottomBar = {
             if (!imeVisible) {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 0.dp) {
-                    Tab.entries.forEach {
-                        NavigationBarItem(
-                            selected = tab == it.ordinal,
-                            onClick = { setTab(it.ordinal) },
-                            icon = { Icon(it.icon, contentDescription = null) },
-                            label = { Text(it.label) },
-                            colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer),
+                androidx.compose.foundation.layout.Column {
+                    if (isSettingsTab) {
+                        androidx.compose.material3.HorizontalDivider(
+                            color = settingsColors.navBarBorder,
+                            thickness = 1.dp,
                         )
+                    }
+                    NavigationBar(
+                        containerColor = if (isSettingsTab) settingsColors.navBarSurface else MaterialTheme.colorScheme.surfaceContainer,
+                        tonalElevation = 0.dp,
+                    ) {
+                        Tab.entries.forEach {
+                            val selected = tab == it.ordinal
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { setTab(it.ordinal) },
+                                icon = { Icon(it.icon, contentDescription = null) },
+                                label = { Text(it.label) },
+                                colors = if (isSettingsTab) {
+                                    NavigationBarItemDefaults.colors(
+                                        selectedIconColor = settingsColors.navActiveContent,
+                                        selectedTextColor = settingsColors.titleText,
+                                        unselectedIconColor = settingsColors.mutedText,
+                                        unselectedTextColor = settingsColors.mutedText,
+                                        indicatorColor = settingsColors.navActivePill,
+                                    )
+                                } else {
+                                    NavigationBarItemDefaults.colors(
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -199,6 +245,9 @@ private fun Content(
                     favourites = remember(activity.size) { assistant.favourites() },
                     userName = userName,
                     assistantName = assistantName,
+                    assistantCategory = assistantCategory,
+                    avatarStyle = avatarStyle,
+                    avatarCharacterId = avatarCharacterId,
                     busyCallState = busyCallState,
                     onTakeOverCall = assistant::takeOverBusyCall,
                     onEndBusyCall = assistant::endBusyCall,

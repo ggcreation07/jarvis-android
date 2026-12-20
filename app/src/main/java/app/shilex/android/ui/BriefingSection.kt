@@ -28,6 +28,31 @@ fun BriefingSection(assistantName: String = Branding.ASSISTANT_NAME) {
     val context = LocalContext.current
     val settings = remember { Settings(context) }
     var on by remember { mutableStateOf(settings.briefingOn) }
+    var appsCount by remember { mutableStateOf(settings.briefingApps.size) }
+    FolderSection(
+        title = "Notification briefing",
+        summary = if (on) "On · $appsCount app(s) selected" else "Off",
+        testTag = "folder_notification_briefing",
+    ) {
+        BriefingContent(
+            assistantName = assistantName,
+            onBriefingChanged = { enabled, count ->
+                on = enabled
+                appsCount = count
+            },
+        )
+    }
+}
+
+/** Inline notification briefing controls (toggle, access link, allowed & priority apps). */
+@Composable
+internal fun BriefingContent(
+    assistantName: String = Branding.ASSISTANT_NAME,
+    onBriefingChanged: (Boolean, Int) -> Unit = { _, _ -> },
+) {
+    val context = LocalContext.current
+    val settings = remember { Settings(context) }
+    var on by remember { mutableStateOf(settings.briefingOn) }
     var access by remember { mutableStateOf(NotificationWatch.allowed(context)) }
     var apps by remember { mutableStateOf(settings.briefingApps) }
     var priority by remember { mutableStateOf(settings.briefingPriority) }
@@ -35,46 +60,42 @@ fun BriefingSection(assistantName: String = Branding.ASSISTANT_NAME) {
         access = NotificationWatch.allowed(context)
         onPauseOrDispose { }
     }
-    FolderSection(
-        title = "Notification briefing",
-        summary = if (on) "On · ${apps.size} app(s) selected" else "Off",
-        testTag = "folder_notification_briefing",
+    SwitchRow(
+        "Notification briefing",
+        "Say \"summarize my notifications\" or \"WhatsApp ka summary batao\": $assistantName reads, on this phone, the sender, " +
+            "time and visible preview of new notifications from the apps you choose, never codes or bank alerts, and only " +
+            "counts while the phone is locked.",
+        on,
     ) {
-        SwitchRow(
-            "Notification briefing",
-            "Say \"summarize my notifications\" or \"WhatsApp ka summary batao\": $assistantName reads, on this phone, the sender, " +
-                "time and visible preview of new notifications from the apps you choose, never codes or bank alerts, and only " +
-                "counts while the phone is locked.",
-            on,
-        ) {
-            on = it
-            settings.briefingOn = it
+        on = it
+        settings.briefingOn = it
+        onBriefingChanged(on, apps.size)
+    }
+    InfoRow("Notification access", if (access) "Allowed." else "Off. A caregiver turns it on once: Open, then $assistantName, then Allow.") {
+        if (!access) {
+            TextButton(onClick = {
+                context.startActivity(Intent(AndroidSettings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }) { Text("Open") }
         }
-        InfoRow("Notification access", if (access) "Allowed." else "Off. A caregiver turns it on once: Open, then $assistantName, then Allow.") {
-            if (!access) {
-                TextButton(onClick = {
-                    context.startActivity(Intent(AndroidSettings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }) { Text("Open") }
+    }
+    // Apps that have notifications now, plus any already chosen.
+    val seen = (NotificationWatch.showing().map { it.packageName to it.app } + apps.map { it to it }).distinctBy { it.first }
+        .filter { it.first != context.packageName }
+    if (seen.isEmpty()) InfoRow("Apps", "Apps appear here once they have a notification.")
+    seen.forEach { (pkg, name) ->
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = pkg in apps, onCheckedChange = { c ->
+                    apps = if (c) apps + pkg else apps - pkg
+                    settings.briefingApps = apps
+                    onBriefingChanged(on, apps.size)
+                })
+                Text(if (name == pkg) pkg.substringAfterLast('.') else name)
             }
-        }
-        // Apps that have notifications now, plus any already chosen.
-        val seen = (NotificationWatch.showing().map { it.packageName to it.app } + apps.map { it to it }).distinctBy { it.first }
-            .filter { it.first != context.packageName }
-        if (seen.isEmpty()) InfoRow("Apps", "Apps appear here once they have a notification.")
-        seen.forEach { (pkg, name) ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = pkg in apps, onCheckedChange = { c ->
-                        apps = if (c) apps + pkg else apps - pkg
-                        settings.briefingApps = apps
-                    })
-                    Text(if (name == pkg) pkg.substringAfterLast('.') else name)
-                }
-                FilterChip(selected = pkg in priority, onClick = {
-                    priority = if (pkg in priority) priority - pkg else priority + pkg
-                    settings.briefingPriority = priority
-                }, label = { Text("First") })
-            }
+            FilterChip(selected = pkg in priority, onClick = {
+                priority = if (pkg in priority) priority - pkg else priority + pkg
+                settings.briefingPriority = priority
+            }, label = { Text("First") })
         }
     }
 }

@@ -1,6 +1,7 @@
 package app.shilex.android.tools
 
 import app.shilex.android.Diag
+import app.shilex.android.memory.ConversationMemoryRules
 import app.shilex.android.memory.MemoryRules
 import app.shilex.android.memory.MemoryStore
 import app.shilex.android.memory.Routine
@@ -42,14 +43,43 @@ object MemoryTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Finds notes the user asked to remember ('where did I park?', 'what's my shoe size?'). Empty query lists the latest.",
-            Schema.string("query", "A few key words, e.g. parked."),
+            "Finds remembered notes, busy phone calls you answered (who called and what they said), and important moments from previous chats. Empty query lists the latest.",
+            Schema.string("query", "A few key words, e.g. caller name, parked, meeting, call."),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
-            val found = MemoryRules.find(args.text("query"), MemoryStore(host.context).notes())
-            if (found.isEmpty()) return Results.done("Nothing remembered about that.")
-            return Results.done(found.joinToString("\n") { "- ${it.text} (saved ${DAY.format(Instant.ofEpochMilli(it.atMillis).atZone(ZoneId.systemDefault()))})" })
+            val query = args.text("query")
+            val store = MemoryStore(host.context)
+            val zone = ZoneId.systemDefault()
+            val notes = MemoryRules.find(query, store.notes())
+            val calls = ConversationMemoryRules.findCalls(query, store.busyCalls())
+            val chats = ConversationMemoryRules.findChats(query, store.chatHighlights())
+            if (calls.any { !it.seenByOwner }) {
+                store.markBusyCallsSeen()
+            }
+            if (notes.isEmpty() && calls.isEmpty() && chats.isEmpty()) {
+                return Results.done("Nothing remembered about that.")
+            }
+            val sections = mutableListOf<String>()
+            if (calls.isNotEmpty()) {
+                sections += "Busy calls:\n" + calls.joinToString("\n") { c ->
+                    val what = if (c.callerLines.isNotEmpty()) c.callerLines.joinToString(" / ") else c.summary
+                    val reply = if (c.assistantLines.isNotEmpty()) " | You replied: ${c.assistantLines.take(2).joinToString(" ")}" else ""
+                    "- ${c.callerName} (${c.timeLabel}): \"$what\"$reply"
+                }
+            }
+            if (notes.isNotEmpty()) {
+                sections += "Notes:\n" + notes.joinToString("\n") {
+                    "- ${it.text} (saved ${DAY.format(Instant.ofEpochMilli(it.atMillis).atZone(zone))})"
+                }
+            }
+            if (chats.isNotEmpty()) {
+                sections += "Previous chats:\n" + chats.joinToString("\n") {
+                    val who = if (it.fromUser) "User" else "Assistant"
+                    "- $who (${DAY.format(Instant.ofEpochMilli(it.atMillis).atZone(zone))}): ${it.text}"
+                }
+            }
+            return Results.done(sections.joinToString("\n\n"))
         }
     }
 

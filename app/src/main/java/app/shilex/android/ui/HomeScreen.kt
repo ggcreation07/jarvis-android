@@ -82,11 +82,11 @@ private data class Status(val title: String, val hint: String, val badge: String
 private fun status(state: UiState, local: LocalPhase, session: Boolean, userName: String, assistantName: String): Status = when {
     local == LocalPhase.Listening -> Status("Listening", "Say a command. Simple ones run on this phone.", "On phone", Phase.Listening, true)
     local == LocalPhase.Doing -> Status("Working", "Doing it on this phone.", "On phone", Phase.Connecting, true)
-    local == LocalPhase.Speaking -> Status("Speaking", "Answered on this phone.", "On phone", Phase.Speaking, true)
+    local == LocalPhase.Speaking -> Status("Speaking", "Tap the orb to interrupt.", "On phone", Phase.Speaking, true)
     state.phase == Phase.Connecting -> Status("Thinking", "Connecting to Gemini…", "Gemini", Phase.Connecting, true)
     state.phase == Phase.Listening && state.micActive -> Status("Listening", "Talk any time, in your language.", "Gemini", Phase.Listening, true)
     state.phase == Phase.Listening -> Status("Text chat", "Type below — mic is off. Tap the mic to talk.", "Text", Phase.Off, false)
-    state.phase == Phase.Speaking -> Status("Speaking", "Tap the orb to cut in.", "Gemini", Phase.Speaking, true)
+    state.phase == Phase.Speaking -> Status("Speaking", "Speak or tap the orb to interrupt.", "Gemini", Phase.Speaking, true)
     session && state.problem == null -> Status(
         "Active",
         "The screen stays on. Tap the mic or use the Home button for the next command.",
@@ -122,6 +122,9 @@ fun HomeScreen(
     favourites: List<LocalCommand> = emptyList(),
     userName: String = "",
     assistantName: String = Branding.ASSISTANT_NAME,
+    assistantCategory: app.shilex.android.data.AssistantCategory = app.shilex.android.data.AssistantCategory.Male,
+    avatarStyle: app.shilex.android.data.AvatarStyle = app.shilex.android.data.AvatarStyle.Orb,
+    avatarCharacterId: String? = null,
     busyCallState: BusyCallState = BusyCallState(),
     onTakeOverCall: () -> Unit = {},
     onEndBusyCall: () -> Unit = {},
@@ -158,7 +161,7 @@ fun HomeScreen(
             Pill(now.badge, if (now.live) Accent else Muted)
         }
 
-        // Hide the animated orb while the soft keyboard is open so typing and chat stay fully visible.
+        // Hide the animated orb/avatar while the soft keyboard is open so typing and chat stay fully visible.
         AnimatedVisibility(
             visible = !imeVisible,
             modifier = if (!hasChat) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth(),
@@ -169,22 +172,36 @@ fun HomeScreen(
                     .then(if (!hasChat) Modifier.fillMaxSize() else Modifier.padding(vertical = 8.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Orb(
-                    phase = now.orb,
-                    level = level,
-                    modifier = Modifier
-                        .size(if (hasChat) 116.dp else 220.dp)
-                        .testTag("jarvis_orb")
-                        .semantics { contentDescription = "$assistantName: ${now.title}" }
-                        .clickable(remember { MutableInteractionSource() }, indication = null) {
-                            when {
-                                state.phase == Phase.Off && localPhase == LocalPhase.Idle -> startListening()
-                                state.phase == Phase.Listening && !state.micActive -> startListening()
-                                state.phase == Phase.Speaking -> onInterrupt()
-                                else -> Unit
-                            }
-                        },
-                )
+                val orbModifier = Modifier
+                    .size(if (hasChat) 116.dp else 220.dp)
+                    .testTag("jarvis_orb")
+                    .semantics { contentDescription = "$assistantName: ${now.title}" }
+                    .clickable(remember { MutableInteractionSource() }, indication = null) {
+                        when {
+                            state.phase == Phase.Off && localPhase == LocalPhase.Idle -> startListening()
+                            state.phase == Phase.Listening && !state.micActive -> startListening()
+                            state.phase == Phase.Speaking || localPhase == LocalPhase.Speaking -> onInterrupt()
+                            else -> Unit
+                        }
+                    }
+                if (avatarStyle == app.shilex.android.data.AvatarStyle.Anime) {
+                    val lastAssistantReply = state.lines.lastOrNull { !it.fromUser }?.text.orEmpty()
+                    AnimeTalkingAvatar(
+                        category = assistantCategory,
+                        characterId = avatarCharacterId,
+                        phase = now.orb,
+                        level = level,
+                        latestReply = lastAssistantReply,
+                        contentDescription = "$assistantName: ${now.title}",
+                        modifier = orbModifier,
+                    )
+                } else {
+                    Orb(
+                        phase = now.orb,
+                        level = level,
+                        modifier = orbModifier,
+                    )
+                }
             }
         }
 
@@ -208,6 +225,31 @@ fun HomeScreen(
                 onEndCall = onEndBusyCall,
                 onDismissSummary = onDismissBusySummary,
             )
+            val deniedPerms by app.shilex.android.permissions.PermissionManager.permanentlyDenied.collectAsStateWithLifecycle()
+            if (deniedPerms.isNotEmpty()) {
+                val labels = app.shilex.android.permissions.PermissionManager.summarizedLabels(deniedPerms)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .testTag("permanently_denied_banner"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "$labels denied — allow in App Info if needed.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Muted,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    )
+                    TextButton(
+                        onClick = { app.shilex.android.permissions.PermissionManager.openAppInfo(context) },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("permanently_denied_app_info"),
+                    ) {
+                        Text("App Info")
+                    }
+                }
+            }
         }
 
         if (hasChat) {

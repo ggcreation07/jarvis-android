@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
@@ -160,6 +161,18 @@ object FloatingOrb {
             val state by session.state.collectAsStateWithLifecycle()
             val localPhase by local.phase.collectAsStateWithLifecycle()
             val level by session.level.collectAsStateWithLifecycle()
+            val prefs = androidx.compose.runtime.remember { Settings(context) }
+            var avatarStyle by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(prefs.avatarStyle) }
+            var assistantCategory by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(prefs.assistantCategory) }
+            var avatarCharacterId by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(prefs.activeAvatarCharacterId()) }
+            androidx.compose.runtime.DisposableEffect(prefs) {
+                val listener = prefs.watch {
+                    avatarStyle = prefs.avatarStyle
+                    assistantCategory = prefs.assistantCategory
+                    avatarCharacterId = prefs.activeAvatarCharacterId()
+                }
+                onDispose { prefs.unwatch(listener) }
+            }
             val phase = when {
                 state.phase != Phase.Off -> state.phase
                 localPhase == LocalPhase.Listening -> Phase.Listening
@@ -192,7 +205,19 @@ object FloatingOrb {
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    HomeAssistOrb(phase = phase, level = level, modifier = Modifier.fillMaxSize())
+                    if (avatarStyle == app.shilex.android.data.AvatarStyle.Anime) {
+                        val lastAssistantReply = state.lines.lastOrNull { !it.fromUser }?.text.orEmpty()
+                        app.shilex.android.ui.AnimeTalkingAvatar(
+                            category = assistantCategory,
+                            characterId = avatarCharacterId,
+                            phase = phase,
+                            level = level,
+                            latestReply = lastAssistantReply,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        HomeAssistOrb(phase = phase, level = level, modifier = Modifier.fillMaxSize())
+                    }
                 }
             }
         }

@@ -50,8 +50,8 @@ class Reminders(private val context: Context) {
         }
     }
 
-    internal fun fire(id: Long) {
-        val reminder = all().firstOrNull { it.id == id } ?: return
+    internal fun fire(id: Long): Reminder? {
+        val reminder = all().firstOrNull { it.id == id } ?: return null
         save(all().filterNot { it.id == id })
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
@@ -60,6 +60,14 @@ class Reminders(private val context: Context) {
         val open = PendingIntent.getActivity(
             context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
+        val speakAgain = PendingIntent.getBroadcast(
+            context,
+            (id.toInt() xor 0x5A5A),
+            Intent(context, ReminderReceiver::class.java)
+                .setAction(ACTION_SPEAK_AGAIN)
+                .putExtra(EXTRA_TEXT, reminder.text),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         val notification = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("${Branding.ASSISTANT_NAME} reminder")
@@ -67,12 +75,17 @@ class Reminders(private val context: Context) {
             .setStyle(NotificationCompat.BigTextStyle().bigText(reminder.text))
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .addAction(0, "Speak again", speakAgain)
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
         runCatching { manager.notify(id.toInt(), notification) }
             .onFailure { Diag.w("reminder: notification blocked") }
+        app.shilex.android.local.ActivityLog.add(
+            app.shilex.android.local.ActivityLog.Entry("Reminder", reminder.text, local = true),
+        )
         Diag.i("reminder: rang")
+        return reminder
     }
 
     private fun save(list: List<Reminder>) = prefs.edit().putString(KEY, ReminderRules.encode(list)).apply()
@@ -88,11 +101,22 @@ class Reminders(private val context: Context) {
         const val KEY = "list"
         const val CHANNEL = "reminders"
         const val EXTRA_ID = "id"
+        const val EXTRA_TEXT = "text"
+        const val ACTION_SPEAK_AGAIN = "app.shilex.android.REMINDER_SPEAK_AGAIN"
     }
 
     class ReminderReceiver : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            Reminders(context).fire(intent.getLongExtra(EXTRA_ID, -1))
+            if (intent.action == ACTION_SPEAK_AGAIN) {
+                val text = intent.getStringExtra(EXTRA_TEXT)?.trim().orEmpty()
+                if (text.isEmpty()) return
+                val result = goAsync()
+                ReminderSpeaker.speak(context, text, forceSpeak = true) { result.finish() }
+                return
+            }
+            val reminder = Reminders(context).fire(intent.getLongExtra(EXTRA_ID, -1)) ?: return
+            val result = goAsync()
+            ReminderSpeaker.speak(context, reminder.text) { result.finish() }
         }
     }
 

@@ -8,6 +8,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.lifecycle.Lifecycle
 import android.view.WindowManager
@@ -21,16 +22,27 @@ import app.shilex.android.assistant.AssistantViewModel
 import app.shilex.android.assistant.VoiceService
 import app.shilex.android.assistant.VoiceSession
 import app.shilex.android.orb.FloatingOrb
+import app.shilex.android.permissions.PermissionManager
 import app.shilex.android.ui.ShilexApp
 
 class MainActivity : ComponentActivity() {
     private val assistant: AssistantViewModel by viewModels()
 
+    private val runtimePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        PermissionManager.markAskedRuntime(this)
+        PermissionManager.refreshPermanentlyDenied(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent { ShilexApp(assistant) }
-        if (savedInstanceState == null) listenIfAsked(intent)
+        if (savedInstanceState == null) {
+            requestRuntimePermissionsOnLaunch()
+            listenIfAsked(intent)
+        }
         if (app.shilex.android.store.Store.ADS) {
             runCatching { app.shilex.android.store.Store.updateConsent(this) }
             watchForBreaks()
@@ -90,6 +102,21 @@ class MainActivity : ComponentActivity() {
         FloatingOrb.dismiss(this)
         // After a reboot or a kill, the wake-word listener comes back when the app is opened.
         if (VoiceService.wakeWordWanted(this)) VoiceService.start(this)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        PermissionManager.refreshPermanentlyDenied(this)
+    }
+
+    /** Immediately prompts the OS Allow/Deny pop-ups for normal runtime permissions (no explainer screen). */
+    private fun requestRuntimePermissionsOnLaunch() {
+        val toRequest = PermissionManager.requestableRuntimePermissions(this)
+        if (toRequest.isNotEmpty()) {
+            runtimePermissionLauncher.launch(toRequest.toTypedArray())
+        } else {
+            PermissionManager.refreshPermanentlyDenied(this)
+        }
     }
 
     // Leaving the screen no longer stops listening: VoiceService keeps the session going.

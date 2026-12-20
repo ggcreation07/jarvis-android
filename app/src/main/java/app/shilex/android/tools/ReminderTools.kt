@@ -17,8 +17,8 @@ object ReminderTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Sets a reminder: a notification on this phone at a time. Give either at or in_minutes.",
-            Schema.string("text", "What to remind about, short, in the user's words.", required = true),
+            "Sets a voice reminder: shows a notification AND speaks aloud why the reminder was set and what the user needs to do. Give either at or in_minutes.",
+            Schema.string("text", "What to remind about and what to do, clear and natural in the user's words.", required = true),
             Schema.string("at", "Local time: YYYY-MM-DDTHH:MM, or HH:MM for the next such time."),
             Schema.integer("in_minutes", "Minutes from now, for \"in 20 minutes\"."),
         )
@@ -36,7 +36,7 @@ object ReminderTools {
             val reminders = Reminders(host.context)
             reminders.add(text, due)
             val late = if (reminders.exact()) "" else " It may ring a few minutes late; exact alarms are off for ${Branding.ASSISTANT_NAME}."
-            return Results.done("Reminder set for ${ReminderRules.spoken(due)}.$late")
+            return Results.done("Reminder set for ${ReminderRules.spoken(due)}. It will show a notification and speak aloud what to do.$late")
         }
     }
 

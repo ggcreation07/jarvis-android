@@ -1,0 +1,210 @@
+package app.shilex.android.ui
+
+import app.shilex.android.assistant.Phase
+import app.shilex.android.data.AssistantCategory
+import app.shilex.android.data.AvatarStyle
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AnimeAvatarTest {
+    @Test
+    fun avatarStyleParsesIdsSafely() {
+        assertEquals(AvatarStyle.Anime, AvatarStyle.fromId("anime"))
+        assertEquals(AvatarStyle.Anime, AvatarStyle.fromId("ANIME"))
+        assertEquals(AvatarStyle.Orb, AvatarStyle.fromId("orb"))
+        assertEquals(AvatarStyle.Orb, AvatarStyle.fromId(null))
+        assertEquals(AvatarStyle.Orb, AvatarStyle.fromId("unknown"))
+    }
+
+    @Test
+    fun mouthClosesOutsideSpeakingPhase() {
+        assertEquals(0f, AnimeMouthSync.targetOpen(Phase.Off, 0.9f, 1.2f), 0.0001f)
+        assertEquals(0f, AnimeMouthSync.targetOpen(Phase.Listening, 0.8f, 1.2f), 0.0001f)
+        assertEquals(0f, AnimeMouthSync.targetOpen(Phase.Connecting, 0.5f, 1.2f), 0.0001f)
+    }
+
+    @Test
+    fun mouthAnimatesNaturallyDuringSpeaking() {
+        val samples = (0..20).map { i ->
+            AnimeMouthSync.targetOpen(Phase.Speaking, level = 0.6f, clockSeconds = i * 0.08f)
+        }
+        assertTrue(samples.all { it in 0f..1f })
+        assertTrue("Expected dynamic mouth opening variation while speaking", samples.max() - samples.min() > 0.25f)
+
+        // Local TTS fallback (level = 0f) should still move mouth smoothly.
+        val ttsSamples = (0..20).map { i ->
+            AnimeMouthSync.targetOpen(Phase.Speaking, level = 0f, clockSeconds = i * 0.08f)
+        }
+        assertTrue("Expected cadence animation even when amplitude is 0", ttsSamples.max() - ttsSamples.min() > 0.25f)
+    }
+
+    @Test
+    fun genderFramesAreDistinctClosedAndOpenPairs() {
+        val female = AnimeMouthSync.framesFor(AssistantCategory.Female)
+        val male = AnimeMouthSync.framesFor(AssistantCategory.Male)
+        assertNotEquals(female.first, female.second)
+        assertNotEquals(male.first, male.second)
+        assertNotEquals(female.first, male.first)
+        assertNotEquals(female.second, male.second)
+    }
+
+    @Test
+    fun homeAnimationSummaryShowsAnimeAvatarStatus() {
+        assertEquals(
+            "Female anime avatar active · Lip-sync on",
+            SettingsSummaryFormatter.homeAnimation(
+                overlayAllowed = true,
+                isDefaultAssistant = true,
+                isAnimeAvatar = true,
+                categoryLabel = "Female",
+            ),
+        )
+        assertEquals(
+            "Male anime avatar selected · Overlay off",
+            SettingsSummaryFormatter.homeAnimation(
+                overlayAllowed = false,
+                isDefaultAssistant = false,
+                isAnimeAvatar = true,
+                categoryLabel = "Male",
+            ),
+        )
+    }
+
+    @Test
+    fun idleMotionStaysAliveWhenNotSpeaking() {
+        val frames = (0..30).map { i ->
+            AnimeMouthSync.idleAndTalkMotion(
+                phase = Phase.Off,
+                clockSeconds = i * 0.2f,
+                voice = 0f,
+                mouthOpen = 0f,
+                energy = 0.28f,
+            )
+        }
+        val ySpan = frames.maxOf { it.shiftY } - frames.minOf { it.shiftY }
+        val tiltSpan = frames.maxOf { it.tiltDegrees } - frames.minOf { it.tiltDegrees }
+        val scaleSpan = frames.maxOf { it.scale } - frames.minOf { it.scale }
+        assertTrue("Expected gentle idle vertical breathing", ySpan > 2f)
+        assertTrue("Expected gentle idle head sway", tiltSpan > 1.5f)
+        assertTrue("Expected gentle idle scale breathing", scaleSpan > 0.01f)
+    }
+
+    @Test
+    fun chromaKeyRemovesNeonGreenAndPreservesCharacterColors() {
+        val neonGreen = 0xFF00FF00.toInt()
+        val nearGreen = 0xFF1CE822.toInt()
+        assertEquals(0, AnimeCutoutProcessor.chromaKeyPixel(neonGreen))
+        assertEquals(0, AnimeCutoutProcessor.chromaKeyPixel(nearGreen))
+
+        // Skin, dark hair, white shirt, glowing cyan headset/eyes, lavender hair, and navy jacket stay opaque.
+        val skin = 0xFFFBE2D0.toInt()
+        val darkHair = 0xFF2B282A.toInt()
+        val whiteShirt = 0xFFF4F6FA.toInt()
+        val cyanGlow = 0xFF38E8FF.toInt()
+        val pureCyan = 0xFF00FFFF.toInt()
+        val lavenderHair = 0xFFC5B4FF.toInt()
+        val navyJacket = 0xFF1E293B.toInt()
+        listOf(skin, darkHair, whiteShirt, cyanGlow, pureCyan, lavenderHair, navyJacket).forEach { color ->
+            val out = AnimeCutoutProcessor.chromaKeyPixel(color)
+            assertEquals("Expected opaque pixel preserved", 0xFF, (out ushr 24) and 0xFF)
+        }
+    }
+
+    @Test
+    fun emotionDetectorRecognizesHinglishEnglishAndEmojiMoods() {
+        assertEquals(AnimeEmotion.Crying, AnimeEmotionDetector.detect("Mujhe rona aa raha hai 😭", Phase.Speaking))
+        assertEquals(AnimeEmotion.Sad, AnimeEmotionDetector.detect("Sorry, main wo nahi kar paya 😔", Phase.Speaking))
+        assertEquals(AnimeEmotion.Funny, AnimeEmotionDetector.detect("Haha yeh mast joke tha 😂", Phase.Speaking))
+        assertEquals(AnimeEmotion.Happy, AnimeEmotionDetector.detect("Awesome! Badhai ho dost", Phase.Speaking))
+        assertEquals(AnimeEmotion.Surprised, AnimeEmotionDetector.detect("Wow sach me?! Kya baat hai", Phase.Speaking))
+        assertEquals(AnimeEmotion.Thinking, AnimeEmotionDetector.detect("", Phase.Connecting))
+        assertEquals(AnimeEmotion.Neutral, AnimeEmotionDetector.detect("Battery 75 percent hai.", Phase.Speaking))
+    }
+
+    @Test
+    fun blinkFramesAreDistinctAndBothGendersBlinkNaturally() {
+        val femaleBlink = AnimeMouthSync.blinkFrameFor(AssistantCategory.Female)
+        val maleBlink = AnimeMouthSync.blinkFrameFor(AssistantCategory.Male)
+        assertNotEquals(femaleBlink, maleBlink)
+        assertNotEquals(femaleBlink, AnimeMouthSync.framesFor(AssistantCategory.Female).first)
+        assertNotEquals(maleBlink, AnimeMouthSync.framesFor(AssistantCategory.Male).first)
+
+        val femaleMaxBlink = (0..60).maxOf {
+            AnimeMotionEngine.blinkAmount(it * 0.08f, AssistantCategory.Female, AnimeEmotion.Neutral, 0f)
+        }
+        val maleMaxBlink = (0..60).maxOf {
+            AnimeMotionEngine.blinkAmount(it * 0.08f, AssistantCategory.Male, AnimeEmotion.Neutral, 0f)
+        }
+        assertTrue("Expected female natural eye blink", femaleMaxBlink > 0.7f)
+        assertTrue("Expected male natural eye blink", maleMaxBlink > 0.7f)
+    }
+
+    @Test
+    fun femaleHairWavesMoreThanMaleAndPosesDifferByGender() {
+        val femaleWaveSpan = (0..40).map {
+            AnimeMotionEngine.hairWaveOffsetDp(0.85f, it * 0.1f, AssistantCategory.Female, AnimeEmotion.Neutral, 0.3f)
+        }.let { it.max() - it.min() }
+        val maleWaveSpan = (0..40).map {
+            AnimeMotionEngine.hairWaveOffsetDp(0.85f, it * 0.1f, AssistantCategory.Male, AnimeEmotion.Neutral, 0.3f)
+        }.let { it.max() - it.min() }
+        assertTrue("Expected flowing female hair breeze > male breeze", femaleWaveSpan > maleWaveSpan * 3f)
+
+        val femaleFunny = AnimeMotionEngine.pose(Phase.Speaking, AssistantCategory.Female, AnimeEmotion.Funny, 0.4f, 0.6f, 0.5f)
+        val maleFunny = AnimeMotionEngine.pose(Phase.Speaking, AssistantCategory.Male, AnimeEmotion.Funny, 0.4f, 0.6f, 0.5f)
+        assertTrue("Expected distinct gender wind strength", femaleFunny.hairWindStrength > maleFunny.hairWindStrength)
+    }
+
+    @Test
+    fun curvedBottomCutoutFadesSidesHigherThanCenter() {
+        val centerAlpha = AnimeCutoutProcessor.bottomFadeAlpha(xNorm = 0.5f, yNorm = 0.68f)
+        val leftSideAlpha = AnimeCutoutProcessor.bottomFadeAlpha(xNorm = 0.08f, yNorm = 0.68f)
+        val rightSideAlpha = AnimeCutoutProcessor.bottomFadeAlpha(xNorm = 0.92f, yNorm = 0.68f)
+
+        assertTrue("Expected center chest to stay more visible than left side ($centerAlpha vs $leftSideAlpha)", centerAlpha > leftSideAlpha + 0.25f)
+        assertTrue("Expected center chest to stay more visible than right side ($centerAlpha vs $rightSideAlpha)", centerAlpha > rightSideAlpha + 0.25f)
+        assertEquals(0f, AnimeCutoutProcessor.bottomFadeAlpha(xNorm = 0.5f, yNorm = 0.88f), 0.001f)
+        assertEquals(1f, AnimeCutoutProcessor.bottomFadeAlpha(xNorm = 0.5f, yNorm = 0.35f), 0.001f)
+    }
+
+    @Test
+    fun characterCatalogHasFourUniqueCharactersPerGender() {
+        val females = AnimeCharacterCatalog.forCategory(AssistantCategory.Female)
+        val males = AnimeCharacterCatalog.forCategory(AssistantCategory.Male)
+
+        assertEquals(4, females.size)
+        assertEquals(4, males.size)
+
+        val allIds = AnimeCharacterCatalog.all.map { it.id }.toSet()
+        assertEquals(8, allIds.size)
+
+        val allDrawables = AnimeCharacterCatalog.all.flatMap { listOf(it.idleRes, it.talkRes, it.blinkRes) }.toSet()
+        assertEquals("Expected all 24 frames (8 characters x 3) to be distinct", 24, allDrawables.size)
+
+        // Confirm diverse non-cyber styles exist for both genders.
+        assertTrue(females.count { it.styleTag != "Cyber" } >= 3)
+        assertTrue(males.count { it.styleTag != "Cyber" } >= 3)
+
+        // Unknown character IDs fall back gracefully to gender default.
+        assertEquals("f_cyber", AnimeCharacterCatalog.resolve(AssistantCategory.Female, "missing").id)
+        assertEquals("m_cyber", AnimeCharacterCatalog.resolve(AssistantCategory.Male, null).id)
+    }
+
+    @Test
+    fun neutralIdleBodyRemainsHorizontallyGrounded() {
+        listOf(AssistantCategory.Female, AssistantCategory.Male).forEach { category ->
+            (0..30).forEach { i ->
+                val p = AnimeMotionEngine.pose(
+                    phase = Phase.Off,
+                    category = category,
+                    emotion = AnimeEmotion.Neutral,
+                    clockSeconds = i * 0.25f,
+                    voice = 0f,
+                    mouthOpen = 0f,
+                )
+                assertEquals("Expected $category torso horizontally grounded in neutral idle", 0f, p.shiftX, 0.0001f)
+            }
+        }
+    }
+}

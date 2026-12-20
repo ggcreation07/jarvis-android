@@ -1,0 +1,200 @@
+package app.shilex.android.ui
+
+import androidx.annotation.DrawableRes
+import androidx.compose.ui.graphics.Color
+import app.shilex.android.R
+import app.shilex.android.data.AssistantCategory
+
+/** Normalized rectangle `[0f, 1f]` covering eyes and mouth for crisp pixel-locked overlays. */
+data class FaceOverlayRect(
+    val left: Float,
+    val right: Float,
+    val top: Float,
+    val bottom: Float,
+)
+
+/** Describes how outer hair strands sway while keeping face, shoulders, and outfit rock-steady. */
+enum class HairLayout {
+    /** Asymmetric flowing left hair with raised right sleeve/hand (Cyber Nova). */
+    CyberLeftFlow,
+    /** Symmetrical flowing hair flanking both sides of the face (Sakura, Mina, Astra). */
+    SymmetricLongHair,
+    /** Upper windswept left/right hair tufts above steady collar & jacket (all Male avatars). */
+    UpperHairTufts,
+}
+
+/** Complete catalog entry for one selectable glowing transparent anime avatar character. */
+data class AnimeCharacterSpec(
+    val id: String,
+    val category: AssistantCategory,
+    val name: String,
+    val styleTag: String,
+    @DrawableRes val idleRes: Int,
+    @DrawableRes val talkRes: Int,
+    @DrawableRes val blinkRes: Int,
+    val glowPrimary: Color,
+    val glowSecondary: Color,
+    val eyeY: Float,
+    val leftEyeX: Float,
+    val rightEyeX: Float,
+    val faceOverlay: FaceOverlayRect,
+    val hairLayout: HairLayout,
+)
+
+/**
+ * Curated roster of 4 Female and 4 Male youthful (~19-20yo) glowing transparent anime characters
+ * spanning diverse styles (Cyber, Classic, Street, Academy, Fantasy) — all pixel-locked with
+ * matching idle, talking, and blinking frames.
+ */
+object AnimeCharacterCatalog {
+    const val DEFAULT_FEMALE_ID = "f_cyber"
+    const val DEFAULT_MALE_ID = "m_cyber"
+
+    val all: List<AnimeCharacterSpec> = listOf(
+        // ── Female (4 distinct styles) ──
+        AnimeCharacterSpec(
+            id = "f_cyber",
+            category = AssistantCategory.Female,
+            name = "Nova",
+            styleTag = "Cyber",
+            idleRes = R.drawable.img_cyber_f_idle_1797774185172,
+            talkRes = R.drawable.img_cyber_f_talk_1797774210226,
+            blinkRes = R.drawable.img_cyber_f_blink_1797774209301,
+            glowPrimary = Color(0xFF38BDF8),
+            glowSecondary = Color(0xFFA78BFA),
+            eyeY = 0.31f,
+            leftEyeX = 0.51f,
+            rightEyeX = 0.63f,
+            faceOverlay = FaceOverlayRect(0.42f, 0.72f, 0.20f, 0.46f),
+            hairLayout = HairLayout.CyberLeftFlow,
+        ),
+        AnimeCharacterSpec(
+            id = "f_sakura",
+            category = AssistantCategory.Female,
+            name = "Sakura",
+            styleTag = "Classic",
+            idleRes = R.drawable.img_f_sakura_idle_1797774718759,
+            talkRes = R.drawable.img_f_sakura_talk_1797774772048,
+            blinkRes = R.drawable.img_f_sakura_blink_1797774772274,
+            glowPrimary = Color(0xFFF472B6),
+            glowSecondary = Color(0xFFFDBA74),
+            eyeY = 0.41f,
+            leftEyeX = 0.41f,
+            rightEyeX = 0.59f,
+            faceOverlay = FaceOverlayRect(0.30f, 0.70f, 0.28f, 0.60f),
+            hairLayout = HairLayout.SymmetricLongHair,
+        ),
+        AnimeCharacterSpec(
+            id = "f_cloud",
+            category = AssistantCategory.Female,
+            name = "Mina",
+            styleTag = "Street",
+            idleRes = R.drawable.img_f_cloud_idle_1797774720995,
+            talkRes = R.drawable.img_f_cloud_talk_1797774772696,
+            blinkRes = R.drawable.img_f_cloud_blink_1797774774256,
+            glowPrimary = Color(0xFF34D399),
+            glowSecondary = Color(0xFF67E8F9),
+            eyeY = 0.41f,
+            leftEyeX = 0.42f,
+            rightEyeX = 0.58f,
+            faceOverlay = FaceOverlayRect(0.31f, 0.69f, 0.29f, 0.60f),
+            hairLayout = HairLayout.SymmetricLongHair,
+        ),
+        AnimeCharacterSpec(
+            id = "f_star",
+            category = AssistantCategory.Female,
+            name = "Astra",
+            styleTag = "Fantasy",
+            idleRes = R.drawable.img_f_star_idle_1797774720810,
+            talkRes = R.drawable.img_f_star_talk_1797774770177,
+            blinkRes = R.drawable.img_f_star_blink_1797774779239,
+            glowPrimary = Color(0xFFFBBF24),
+            glowSecondary = Color(0xFFA78BFA),
+            eyeY = 0.39f,
+            leftEyeX = 0.42f,
+            rightEyeX = 0.58f,
+            faceOverlay = FaceOverlayRect(0.31f, 0.69f, 0.27f, 0.58f),
+            hairLayout = HairLayout.SymmetricLongHair,
+        ),
+
+        // ── Male (4 distinct styles) ──
+        AnimeCharacterSpec(
+            id = "m_cyber",
+            category = AssistantCategory.Male,
+            name = "Kai",
+            styleTag = "Cyber",
+            idleRes = R.drawable.img_cyber_m_idle_1797774187287,
+            talkRes = R.drawable.img_cyber_m_talk_1797774209971,
+            blinkRes = R.drawable.img_cyber_m_blink_1797774210195,
+            glowPrimary = Color(0xFF22D3EE),
+            glowSecondary = Color(0xFF60A5FA),
+            eyeY = 0.37f,
+            leftEyeX = 0.42f,
+            rightEyeX = 0.58f,
+            faceOverlay = FaceOverlayRect(0.34f, 0.66f, 0.26f, 0.56f),
+            hairLayout = HairLayout.UpperHairTufts,
+        ),
+        AnimeCharacterSpec(
+            id = "m_kaze",
+            category = AssistantCategory.Male,
+            name = "Kaze",
+            styleTag = "Street",
+            idleRes = R.drawable.img_m_kaze_idle_1797774746943,
+            talkRes = R.drawable.img_m_kaze_talk_1797774805007,
+            blinkRes = R.drawable.img_m_kaze_blink_1797774803384,
+            glowPrimary = Color(0xFF2DD4BF),
+            glowSecondary = Color(0xFF38BDF8),
+            eyeY = 0.38f,
+            leftEyeX = 0.43f,
+            rightEyeX = 0.57f,
+            faceOverlay = FaceOverlayRect(0.33f, 0.67f, 0.27f, 0.58f),
+            hairLayout = HairLayout.UpperHairTufts,
+        ),
+        AnimeCharacterSpec(
+            id = "m_haru",
+            category = AssistantCategory.Male,
+            name = "Haru",
+            styleTag = "Academy",
+            idleRes = R.drawable.img_m_haru_idle_1797774745872,
+            talkRes = R.drawable.img_m_haru_talk_1797774805155,
+            blinkRes = R.drawable.img_m_haru_blink_1797774805207,
+            glowPrimary = Color(0xFF60A5FA),
+            glowSecondary = Color(0xFFFCD34D),
+            eyeY = 0.41f,
+            leftEyeX = 0.44f,
+            rightEyeX = 0.56f,
+            faceOverlay = FaceOverlayRect(0.34f, 0.66f, 0.30f, 0.60f),
+            hairLayout = HairLayout.UpperHairTufts,
+        ),
+        AnimeCharacterSpec(
+            id = "m_ren",
+            category = AssistantCategory.Male,
+            name = "Ren",
+            styleTag = "Fantasy",
+            idleRes = R.drawable.img_m_ren_idle_1797774747500,
+            talkRes = R.drawable.img_m_ren_talk_1797774804440,
+            blinkRes = R.drawable.img_m_ren_blink_1797774804509,
+            glowPrimary = Color(0xFF818CF8),
+            glowSecondary = Color(0xFFCBD5E1),
+            eyeY = 0.39f,
+            leftEyeX = 0.42f,
+            rightEyeX = 0.58f,
+            faceOverlay = FaceOverlayRect(0.33f, 0.67f, 0.28f, 0.58f),
+            hairLayout = HairLayout.UpperHairTufts,
+        ),
+    )
+
+    fun defaultIdFor(category: AssistantCategory): String =
+        if (category == AssistantCategory.Female) DEFAULT_FEMALE_ID else DEFAULT_MALE_ID
+
+    fun forCategory(category: AssistantCategory): List<AnimeCharacterSpec> =
+        all.filter { it.category == category }
+
+    fun resolve(category: AssistantCategory, characterId: String?): AnimeCharacterSpec {
+        val options = forCategory(category)
+        if (!characterId.isNullOrBlank()) {
+            options.firstOrNull { it.id.equals(characterId.trim(), ignoreCase = true) }?.let { return it }
+        }
+        return options.first()
+    }
+}

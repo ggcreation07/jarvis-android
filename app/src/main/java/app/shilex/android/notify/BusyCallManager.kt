@@ -14,6 +14,8 @@ import app.shilex.android.data.Network
 import app.shilex.android.data.Settings
 import app.shilex.android.local.ActivityLog
 import app.shilex.android.local.LocalTurn
+import app.shilex.android.memory.CallMemory
+import app.shilex.android.memory.MemoryStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,19 +47,50 @@ data class BusyCallState(
  */
 object BusyCallManager {
     private const val AUTO_ANSWER_DELAY_MS = 2_500L
-    private const val REENGAGE_SPEAKER_DELAY_MS = 900L
+    private val SPEAKER_REENGAGE_DELAYS_MS = longArrayOf(600L, 1_600L, 2_800L)
     private const val OFFLINE_SPEAK_DELAY_MS = 1_100L
 
     private val main = Handler(Looper.getMainLooper())
     private val lock = Any()
     private var pendingAutoHandle: Runnable? = null
     private var pendingSpeakGreeting: Runnable? = null
+    private val pendingSpeakerReengages = mutableListOf<Runnable>()
     private var currentCallerLines = mutableListOf<String>()
     private var currentAssistantLines = mutableListOf<String>()
     private var handledOnlineAi = false
 
     private val _state = MutableStateFlow(BusyCallState())
     val state: StateFlow<BusyCallState> = _state.asStateFlow()
+
+    /** Restores the most recent persisted busy call summary after app restart. */
+    fun hydrate(context: Context) {
+        if (_state.value.lastRecord != null) return
+        val latest = runCatching { MemoryStore(context.applicationContext).busyCalls().lastOrNull() }.getOrNull() ?: return
+        _state.update {
+            if (it.lastRecord != null) it
+            else it.copy(lastRecord = BusyCallRecord(latest.callerName, latest.summary, latest.atMillis))
+        }
+    }
+
+    private fun scheduleSpeakerReengage(appCtx: Context) {
+        cancelSpeakerReengages()
+        synchronized(lock) {
+            SPEAKER_REENGAGE_DELAYS_MS.forEach { delayMs ->
+                val task = Runnable {
+                    if (isHandlingCall) CallAudioBridge.engageSpeakerphone(appCtx)
+                }
+                pendingSpeakerReengages.add(task)
+                main.postDelayed(task, delayMs)
+            }
+        }
+    }
+
+    private fun cancelSpeakerReengages() {
+        synchronized(lock) {
+            pendingSpeakerReengages.forEach(main::removeCallbacks)
+            pendingSpeakerReengages.clear()
+        }
+    }
 
     val isHandlingCall: Boolean
         get() = _state.value.active
@@ -125,19 +158,20 @@ object BusyCallManager {
             handledOnlineAi = useLiveAi
         }
 
+        val externalHeadset = CallAudioBridge.isExternalOutputActive(appCtx)
+        val statusText = CallAudioBridge.buildStatusText(caller, useLiveAi, externalHeadset)
+
         _state.update {
             it.copy(
                 active = true,
                 callerName = caller,
-                statusText = if (useLiveAi) "Talking to $caller on speakerphone" else "Speaking busy message to $caller",
+                statusText = statusText,
                 callerMessages = emptyList(),
             )
         }
 
         CallAudioBridge.engageSpeakerphone(appCtx)
-        main.postDelayed({
-            if (isHandlingCall) CallAudioBridge.engageSpeakerphone(appCtx)
-        }, REENGAGE_SPEAKER_DELAY_MS)
+        scheduleSpeakerReengage(appCtx)
 
         return if (useLiveAi) {
             main.post {
@@ -150,7 +184,8 @@ object BusyCallManager {
                 )
             }
             val verb = if (settings.assistantCategory == AssistantCategory.Female) "rahi" else "raha"
-            IncomingMonitor.CallOutcome.Done("Call utha liya hai, main $caller se speakerphone par baat kar $verb hoon.")
+            val note = if (externalHeadset) " Headset disconnect kar dein taaki caller ko speaker ki awaaz jaye." else ""
+            IncomingMonitor.CallOutcome.Done("Call utha liya hai, main $caller se speakerphone par baat kar $verb hoon.$note")
         } else {
             val greeting = CallAudioBridge.busyGreetingText(
                 assistantName = settings.assistantName,
@@ -164,7 +199,7 @@ object BusyCallManager {
                 val task = Runnable {
                     if (isHandlingCall) {
                         CallAudioBridge.engageSpeakerphone(appCtx)
-                        LocalTurn.get(appCtx).speak(greeting)
+                        LocalTurn.get(appCtx).speakLoud(greeting)
                     }
                 }
                 pendingSpeakGreeting = task
@@ -180,9 +215,7 @@ object BusyCallManager {
         if (!isHandlingCall) return
         val appCtx = context.applicationContext
         CallAudioBridge.engageSpeakerphone(appCtx)
-        main.postDelayed({
-            if (isHandlingCall) CallAudioBridge.engageSpeakerphone(appCtx)
-        }, REENGAGE_SPEAKER_DELAY_MS)
+        scheduleSpeakerReengage(appCtx)
     }
 
     fun recordSpokenLine(fromCaller: Boolean, text: String) {
@@ -223,11 +256,14 @@ object BusyCallManager {
     private fun finishInternal(context: Context, reasonLabel: String?, announceSummary: Boolean) {
         val caller = _state.value.callerName.ifBlank { "Caller" }
         val callerLines: List<String>
+        val assistantLines: List<String>
         val usedAi: Boolean
+        cancelSpeakerReengages()
         synchronized(lock) {
             pendingSpeakGreeting?.let(main::removeCallbacks)
             pendingSpeakGreeting = null
             callerLines = currentCallerLines.toList()
+            assistantLines = currentAssistantLines.toList()
             usedAi = handledOnlineAi
             currentCallerLines.clear()
             currentAssistantLines.clear()
@@ -239,12 +275,26 @@ object BusyCallManager {
         }
         CallAudioBridge.restore(context)
 
+        val nowMs = System.currentTimeMillis()
         val summary = buildSummary(caller, callerLines, usedAi, reasonLabel)
         val record = BusyCallRecord(
             callerName = caller,
             summary = summary,
-            atMillis = System.currentTimeMillis(),
+            atMillis = nowMs,
         )
+        runCatching {
+            MemoryStore(context.applicationContext).addBusyCall(
+                CallMemory(
+                    callerName = caller,
+                    summary = summary,
+                    callerLines = callerLines,
+                    assistantLines = assistantLines,
+                    atMillis = nowMs,
+                    usedAi = usedAi,
+                    seenByOwner = false,
+                ),
+            )
+        }
         _state.update {
             it.copy(
                 active = false,
@@ -255,7 +305,7 @@ object BusyCallManager {
             )
         }
         ActivityLog.add(ActivityLog.Entry("Busy call: $caller", summary, local = !usedAi))
-        Diag.i("busy-call: finished ($caller, callerLines=${callerLines.size})")
+        Diag.i("busy-call: finished ($caller, callerLines=${callerLines.size}, saved=true)")
 
         if (announceSummary && callerLines.isNotEmpty()) {
             val spoken = "$caller ne call par kaha: ${callerLines.joinToString(". ")}"

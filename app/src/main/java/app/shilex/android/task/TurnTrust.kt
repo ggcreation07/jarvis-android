@@ -35,7 +35,7 @@ class TurnTrust {
 
         /** Tools whose results include another app's screen text or other people's notifications. */
         val READS_OUTSIDE_TEXT = setOf(
-            "ui_read", "ui_see", "ui_click", "ui_long_press", "ui_tap_seen", "ui_type", "ui_scroll", "ui_swipe", "ui_key",
+            "ui_read", "ui_see", "screen_share", "ui_click", "ui_long_press", "ui_tap_seen", "ui_type", "ui_scroll", "ui_swipe", "ui_key",
             "open_app", "book_tickets", "notifications_check", "hand_to_user", "calendar_list",
         )
     }

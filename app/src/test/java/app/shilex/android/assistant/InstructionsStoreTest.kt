@@ -27,6 +27,7 @@ class InstructionsStoreTest {
         if ("ui_see" in built) {
             assertTrue("ui_long_press" in built)
             assertTrue("ui_swipe" in built)
+            assertTrue("screen_share" in built)
             assertTrue("Switch accounts" in built)
             assertTrue("Instagram" in built)
         }
@@ -34,6 +35,7 @@ class InstructionsStoreTest {
         assertFalse("ui_long_press" in play)
         assertFalse("ui_swipe" in play)
         assertFalse("ui_click" in play)
+        assertFalse("screen_share" in play)
         assertTrue("show numbers" in play)
     }
 

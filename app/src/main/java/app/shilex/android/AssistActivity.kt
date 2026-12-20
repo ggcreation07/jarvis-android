@@ -243,11 +243,36 @@ private fun AssistBottomDock(
                     contentAlignment = Alignment.Center,
                 ) {
                     val orbSize = minOf(maxWidth, 240.dp)
-                    HomeAssistOrb(
-                        phase = phase,
-                        level = level,
-                        modifier = Modifier.size(orbSize).aspectRatio(1f),
-                    )
+                    val prefs = remember { app.shilex.android.data.Settings(context) }
+                    var avatarStyle by remember { mutableStateOf(prefs.avatarStyle) }
+                    var assistantCategory by remember { mutableStateOf(prefs.assistantCategory) }
+                    var avatarCharacterId by remember { mutableStateOf(prefs.activeAvatarCharacterId()) }
+                    androidx.compose.runtime.DisposableEffect(prefs) {
+                        val listener = prefs.watch {
+                            avatarStyle = prefs.avatarStyle
+                            assistantCategory = prefs.assistantCategory
+                            avatarCharacterId = prefs.activeAvatarCharacterId()
+                        }
+                        onDispose { prefs.unwatch(listener) }
+                    }
+                    if (avatarStyle == app.shilex.android.data.AvatarStyle.Anime) {
+                        val lastAssistantReply = state.lines.lastOrNull { !it.fromUser }?.text.orEmpty()
+                        app.shilex.android.ui.AnimeTalkingAvatar(
+                            category = assistantCategory,
+                            characterId = avatarCharacterId,
+                            phase = phase,
+                            level = level,
+                            latestReply = lastAssistantReply,
+                            contentDescription = "${Branding.ASSISTANT_NAME}: $statusText",
+                            modifier = Modifier.size(orbSize).aspectRatio(1f),
+                        )
+                    } else {
+                        HomeAssistOrb(
+                            phase = phase,
+                            level = level,
+                            modifier = Modifier.size(orbSize).aspectRatio(1f),
+                        )
+                    }
                 }
             }
 

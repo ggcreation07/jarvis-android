@@ -31,16 +31,26 @@ object CommsTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Places a phone call directly to a contact or number. " +
+            "Places a phone call directly to a normal contact or number (never emergency or sensitive services like police, ambulance, fire, or helplines). " +
                 "On a locked phone, only call with confirmed=true after the user said yes.",
             *who,
             Schema.boolean("confirmed", "Locked phone only: true once the user clearly said yes to \"Call <name>?\"."),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
+            val rawName = args.text("name")
+            val rawNumber = args.text("number")
+            if (EmergencyCallGuard.isBlocked(host.context, rawName, rawNumber)) {
+                Diag.w("tool: blocked emergency/sensitive call request")
+                return Results.failed("blocked_sensitive_call", EmergencyCallGuard.REFUSAL_MESSAGE)
+            }
             val to = when (val r = Recipients.resolve(args, host, "call")) {
                 is Recipients.Result.Found -> r
                 is Recipients.Result.Answer -> return r.json
+            }
+            if (EmergencyCallGuard.isBlocked(host.context, to.name, to.number)) {
+                Diag.w("tool: blocked emergency/sensitive resolved call")
+                return Results.failed("blocked_sensitive_call", EmergencyCallGuard.REFUSAL_MESSAGE)
             }
             if (LockedUse.locked(host.context)) return lockedCall(to, args.optBoolean("confirmed"), host)
             if (!host.hasPermission(Manifest.permission.CALL_PHONE)) {
@@ -61,6 +71,10 @@ object CommsTools {
      * nothing about who is asking, so the confirmation is always asked, never assumed).
      */
     private fun lockedCall(to: Recipients.Result.Found, confirmed: Boolean, host: ToolHost): JSONObject {
+        if (EmergencyCallGuard.isBlocked(host.context, to.name, to.number)) {
+            Diag.w("tool: blocked emergency/sensitive lock-screen call")
+            return Results.failed("blocked_sensitive_call", EmergencyCallGuard.REFUSAL_MESSAGE)
+        }
         if (!Settings(host.context).lockScreenUse) return Results.failed("locked", LockedUse.TOOL_REFUSAL)
         val now = android.os.SystemClock.elapsedRealtime()
         // The phone, not the model, makes sure "Call <name>?" was asked for this number just before.

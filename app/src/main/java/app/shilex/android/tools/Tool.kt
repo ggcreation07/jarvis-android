@@ -47,6 +47,14 @@ interface ToolHost {
      * words in this turn explicitly asked to send a message and this tap is a direct Send button.
      */
     fun autoSendApproval(gateKey: String, label: String, viewId: String): app.shilex.android.control.ActionGate.Approval? = null
+
+    /** Starts or stops continuous live screen-frame streaming to the active Gemini Live session. */
+    fun setScreenSharing(enabled: Boolean): app.shilex.android.control.ScreenShareOutcome =
+        app.shilex.android.control.ScreenShareOutcome(
+            ok = false,
+            code = "unavailable",
+            message = "Live screen sharing is not available right now.",
+        )
 }
 
 /** Tool results the model reads. `status` is always one of these words. */

@@ -29,6 +29,7 @@ import app.shilex.android.R
 import app.shilex.android.control.ActionGate
 import app.shilex.android.control.ControlService
 import app.shilex.android.control.LockedUse
+import app.shilex.android.control.ScreenShareOutcome
 import app.shilex.android.control.SendIntent
 import app.shilex.android.live.FunctionCall
 import app.shilex.android.live.FunctionResult
@@ -80,6 +81,9 @@ class ToolRunner(
     private val onScreen: () -> Boolean,
     private val note: (String) -> Unit,
     private val endSoon: () -> Unit,
+    private val onScreenShare: (Boolean) -> ScreenShareOutcome = {
+        ScreenShareOutcome(false, "unavailable", "Live screen sharing is not available right now.")
+    },
 ) : ToolHost {
     private val tools = (
         CommsTools.all() + ClockTools.all() + ReminderTools.all() + MediaTools.all() + InfoTools.all() +
@@ -311,6 +315,8 @@ class ToolRunner(
         if (!SendIntent.mayAutoSend(turnUserText.toString(), label, effectiveViewId)) return null
         return ActionGate.grant(gateKey, android.os.SystemClock.elapsedRealtime())
     }
+
+    override fun setScreenSharing(enabled: Boolean): ScreenShareOutcome = onScreenShare(enabled)
 
     private fun userAuthorizedSendTool(tool: String): Boolean =
         tool in MESSAGE_SEND_TOOLS && SendIntent.userAskedToSend(turnUserText.toString())

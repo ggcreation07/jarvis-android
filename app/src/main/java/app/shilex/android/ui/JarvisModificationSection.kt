@@ -46,6 +46,22 @@ fun JarvisModificationSection(assistant: AssistantViewModel) {
     val savedCategory by assistant.assistantCategory.collectAsStateWithLifecycle()
     val savedName by assistant.assistantName.collectAsStateWithLifecycle()
     val savedVoice by assistant.assistantVoice.collectAsStateWithLifecycle()
+    FolderSection(
+        title = "Jarvis modifications",
+        summary = "${savedCategory.label} · $savedName · $savedVoice",
+        initiallyExpanded = false,
+        testTag = "folder_jarvis_modifications",
+    ) {
+        JarvisModificationContent(assistant)
+    }
+}
+
+/** Inline content for Jarvis modifications (category, name, voice, active behaviour). */
+@Composable
+internal fun JarvisModificationContent(assistant: AssistantViewModel) {
+    val savedCategory by assistant.assistantCategory.collectAsStateWithLifecycle()
+    val savedName by assistant.assistantName.collectAsStateWithLifecycle()
+    val savedVoice by assistant.assistantVoice.collectAsStateWithLifecycle()
     val keyboard = LocalSoftwareKeyboardController.current
 
     var draftName by remember(savedName) { mutableStateOf(savedName) }
@@ -75,16 +91,10 @@ fun JarvisModificationSection(assistant: AssistantViewModel) {
         justSaved = true
     }
 
-    FolderSection(
-        title = "Jarvis modifications",
-        summary = "${savedCategory.label} · $savedName · $savedVoice",
-        initiallyExpanded = false,
-        testTag = "folder_jarvis_modifications",
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Column(
-            Modifier.fillMaxWidth().padding(vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Category", style = MaterialTheme.typography.titleMedium)
                 Text(
@@ -243,11 +253,20 @@ fun JarvisModificationSection(assistant: AssistantViewModel) {
                 }
             }
 
+            val avatarStyle by assistant.avatarStyle.collectAsStateWithLifecycle()
+            val avatarCharacterId by assistant.avatarCharacterId.collectAsStateWithLifecycle()
+            AvatarStylePicker(
+                selectedStyle = avatarStyle,
+                category = savedCategory,
+                selectedCharacterId = avatarCharacterId,
+                onSelect = assistant::setAvatarStyle,
+                onSelectCharacter = assistant::setAvatarCharacter,
+            )
+
             InfoRow(
                 "Active behaviour",
                 "${savedCategory.behaviourSummary}. $savedName replies in ${savedCategory.label.lowercase()} persona " +
                     "using ${AssistantCatalog.describeVoice(savedVoice)} voice.",
             )
         }
-    }
 }

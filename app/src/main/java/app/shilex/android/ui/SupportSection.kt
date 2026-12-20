@@ -35,21 +35,26 @@ object Support {
 fun SupportSection(assistantName: String = Branding.ASSISTANT_NAME) {
     // GitHub APK only: Play doesn't allow pointing to payments outside Google Play billing.
     if (Support.UPI_ID.isBlank() || app.shilex.android.store.Store.ADS) return
-    val context = LocalContext.current
     FolderSection(
         title = "Support $assistantName",
         summary = "Optional UPI contribution",
         testTag = "folder_support",
     ) {
-        InfoRow(
-            "Free, open source, no ads, no tracking",
-            "If $assistantName helps you, you can support its development by UPI. Any amount, totally optional.",
-        )
-        InfoRow("UPI", Support.UPI_ID) {
-            Row {
-                TextButton(onClick = { copy(context, Support.UPI_ID) }) { Text("Copy") }
-                TextButton(onClick = { pay(context) }) { Text("Pay") }
-            }
+        SupportContent(assistantName)
+    }
+}
+
+@Composable
+internal fun SupportContent(assistantName: String = Branding.ASSISTANT_NAME) {
+    val context = LocalContext.current
+    InfoRow(
+        "Free, open source, no ads, no tracking",
+        "If $assistantName helps you, you can support its development by UPI. Any amount, totally optional.",
+    )
+    InfoRow("UPI", Support.UPI_ID) {
+        Row {
+            TextButton(onClick = { copy(context, Support.UPI_ID) }) { Text("Copy") }
+            TextButton(onClick = { pay(context) }) { Text("Pay") }
         }
     }
 }

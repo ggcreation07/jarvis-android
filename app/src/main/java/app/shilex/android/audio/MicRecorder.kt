@@ -32,14 +32,20 @@ class MicRecorder(
 
     /** Callers check the RECORD_AUDIO permission first. Returns false if the mic is busy. */
     @SuppressLint("MissingPermission")
-    fun start(): Boolean {
+    fun start(duringCall: Boolean = false): Boolean {
         if (running) return true
         val rate = LiveProtocol.INPUT_SAMPLE_RATE
         val chunkBytes = rate / 10 * 2
         val minBuffer = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val bufferSize = maxOf(minBuffer, chunkBytes * 4)
         val noiseCancel = Settings(context).noiseCancellation
-        val sources = if (noiseCancel) NOISE_CANCEL_SOURCES else PLAIN_SOURCES
+        // During an active cellular call, avoid VOICE_COMMUNICATION first because it can compete
+        // with or mute the telephony call's uplink microphone HAL on many OEM Android phones.
+        val sources = when {
+            duringCall -> CALL_SOURCES
+            noiseCancel -> NOISE_CANCEL_SOURCES
+            else -> PLAIN_SOURCES
+        }
         var record: AudioRecord? = null
         var chosenSource = -1
         for (source in sources) {
@@ -64,18 +70,18 @@ class MicRecorder(
             return false
         }
         val echo = runCatching {
-            if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(record.audioSessionId) else null
+            if (!duringCall && AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(record.audioSessionId) else null
         }.getOrNull()
         val noise = runCatching {
-            if (noiseCancel && NoiseSuppressor.isAvailable()) NoiseSuppressor.create(record.audioSessionId) else null
+            if (noiseCancel && !duringCall && NoiseSuppressor.isAvailable()) NoiseSuppressor.create(record.audioSessionId) else null
         }.getOrNull()
         val agc = runCatching {
-            if (noiseCancel && AutomaticGainControl.isAvailable()) AutomaticGainControl.create(record.audioSessionId) else null
+            if (noiseCancel && !duringCall && AutomaticGainControl.isAvailable()) AutomaticGainControl.create(record.audioSessionId) else null
         }.getOrNull()
         val effects = listOfNotNull(echo, noise, agc).onEach { runCatching { it.enabled = true } }
         val hw = inspectHardware(context)
         Diag.i(
-            "mic: started (source=$chosenSource, builtInMics=${hw.builtInMicCount}, dualMic=${hw.hasDualMic}, " +
+            "mic: started (duringCall=$duringCall, source=$chosenSource, builtInMics=${hw.builtInMicCount}, dualMic=${hw.hasDualMic}, " +
                 "echo=${echo != null}, noise=${noise != null}, agc=${agc != null})",
         )
 
@@ -137,6 +143,12 @@ class MicRecorder(
             MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
             MediaRecorder.AudioSource.MIC,
+        )
+
+        internal val CALL_SOURCES = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
         )
 
         internal val PLAIN_SOURCES = intArrayOf(

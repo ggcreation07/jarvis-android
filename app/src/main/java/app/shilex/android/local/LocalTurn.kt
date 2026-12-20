@@ -154,6 +154,12 @@ class LocalTurn private constructor(private val context: Context) {
         voice.notice(text)
     }
 
+    /** Says [text] at max loudspeaker volume via USAGE_MEDIA (busy-call speakerphone greeting). */
+    fun speakLoud(text: String) {
+        main.removeCallbacksAndMessages(SHUTDOWN)
+        voice.noticeLoud(text)
+    }
+
     /** Ends an active local listening/speaking turn. */
     fun stop() {
         if (!active) return

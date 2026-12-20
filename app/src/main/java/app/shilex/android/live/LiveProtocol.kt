@@ -59,14 +59,16 @@ object LiveProtocol {
             .put("contextWindowCompression", JSONObject().put("slidingWindow", JSONObject()))
             .put(
                 "realtimeInputConfig",
-                JSONObject().put(
-                    "automaticActivityDetection",
-                    // A quiet or distant voice (the user can't lean in) lost its first words at the
-                    // default sensitivity: "torch off, then what time is it" arrived as "then what time is it".
-                    JSONObject().put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
-                        .put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
-                        .put("prefixPaddingMs", 300).put("silenceDurationMs", 2000),
-                ),
+                JSONObject()
+                    .put("activityHandling", "START_OF_ACTIVITY_INTERRUPTS")
+                    .put(
+                        "automaticActivityDetection",
+                        // A quiet or distant voice (the user can't lean in) lost its first words at the
+                        // default sensitivity: "torch off, then what time is it" arrived as "then what time is it".
+                        JSONObject().put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                            .put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
+                            .put("prefixPaddingMs", 300).put("silenceDurationMs", 2000),
+                    ),
             )
         return JSONObject().put("setup", body).toString()
     }
@@ -76,6 +78,14 @@ object LiveProtocol {
             .put("data", Base64.getEncoder().encodeToString(pcm))
             .put("mimeType", "audio/pcm;rate=$INPUT_SAMPLE_RATE")
         return JSONObject().put("realtimeInput", JSONObject().put("audio", audio)).toString()
+    }
+
+    /** One live screen frame (JPEG) sent over Gemini Live realtimeInput.video. */
+    fun videoMessage(jpeg: ByteArray): String {
+        val video = JSONObject()
+            .put("data", Base64.getEncoder().encodeToString(jpeg))
+            .put("mimeType", "image/jpeg")
+        return JSONObject().put("realtimeInput", JSONObject().put("video", video)).toString()
     }
 
     /** Words the user already said, heard by the phone's own recogniser. */

@@ -41,6 +41,30 @@ class Settings(context: Context) {
             prefs.edit().putString("voice", valid).apply()
         }
 
+    /** Visual assistant avatar shown on Home and in the floating Home-button overlay. */
+    var avatarStyle: AvatarStyle
+        get() = AvatarStyle.fromId(prefs.getString("avatar_style", null))
+        set(value) = prefs.edit().putString("avatar_style", value.id).apply()
+
+    /** Selected Female anime character ID (e.g. f_cyber, f_sakura, f_cloud, f_star). */
+    var femaleAvatarId: String
+        get() = prefs.getString("avatar_char_female", null)?.takeIf { it.isNotBlank() } ?: "f_cyber"
+        set(value) = prefs.edit().putString("avatar_char_female", value).apply()
+
+    /** Selected Male anime character ID (e.g. m_cyber, m_kaze, m_haru, m_ren). */
+    var maleAvatarId: String
+        get() = prefs.getString("avatar_char_male", null)?.takeIf { it.isNotBlank() } ?: "m_cyber"
+        set(value) = prefs.edit().putString("avatar_char_male", value).apply()
+
+    /** Selected anime character ID for the active [assistantCategory]. */
+    fun activeAvatarCharacterId(category: AssistantCategory = assistantCategory): String =
+        if (category == AssistantCategory.Female) femaleAvatarId else maleAvatarId
+
+    /** Saves the selected anime character ID for its matching [category]. */
+    fun setActiveAvatarCharacterId(id: String, category: AssistantCategory = assistantCategory) {
+        if (category == AssistantCategory.Female) femaleAvatarId = id else maleAvatarId = id
+    }
+
     /** "auto", "hinglish" or a language code (assistant/Languages), as on desktop. Old values
      *  "english"/"hindi" read as "en"/"hi"; unknown ones as "auto". */
     var replyLanguage: String
@@ -200,5 +224,16 @@ class Settings(context: Context) {
     companion object {
         const val DEFAULT_MODEL = "gemini-3.1-flash-live-preview"
         const val DEFAULT_BUSY_REASON = "abhi busy hain"
+    }
+}
+
+/** Visual style for the floating & in-app assistant animation. */
+enum class AvatarStyle(val id: String, val label: String) {
+    Orb("orb", "4:4 Animated Orb"),
+    Anime("anime", "Anime Avatar");
+
+    companion object {
+        fun fromId(id: String?): AvatarStyle =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: Orb
     }
 }

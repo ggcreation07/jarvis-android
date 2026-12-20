@@ -50,9 +50,28 @@ private val QUICK_BUSY_REASONS = listOf(
 )
 
 /** Settings → Busy call assistant folder: speakerphone call answering & message-taking when user is busy. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BusyCallSection(assistant: AssistantViewModel, assistantName: String) {
+    val busyMode by assistant.busyCallMode.collectAsStateWithLifecycle()
+    val autoAnswer by assistant.busyAutoAnswer.collectAsStateWithLifecycle()
+    val summary = when {
+        busyMode && autoAnswer -> "On · Auto-answer (Saved)"
+        busyMode -> "On · Voice command"
+        else -> "Off"
+    }
+    FolderSection(
+        title = "Busy call assistant",
+        summary = summary,
+        testTag = "folder_busy_call",
+    ) {
+        BusyCallContent(assistant, assistantName)
+    }
+}
+
+/** Inline content for Busy call assistant settings. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun BusyCallContent(assistant: AssistantViewModel, assistantName: String) {
     val context = LocalContext.current
     val busyMode by assistant.busyCallMode.collectAsStateWithLifecycle()
     val autoAnswer by assistant.busyAutoAnswer.collectAsStateWithLifecycle()
@@ -91,21 +110,10 @@ fun BusyCallSection(assistant: AssistantViewModel, assistantName: String) {
         justSaved = true
     }
 
-    val summary = when {
-        busyMode && autoAnswer -> "On · Auto-answer (Saved)"
-        busyMode -> "On · Voice command"
-        else -> "Off"
-    }
-
-    FolderSection(
-        title = "Busy call assistant",
-        summary = summary,
-        testTag = "folder_busy_call",
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(
-            Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
             SwitchRow(
                 "Talk on calls when I'm busy",
                 "$assistantName answers calls over speakerphone on your behalf, tells the caller you're busy, and takes a brief message.",
@@ -197,5 +205,4 @@ fun BusyCallSection(assistant: AssistantViewModel, assistantName: String) {
                     "Speakerphone lets $assistantName hear and reply to callers; enable Phone & Microphone permissions for best results.",
             )
         }
-    }
 }

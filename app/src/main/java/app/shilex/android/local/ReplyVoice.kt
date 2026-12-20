@@ -37,13 +37,27 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
                 override fun onStart(utteranceId: String?) = SelfVoice.started()
                 override fun onDone(utteranceId: String?) {
                     SelfVoice.ended()
+                    if (utteranceId == LOUD_NOTICE) restoreAssistantAttributes()
                     if (utteranceId?.startsWith(PART) == true) utteranceId.removePrefix(PART).toIntOrNull()?.let { i -> main.post { partDone?.invoke(i) } }
                     if (utteranceId == REPLY) main.post { partDone?.invoke(lastPart); partDone = null; onReplyDone() }
                 }
                 @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) { SelfVoice.ended(); if (utteranceId == REPLY) main.post { partDone = null; onReplyDone() } }
+                override fun onError(utteranceId: String?) {
+                    SelfVoice.ended()
+                    if (utteranceId == LOUD_NOTICE) restoreAssistantAttributes()
+                    if (utteranceId == REPLY) main.post { partDone = null; onReplyDone() }
+                }
             })
         }
+    }
+
+    private fun restoreAssistantAttributes() {
+        tts?.setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build(),
+        )
     }
 
     /** Speaks a turn's reply; false if the voice isn't ready (nothing is spoken then). */
@@ -92,6 +106,27 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
         }, if (ready) 0 else WARMUP_MS)
     }
 
+    /** Says [text] at maximum loudspeaker volume via USAGE_MEDIA (for busy-call speakerphone greeting). */
+    fun noticeLoud(text: String) {
+        warmUp()
+        main.postDelayed({
+            val voice = tts?.takeIf { ready }
+            if (voice != null) {
+                applyCategoryVoice(voice)
+                voice.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                val maxParams = android.os.Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f) }
+                voice.speak(text, TextToSpeech.QUEUE_FLUSH, maxParams, LOUD_NOTICE)
+            } else {
+                Diag.w("local: no voice for loud notice")
+            }
+        }, if (ready) 0 else WARMUP_MS)
+    }
+
     private fun applyCategoryVoice(engine: TextToSpeech) {
         val category = Settings(context).assistantCategory
         val matched = runCatching { pickVoice(engine.voices, category) }.getOrNull()
@@ -103,25 +138,8 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
         }
     }
 
-    private fun pickVoice(voices: Set<Voice>?, category: AssistantCategory): Voice? {
-        if (voices.isNullOrEmpty()) return null
-        val candidates = voices.filter { v ->
-            !v.isNetworkConnectionRequired && (v.locale.language == "en" || v.locale.language == "hi")
-        }.ifEmpty { voices.filter { it.locale.language == "en" || it.locale.language == "hi" } }
-        val inIndia = candidates.filter { it.locale.country.equals("IN", ignoreCase = true) }.ifEmpty { candidates }
-        val keywords = when (category) {
-            AssistantCategory.Male -> listOf("male", "-end-", "-ind-", "-enc-", "-ene-", "man", "guy", "rishi", "prabhat")
-            AssistantCategory.Female -> listOf("female", "-ena-", "-enb-", "-inc-", "-hia-", "woman", "girl", "veena", "neerja", "lekha")
-        }
-        val opposite = when (category) {
-            AssistantCategory.Male -> listOf("female", "woman", "girl", "veena", "neerja", "lekha")
-            AssistantCategory.Female -> listOf("male", "man", "guy", "rishi", "prabhat")
-        }
-        return inIndia.firstOrNull { v ->
-            val n = v.name.lowercase()
-            keywords.any { it in n } && opposite.none { it in n }
-        }
-    }
+    private fun pickVoice(voices: Set<Voice>?, category: AssistantCategory): Voice? =
+        pickVoiceForCategory(voices, category)
 
     fun shutDown() {
         tts?.shutdown()
@@ -132,6 +150,27 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
     companion object {
         const val WARMUP_MS = 1_200L
         private const val REPLY = "reply"
+        private const val LOUD_NOTICE = "loud_notice"
         private const val PART = "part:"
+
+        internal fun pickVoiceForCategory(voices: Set<Voice>?, category: AssistantCategory): Voice? {
+            if (voices.isNullOrEmpty()) return null
+            val candidates = voices.filter { v ->
+                !v.isNetworkConnectionRequired && (v.locale.language == "en" || v.locale.language == "hi")
+            }.ifEmpty { voices.filter { it.locale.language == "en" || it.locale.language == "hi" } }
+            val inIndia = candidates.filter { it.locale.country.equals("IN", ignoreCase = true) }.ifEmpty { candidates }
+            val keywords = when (category) {
+                AssistantCategory.Male -> listOf("male", "-end-", "-ind-", "-enc-", "-ene-", "man", "guy", "rishi", "prabhat")
+                AssistantCategory.Female -> listOf("female", "-ena-", "-enb-", "-inc-", "-hia-", "woman", "girl", "veena", "neerja", "lekha")
+            }
+            val opposite = when (category) {
+                AssistantCategory.Male -> listOf("female", "woman", "girl", "veena", "neerja", "lekha")
+                AssistantCategory.Female -> listOf("male", "man", "guy", "rishi", "prabhat")
+            }
+            return inIndia.firstOrNull { v ->
+                val n = v.name.lowercase()
+                keywords.any { it in n } && opposite.none { it in n }
+            }
+        }
     }
 }
