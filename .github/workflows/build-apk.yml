@@ -78,13 +78,13 @@ jobs:
         id: ver
         run: |
           BASE_VER=$(grep -E '^\s*\?:\s*"[0-9]+\.[0-9]+\.[0-9]+"' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
-          BASE_VER=${BASE_VER:-0.2.3}
+          BASE_VER=${BASE_VER:-0.2.4}
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             VER_NAME="${GITHUB_REF_NAME#v}"
           else
             VER_NAME="$BASE_VER"
           fi
-          VER_CODE=$((5 + GITHUB_RUN_NUMBER))
+          VER_CODE=$((6 + GITHUB_RUN_NUMBER))
           if [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF_NAME}"
           elif [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
@@ -115,12 +115,12 @@ jobs:
           VER_NAME="${{ steps.ver.outputs.version_name }}"
           VER_CODE="${{ steps.ver.outputs.version_code }}"
           TAG="${{ steps.ver.outputs.release_tag }}"
-          APK_SRC=$(find "app/build/outputs/apk/${BUILD_TYPE}" -maxdepth 2 -name "*.apk" -type f | head -n 1)
+          APK_SRC=$(find "app/build/outputs/apk/${BUILD_TYPE}" -maxdepth 2 -name "*.apk" ! -name "*-unsigned.apk" ! -name "*-unaligned.apk" -type f | sort | head -n 1)
           if [ -z "$APK_SRC" ]; then
-            APK_SRC=$(find app/build/outputs/apk -name "*.apk" -type f | head -n 1)
+            APK_SRC=$(find app/build/outputs/apk -name "*.apk" ! -name "*-unsigned.apk" ! -name "*-unaligned.apk" -type f | sort | head -n 1)
           fi
           if [ -z "$APK_SRC" ]; then
-            echo "::error::No APK file found!"
+            echo "::error::No signed APK file found!"
             exit 1
           fi
           mkdir -p dist
@@ -129,12 +129,15 @@ jobs:
 
           ZIPALIGN=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name zipalign | sort -V | tail -n 1)
           if [ -n "$ZIPALIGN" ]; then
-            "$ZIPALIGN" -c 4 "dist/$APK_NAME"
+            "$ZIPALIGN" -c -P 16 4 "dist/$APK_NAME" || "$ZIPALIGN" -c 4 "dist/$APK_NAME"
           fi
           APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner | sort -V | tail -n 1)
-          if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --verbose --print-certs "dist/$APK_NAME"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found in Android SDK build-tools!"
+            exit 1
           fi
+          "$APKSIGNER" verify --verbose --min-sdk-version 26 --max-sdk-version 36 --print-certs "dist/$APK_NAME"
+          SIGNER_SHA256=$("$APKSIGNER" verify --print-certs "dist/$APK_NAME" 2>/dev/null | grep -m1 "certificate SHA-256 digest:" | awk '{print $NF}')
 
           SHA=$(sha256sum "dist/$APK_NAME" | awk '{print $1}')
           SIZE=$(du -h "dist/$APK_NAME" | awk '{print $1}')
@@ -157,7 +160,8 @@ jobs:
             echo "### Built APK"
             echo "- Version: \`v$VER_NAME\` (versionCode \`$VER_CODE\`)"
             echo "- File: \`$APK_NAME\` ($SIZE)"
-            echo "- SHA-256: \`$SHA\`"
+            echo "- APK SHA-256: \`$SHA\`"
+            echo "- Signing cert SHA-256: \`${SIGNER_SHA256:-unknown}\`"
             echo "- Release tag: \`$TAG\`"
           } >> "$GITHUB_STEP_SUMMARY"
 

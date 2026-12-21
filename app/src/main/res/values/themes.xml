@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Follows the phone's light / dark setting; Compose draws everything else. -->
-    <style name="Theme.Shilex" parent="android:Theme.DeviceDefault.DayNight">
+    <!-- Follows the phone's light setting on API 26-28 (DayNight lives in values-v29). -->
+    <style name="Theme.Shilex" parent="android:Theme.DeviceDefault.Light.NoActionBar">
         <item name="android:windowActionBar">false</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowBackground">@color/background</item>
     </style>
 
     <!-- Translucent overlay for Default Assistant (Home long-press / corner swipe). -->
-    <style name="Theme.Shilex.Assist" parent="android:Theme.DeviceDefault.DayNight">
+    <style name="Theme.Shilex.Assist" parent="android:Theme.DeviceDefault.Light.NoActionBar">
         <item name="android:windowActionBar">false</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowIsTranslucent">true</item>
