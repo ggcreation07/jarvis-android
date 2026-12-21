@@ -87,10 +87,8 @@ jobs:
           VER_CODE=$((6 + GITHUB_RUN_NUMBER))
           if [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF_NAME}"
-          elif [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
-            TAG="v${VER_NAME}-b${GITHUB_RUN_NUMBER}"
           else
-            TAG="latest"
+            TAG="v${VER_NAME}-b${GITHUB_RUN_NUMBER}"
           fi
           UPDATE_URL="https://github.com/${{ github.repository }}/releases/latest/download/version.json"
           echo "version_code=$VER_CODE" >> "$GITHUB_OUTPUT"
@@ -139,8 +137,19 @@ jobs:
           "$APKSIGNER" verify --verbose --min-sdk-version 26 --max-sdk-version 36 --print-certs "dist/$APK_NAME"
           SIGNER_SHA256=$("$APKSIGNER" verify --print-certs "dist/$APK_NAME" 2>/dev/null | grep -m1 "certificate SHA-256 digest:" | awk '{print $NF}')
 
+          python3 -c '
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              bad = z.testzip()
+              if bad is not None:
+                  raise SystemExit(f"Corrupt entry inside APK: {bad}")
+          print("APK internal CRC check passed.")
+          ' "dist/$APK_NAME"
+          sync
+
           SHA=$(sha256sum "dist/$APK_NAME" | awk '{print $1}')
           SIZE=$(du -h "dist/$APK_NAME" | awk '{print $1}')
+          RELEASE_URL="https://github.com/${{ github.repository }}/releases/tag/${TAG}"
           APK_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${APK_NAME}"
           cat > dist/version.json <<EOF
           {
@@ -156,6 +165,8 @@ jobs:
           echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
           echo "apk_sha=$SHA" >> "$GITHUB_OUTPUT"
           echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "release_url=$RELEASE_URL" >> "$GITHUB_OUTPUT"
+          echo "apk_url=$APK_URL" >> "$GITHUB_OUTPUT"
           {
             echo "### Built APK"
             echo "- Version: \`v$VER_NAME\` (versionCode \`$VER_CODE\`)"
@@ -163,33 +174,36 @@ jobs:
             echo "- APK SHA-256: \`$SHA\`"
             echo "- Signing cert SHA-256: \`${SIGNER_SHA256:-unknown}\`"
             echo "- Release tag: \`$TAG\`"
+            echo "- Release page: $RELEASE_URL"
+            echo "- Direct APK download: $APK_URL"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
+      - name: Upload APK artifact (raw .apk, no zip)
+        uses: actions/upload-artifact@v7
         with:
-          name: JARVIS-${{ inputs.build_type || 'release' }}-APK
           path: ${{ steps.pkg.outputs.apk_path }}
-          compression-level: 0
+          archive: false
           retention-days: 30
           if-no-files-found: error
 
       - name: Publish APK to GitHub Releases
         if: ${{ github.event_name != 'pull_request' }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.pkg.outputs.release_tag }}
-          name: JARVIS (${{ steps.pkg.outputs.release_tag }})
+          name: JARVIS v${{ steps.ver.outputs.version_name }} (build ${{ github.run_number }})
           target_commitish: ${{ github.sha }}
           body: |
             Automated Android APK build (`${{ steps.pkg.outputs.apk_name }}`, versionCode `${{ steps.ver.outputs.version_code }}`)
 
             - SHA-256: `${{ steps.pkg.outputs.apk_sha }}`
-            - Download `${{ steps.pkg.outputs.apk_name }}` directly and tap to install on Android.
+            - Download `${{ steps.pkg.outputs.apk_name }}` directly (no ZIP extraction needed) and tap to install on Android.
           files: |
             ${{ steps.pkg.outputs.apk_path }}
             dist/version.json
-          make_latest: true
+          draft: false
+          prerelease: false
+          make_latest: "true"
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
