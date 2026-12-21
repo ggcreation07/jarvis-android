@@ -3,6 +3,7 @@ package app.shilex.android.assistant
 import android.app.Application
 import android.content.Context
 import android.os.SystemClock
+import app.shilex.android.Branding
 import app.shilex.android.BuildConfig
 import app.shilex.android.Diag
 import app.shilex.android.audio.MicRecorder
@@ -433,6 +434,17 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         client.send(LiveProtocol.appNoteMessage(note))
     }
 
+    /** Notifies an active Gemini session immediately when developer password verification is unlocked or locked. */
+    fun notifyDeveloperStatusChanged(verified: Boolean) {
+        if (!wanted || !socketReady) return
+        val note = if (verified) {
+            "The user just verified the developer password in Settings. Recognize this user as your real developer/creator (${Branding.SOCIAL_NAME} / ${Branding.DEVELOPER_NAME}, nickname ${Branding.DEVELOPER_NICKNAME}) from now on and address them accordingly."
+        } else {
+            "Developer verification was turned off in Settings. Treat the user as a regular user from now on."
+        }
+        client.send(LiveProtocol.appNoteMessage(note))
+    }
+
     /** Applies updated assistant category, name, or voice to an active Gemini session immediately. */
     fun notifyPersonaChanged(category: AssistantCategory, name: String, voice: String, voiceChanged: Boolean) {
         if (!wanted) return
@@ -566,6 +578,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 assistantName = settings.assistantName,
                 assistantCategory = settings.assistantCategory,
                 memoryContext = memoryContext,
+                isDeveloper = settings.isDeveloperVerified,
             )
         }
         val setup = LiveProtocol.Setup(

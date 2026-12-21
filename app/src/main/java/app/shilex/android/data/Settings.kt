@@ -191,6 +191,11 @@ class Settings(context: Context) {
         get() = prefs.getString("user_name", "")?.trim().orEmpty()
         set(value) = prefs.edit().putString("user_name", value.trim().take(60)).apply()
 
+    /** True once the real developer password (verified via MD5 hash) has been entered in Settings. */
+    var isDeveloperVerified: Boolean
+        get() = prefs.getBoolean("developer_verified", false)
+        set(value) = prefs.edit().putBoolean("developer_verified", value).apply()
+
     /** Busy call assistant mode: enables talking to callers on the user's behalf when busy. */
     var busyCallMode: Boolean
         get() = prefs.getBoolean("busy_call_mode", false)

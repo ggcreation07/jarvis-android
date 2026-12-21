@@ -192,6 +192,13 @@ internal object SettingsSummaryFormatter {
             "Set your name · Personalized greeting"
         }
 
+    fun developerAccess(verified: Boolean): String =
+        if (verified) {
+            "Verified · Recognized as creator (${app.shilex.android.Branding.SOCIAL_NAME})"
+        } else {
+            "Locked · Enter developer password"
+        }
+
     fun geminiConversation(
         hasKey: Boolean,
         languageLabel: String,

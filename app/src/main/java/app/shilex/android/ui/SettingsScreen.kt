@@ -35,10 +35,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -46,9 +48,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,6 +64,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -99,6 +107,7 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
     val avatarStyle by assistant.avatarStyle.collectAsStateWithLifecycle()
     val avatarCharacterId by assistant.avatarCharacterId.collectAsStateWithLifecycle()
     val userName by assistant.userName.collectAsStateWithLifecycle()
+    val isDeveloperVerified by assistant.isDeveloperVerified.collectAsStateWithLifecycle()
     val busyCallMode by assistant.busyCallMode.collectAsStateWithLifecycle()
     val busyAutoAnswer by assistant.busyAutoAnswer.collectAsStateWithLifecycle()
 
@@ -292,6 +301,17 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
                         showTopDivider = true,
                     ) {
                         UserNameContent(assistant, assistantName)
+                    }
+
+                    SettingsExpandableRow(
+                        title = "Developer access",
+                        subtitle = SettingsSummaryFormatter.developerAccess(isDeveloperVerified),
+                        testTag = "folder_developer_access",
+                        accentColor = accentColor,
+                        dividerColor = dividerColor,
+                        showTopDivider = true,
+                    ) {
+                        DeveloperAccessContent(assistant, assistantName, isDeveloperVerified)
                     }
 
                     SettingsExpandableRow(
@@ -879,8 +899,9 @@ private fun AboutContent(context: Context, assistantName: String) {
         )
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            val code = remember { app.shilex.android.update.AppUpdater.currentVersionCode(context) }
             Text(
-                "$assistantName v${versionName(context)}",
+                "$assistantName v${versionName(context)} (build $code)",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -896,6 +917,8 @@ private fun AboutContent(context: Context, assistantName: String) {
             )
         }
     }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    AppUpdatesSection(context, assistantName)
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     InfoRow("About $assistantName", Branding.ABOUT_JARVIS)
     InfoRow("${Branding.SOCIAL_NAME} · ${Branding.DEVELOPER_NAME}", Branding.DEVELOPER_VIDEO_BIO)
@@ -916,6 +939,188 @@ private fun AboutContent(context: Context, assistantName: String) {
             modifier = Modifier.heightIn(min = 48.dp).testTag("about_facebook_link"),
             onClick = { openUrl(Branding.FACEBOOK_URL) },
         ) { Text("Facebook") }
+    }
+}
+
+@Composable
+private fun AppUpdatesSection(context: Context, assistantName: String) {
+    val scope = rememberCoroutineScope()
+    var savedSource by remember { mutableStateOf(app.shilex.android.update.AppUpdater.savedSource(context)) }
+    var draftSource by remember { mutableStateOf(savedSource) }
+    var editingSource by remember { mutableStateOf(false) }
+
+    var checking by remember { mutableStateOf(false) }
+    var downloading by remember { mutableStateOf(false) }
+    var progressPct by remember { mutableIntStateOf(0) }
+    var availableRelease by remember { mutableStateOf<app.shilex.android.update.AppUpdater.RemoteRelease?>(null) }
+    var downloadedApk by remember { mutableStateOf<java.io.File?>(null) }
+    var needsInstallPerm by remember { mutableStateOf(false) }
+    var statusText by remember {
+        mutableStateOf(
+            if (savedSource.isBlank()) {
+                "Set your GitHub repo (owner/repo) or version.json URL to check for updates."
+            } else {
+                "Installed: v${app.shilex.android.update.AppUpdater.currentVersionName(context)} (build ${app.shilex.android.update.AppUpdater.currentVersionCode(context)}). Tap Check for newer APKs."
+            },
+        )
+    }
+
+    LifecycleResumeEffect(Unit) {
+        val pendingFile = downloadedApk
+        if (pendingFile != null && needsInstallPerm && app.shilex.android.update.AppUpdater.canInstallPackages(context)) {
+            needsInstallPerm = false
+            statusText = "Install permission granted! Tap Install APK to update $assistantName."
+        }
+        onPauseOrDispose { }
+    }
+
+    val runCheck: (String) -> Unit = { source ->
+        if (!checking && !downloading) {
+            checking = true
+            availableRelease = null
+            downloadedApk = null
+            needsInstallPerm = false
+            statusText = "Checking for updates..."
+            scope.launch {
+                when (val result = app.shilex.android.update.AppUpdater.checkForUpdate(context, source)) {
+                    is app.shilex.android.update.AppUpdater.CheckResult.MissingSource -> {
+                        editingSource = true
+                        statusText = "Enter a GitHub owner/repo or https://.../version.json URL first."
+                    }
+                    is app.shilex.android.update.AppUpdater.CheckResult.UpToDate -> {
+                        statusText = "Up to date (v${result.currentName}, build ${result.currentCode})."
+                    }
+                    is app.shilex.android.update.AppUpdater.CheckResult.Available -> {
+                        availableRelease = result.release
+                        val buildLabel = if (result.release.versionCode > 0) "build ${result.release.versionCode}" else "latest"
+                        val notesSuffix = if (result.release.notes.isNotBlank()) " · ${result.release.notes}" else ""
+                        statusText = "Update available: v${result.release.versionName} ($buildLabel)$notesSuffix"
+                    }
+                    is app.shilex.android.update.AppUpdater.CheckResult.Error -> {
+                        statusText = "Update check failed: ${result.message}"
+                    }
+                }
+                checking = false
+            }
+        }
+    }
+
+    val triggerInstall: (java.io.File) -> Unit = { file ->
+        when (val res = app.shilex.android.update.AppUpdater.launchApkInstall(context, file)) {
+            is app.shilex.android.update.AppUpdater.InstallResult.Launched -> {
+                needsInstallPerm = false
+                statusText = "Installer opened. Tap Update to install over the current app."
+            }
+            is app.shilex.android.update.AppUpdater.InstallResult.NeedsUnknownSourcesPermission -> {
+                needsInstallPerm = true
+                statusText = "Allow \"Install unknown apps\" for $assistantName, then return and tap Install APK."
+                app.shilex.android.update.AppUpdater.openUnknownAppSourcesSettings(context)
+            }
+            is app.shilex.android.update.AppUpdater.InstallResult.Error -> {
+                statusText = res.message
+            }
+        }
+    }
+
+    InfoRow("Check for updates", statusText) {
+        when {
+            downloadedApk != null -> {
+                TextButton(
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("install_update_button"),
+                    onClick = { downloadedApk?.let(triggerInstall) },
+                ) { Text(if (needsInstallPerm) "Allow" else "Install") }
+            }
+            availableRelease != null && !downloading -> {
+                TextButton(
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("download_update_button"),
+                    onClick = {
+                        val rel = availableRelease ?: return@TextButton
+                        downloading = true
+                        progressPct = 0
+                        statusText = "Downloading v${rel.versionName}..."
+                        scope.launch {
+                            app.shilex.android.update.AppUpdater.downloadApk(context, rel) { pct ->
+                                progressPct = pct
+                            }.onSuccess { file ->
+                                downloadedApk = file
+                                downloading = false
+                                triggerInstall(file)
+                            }.onFailure { err ->
+                                downloading = false
+                                statusText = "Download failed: ${err.message}"
+                            }
+                        }
+                    },
+                ) { Text("Update") }
+            }
+            else -> {
+                TextButton(
+                    enabled = !checking && !downloading,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("check_updates_button"),
+                    onClick = { runCheck(savedSource) },
+                ) { Text(if (checking) "..." else "Check") }
+            }
+        }
+    }
+
+    if (downloading) {
+        LinearProgressIndicator(
+            progress = { progressPct / 100f },
+            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+        )
+    }
+
+    if (!editingSource) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (savedSource.isBlank()) "Update source: not set" else "Source: $savedSource",
+                style = MaterialTheme.typography.bodySmall,
+                color = Muted,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                modifier = Modifier.heightIn(min = 48.dp).testTag("edit_update_source_button"),
+                onClick = {
+                    draftSource = savedSource
+                    editingSource = true
+                },
+            ) { Text(if (savedSource.isBlank()) "Set" else "Edit") }
+        }
+    } else {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                value = draftSource,
+                onValueChange = { draftSource = it },
+                label = { Text("GitHub owner/repo or version.json URL") },
+                placeholder = { Text("owner/jarvis or https://.../version.json") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("update_source_input"),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    enabled = draftSource.isNotBlank(),
+                    onClick = {
+                        val cleaned = draftSource.trim()
+                        app.shilex.android.update.AppUpdater.saveSource(context, cleaned)
+                        savedSource = cleaned
+                        editingSource = false
+                        runCheck(cleaned)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("save_update_source_button"),
+                ) { Text("Save & Check") }
+                TextButton(
+                    onClick = { editingSource = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Cancel") }
+            }
+        }
     }
 }
 
@@ -1019,6 +1224,95 @@ private fun UserNameContent(assistant: AssistantViewModel, assistantName: String
                     ) { Text("Remove", color = Muted) }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DeveloperAccessContent(
+    assistant: AssistantViewModel,
+    assistantName: String,
+    verified: Boolean,
+) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var wrongPassword by remember { mutableStateOf(false) }
+
+    val submit: () -> Unit = {
+        if (password.isNotEmpty()) {
+            val matched = assistant.verifyDeveloperPassword(password)
+            if (matched) {
+                password = ""
+                wrongPassword = false
+                keyboard?.hide()
+            } else {
+                wrongPassword = true
+            }
+        }
+    }
+
+    if (verified) {
+        InfoRow(
+            "Developer mode active",
+            "Verified! $assistantName recognizes you as its real creator and developer (${Branding.SOCIAL_NAME} / ${Branding.DEVELOPER_NICKNAME}).",
+        ) {
+            TextButton(
+                modifier = Modifier.heightIn(min = 48.dp).testTag("clear_developer_button"),
+                onClick = { assistant.clearDeveloperVerification() },
+            ) { Text("Lock") }
+        }
+    } else {
+        Column(
+            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("Creator & Developer verification", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Enter the developer password so $assistantName recognizes you as its real developer. Only the creator holds this password.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Muted,
+            )
+            OutlinedTextField(
+                value = password,
+                onValueChange = {
+                    password = it
+                    wrongPassword = false
+                },
+                label = { Text("Developer password") },
+                placeholder = { Text("Enter password") },
+                leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
+                trailingIcon = {
+                    TextButton(
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("toggle_developer_password_visibility"),
+                        onClick = { showPassword = !showPassword },
+                    ) { Text(if (showPassword) "Hide" else "Show") }
+                },
+                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                isError = wrongPassword,
+                supportingText = if (wrongPassword) {
+                    {
+                        Text(
+                            "Incorrect developer password.",
+                            modifier = Modifier.testTag("developer_password_error"),
+                        )
+                    }
+                } else {
+                    null
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { submit() }),
+                modifier = Modifier.fillMaxWidth().testTag("developer_password_input"),
+            )
+            Button(
+                enabled = password.isNotEmpty(),
+                onClick = submit,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("verify_developer_button"),
+            ) { Text("Verify") }
         }
     }
 }

@@ -6,6 +6,7 @@ import android.os.PowerManager
 import androidx.lifecycle.AndroidViewModel
 import app.shilex.android.data.AssistantCatalog
 import app.shilex.android.data.AssistantCategory
+import app.shilex.android.data.DeveloperAuth
 import app.shilex.android.data.Settings
 import app.shilex.android.learn.Habits
 import app.shilex.android.local.ActivityLog
@@ -51,6 +52,11 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     /** The user's saved display name for the assistant, live across screens. */
     val userName: StateFlow<String> = _userName.asStateFlow()
 
+    private val _isDeveloperVerified = MutableStateFlow(settings.isDeveloperVerified)
+
+    /** True when the current user has verified the real developer password in Settings. */
+    val isDeveloperVerified: StateFlow<Boolean> = _isDeveloperVerified.asStateFlow()
+
     private val _assistantCategory = MutableStateFlow(settings.assistantCategory)
 
     /** Male / Female persona & voice category for the assistant, live across screens. */
@@ -91,6 +97,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     private val watcher = settings.watch {
         _wakeWord.value = settings.wakeWord
         _userName.value = settings.userName
+        _isDeveloperVerified.value = settings.isDeveloperVerified
         _assistantCategory.value = settings.assistantCategory
         _assistantName.value = settings.assistantName
         _assistantVoice.value = settings.voice
@@ -148,6 +155,22 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         val saved = settings.userName
         _userName.value = saved
         session.notifyUserNameChanged(saved)
+    }
+
+    fun verifyDeveloperPassword(password: String): Boolean {
+        val ok = DeveloperAuth.verifyPassword(password)
+        if (ok) {
+            settings.isDeveloperVerified = true
+            _isDeveloperVerified.value = true
+            session.notifyDeveloperStatusChanged(true)
+        }
+        return ok
+    }
+
+    fun clearDeveloperVerification() {
+        settings.isDeveloperVerified = false
+        _isDeveloperVerified.value = false
+        session.notifyDeveloperStatusChanged(false)
     }
 
     fun saveAssistantProfile(category: AssistantCategory, name: String, voice: String) {

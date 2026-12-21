@@ -12,11 +12,14 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "app.lovehacker.android"
+        applicationId = "app.shilex.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.2.2"
+        versionCode = (providers.gradleProperty("versionCode").orNull
+            ?: System.getenv("JARVIS_VERSION_CODE"))?.toIntOrNull() ?: 5
+        versionName = providers.gradleProperty("versionName").orNull
+            ?: System.getenv("JARVIS_VERSION_NAME")
+            ?: "0.2.3"
         val phonesOnly = providers.gradleProperty("phonesOnly").orNull == "true"
         ndk {
             abiFilters += if (phonesOnly) listOf("arm64-v8a", "armeabi-v7a") else listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -60,6 +63,10 @@ android {
     defaultConfig.buildConfigField("boolean", "PLAY_BILLING", "false")
     defaultConfig.buildConfigField("boolean", "AI_SCREEN_CONTROL", "true")
     defaultConfig.buildConfigField("String", "STORE", "\"github\"")
+    val updateJsonUrl = (providers.gradleProperty("updateUrl").orNull
+        ?: System.getenv("JARVIS_UPDATE_URL")
+        ?: "").replace("\"", "")
+    defaultConfig.buildConfigField("String", "UPDATE_JSON_URL", "\"$updateJsonUrl\"")
 
     buildTypes {
         debug {
