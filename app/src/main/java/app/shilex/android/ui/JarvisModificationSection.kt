@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -40,7 +41,7 @@ import app.shilex.android.assistant.AssistantViewModel
 import app.shilex.android.data.AssistantCatalog
 import app.shilex.android.data.AssistantCategory
 
-/** Settings → Jarvis modifications folder: Male/Female category, assistant name, voice & behaviour. */
+/** Settings → Jarvis modifications folder: Category, assistant name, voice, animation & bottom Save. */
 @Composable
 fun JarvisModificationSection(assistant: AssistantViewModel) {
     val savedCategory by assistant.assistantCategory.collectAsStateWithLifecycle()
@@ -56,63 +57,191 @@ fun JarvisModificationSection(assistant: AssistantViewModel) {
     }
 }
 
-/** Inline content for Jarvis modifications (category, name, voice, active behaviour). */
+/** Inline content: 1) Category, 2) Assistant name, 3) Voice, 4) Floating & chat animation, 5) Save button. */
 @Composable
 internal fun JarvisModificationContent(assistant: AssistantViewModel) {
     val savedCategory by assistant.assistantCategory.collectAsStateWithLifecycle()
     val savedName by assistant.assistantName.collectAsStateWithLifecycle()
     val savedVoice by assistant.assistantVoice.collectAsStateWithLifecycle()
+    val savedAvatarStyle by assistant.avatarStyle.collectAsStateWithLifecycle()
+    val savedCharacterId by assistant.avatarCharacterId.collectAsStateWithLifecycle()
     val keyboard = LocalSoftwareKeyboardController.current
 
+    var draftCategory by remember(savedCategory) { mutableStateOf(savedCategory) }
     var draftName by remember(savedName) { mutableStateOf(savedName) }
+    var draftVoice by remember(savedVoice) { mutableStateOf(savedVoice) }
+    var draftAvatarStyle by remember(savedAvatarStyle) { mutableStateOf(savedAvatarStyle) }
+    var draftFemaleCharId by remember(savedCategory, savedCharacterId) {
+        mutableStateOf(
+            if (savedCategory == AssistantCategory.Female) savedCharacterId
+            else assistant.avatarCharacterIdFor(AssistantCategory.Female),
+        )
+    }
+    var draftMaleCharId by remember(savedCategory, savedCharacterId) {
+        mutableStateOf(
+            if (savedCategory == AssistantCategory.Male) savedCharacterId
+            else assistant.avatarCharacterIdFor(AssistantCategory.Male),
+        )
+    }
     var justSaved by remember { mutableStateOf(false) }
 
-    val voices = remember(savedCategory) { AssistantCatalog.voicesFor(savedCategory) }
+    val draftCharacterId = if (draftCategory == AssistantCategory.Female) draftFemaleCharId else draftMaleCharId
+    val voices = remember(draftCategory) { AssistantCatalog.voicesFor(draftCategory) }
+
+    val hasPendingChanges = draftCategory != savedCategory ||
+        AssistantCatalog.normalizeName(draftName, draftCategory) != savedName ||
+        !draftVoice.equals(savedVoice, ignoreCase = true) ||
+        draftAvatarStyle != savedAvatarStyle ||
+        draftCharacterId != savedCharacterId
 
     val selectCategory: (AssistantCategory) -> Unit = { target ->
-        if (target != savedCategory) {
+        if (target != draftCategory) {
             val trimmed = draftName.trim()
             val isUsingDefaultName = trimmed.isEmpty() ||
                 trimmed.equals(AssistantCategory.Male.defaultName, ignoreCase = true) ||
                 trimmed.equals(AssistantCategory.Female.defaultName, ignoreCase = true)
-            val nextName = if (isUsingDefaultName) target.defaultName else trimmed
-            val nextVoice = target.defaultVoice
-            draftName = nextName
-            justSaved = true
-            assistant.saveAssistantProfile(target, nextName, nextVoice)
+            draftCategory = target
+            draftName = if (isUsingDefaultName) target.defaultName else trimmed
+            draftVoice = target.defaultVoice
+            justSaved = false
         }
     }
 
-    val saveName = {
-        val cleaned = AssistantCatalog.normalizeName(draftName, savedCategory)
+    val saveAll = {
+        val cleaned = AssistantCatalog.normalizeName(draftName, draftCategory)
+        val validVoice = AssistantCatalog.validVoiceFor(draftCategory, draftVoice)
+        val selectedChar = if (draftCategory == AssistantCategory.Female) draftFemaleCharId else draftMaleCharId
         draftName = cleaned
-        assistant.saveAssistantProfile(savedCategory, cleaned, savedVoice)
+        draftVoice = validVoice
+        assistant.saveJarvisModifications(
+            category = draftCategory,
+            name = cleaned,
+            voice = validVoice,
+            avatarStyle = draftAvatarStyle,
+            characterId = selectedChar,
+        )
         keyboard?.hide()
         justSaved = true
     }
 
     Column(
         Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Category", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Choose Male or Female. Voice, speaking style, and assistant behaviour adjust automatically.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Muted,
-                )
+        // 1. Category
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Category", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Choose Male or Female. Voice, character options, and persona match automatically.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Muted,
+            )
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                AssistantCategory.entries.forEach { category ->
+                    val selected = category == draftCategory
+                    val shape = RoundedCornerShape(12.dp)
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .heightIn(min = 58.dp)
+                            .clip(shape)
+                            .background(
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                shape = shape,
+                            )
+                            .border(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) Accent else MaterialTheme.colorScheme.outlineVariant,
+                                shape = shape,
+                            )
+                            .testTag("category_${category.id}_button")
+                            .clickable { selectCategory(category) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text(
+                            category.label,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            "${category.defaultName} · ${category.defaultVoice}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else Muted,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Assistant Name
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Assistant name (${draftCategory.label})", style = MaterialTheme.typography.titleMedium)
+                if (!draftName.trim().equals(draftCategory.defaultName, ignoreCase = true)) {
+                    TextButton(
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("reset_assistant_name_button"),
+                        onClick = {
+                            draftName = draftCategory.defaultName
+                            justSaved = false
+                        },
+                    ) { Text("Use ${draftCategory.defaultName}") }
+                }
+            }
+            Text(
+                "Set any name for your ${draftCategory.label.lowercase()} assistant across chat and replies.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Muted,
+            )
+            OutlinedTextField(
+                value = draftName,
+                onValueChange = {
+                    if (it.length <= AssistantCatalog.MAX_NAME_LENGTH) {
+                        draftName = it
+                        justSaved = false
+                    }
+                },
+                label = { Text("Assistant name") },
+                placeholder = { Text(draftCategory.defaultName) },
+                leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Words,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { keyboard?.hide() }),
+                modifier = Modifier.fillMaxWidth().testTag("assistant_name_input"),
+            )
+        }
+
+        // 3. Voice Setting
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Voice (${draftCategory.label})", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Pick a ${draftCategory.label.lowercase()} voice for replies.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Muted,
+            )
+            voices.chunked(2).forEach { rowVoices ->
                 Row(
-                    Modifier.fillMaxWidth().padding(top = 4.dp),
+                    Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    AssistantCategory.entries.forEach { category ->
-                        val selected = category == savedCategory
+                    rowVoices.forEach { option ->
+                        val selected = option.id.equals(draftVoice, ignoreCase = true)
                         val shape = RoundedCornerShape(12.dp)
                         Column(
                             Modifier
                                 .weight(1f)
-                                .heightIn(min = 58.dp)
+                                .heightIn(min = 52.dp)
                                 .clip(shape)
                                 .background(
                                     color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
@@ -123,19 +252,21 @@ internal fun JarvisModificationContent(assistant: AssistantViewModel) {
                                     color = if (selected) Accent else MaterialTheme.colorScheme.outlineVariant,
                                     shape = shape,
                                 )
-                                .testTag("category_${category.id}_button")
-                                .clickable { selectCategory(category) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .testTag("voice_option_${option.id.lowercase()}")
+                                .clickable {
+                                    draftVoice = option.id
+                                    justSaved = false
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.Center,
                         ) {
                             Text(
-                                category.label,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                option.label,
+                                style = MaterialTheme.typography.titleSmall,
                                 color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                "${category.defaultName} · ${category.defaultVoice}",
+                                option.style,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else Muted,
                             )
@@ -143,130 +274,49 @@ internal fun JarvisModificationContent(assistant: AssistantViewModel) {
                     }
                 }
             }
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Assistant name (${savedCategory.label})", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Set any name for your ${savedCategory.label.lowercase()} assistant. Used across the app and conversations.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Muted,
-                )
-                OutlinedTextField(
-                    value = draftName,
-                    onValueChange = {
-                        if (it.length <= AssistantCatalog.MAX_NAME_LENGTH) {
-                            draftName = it
-                            justSaved = false
-                        }
-                    },
-                    label = { Text("Assistant name") },
-                    placeholder = { Text(savedCategory.defaultName) },
-                    leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.Words,
-                        imeAction = ImeAction.Done,
-                    ),
-                    keyboardActions = KeyboardActions(onDone = { saveName() }),
-                    modifier = Modifier.fillMaxWidth().testTag("assistant_name_input"),
-                )
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Button(
-                        enabled = draftName.trim().isNotEmpty(),
-                        onClick = saveName,
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("save_assistant_name_button"),
-                    ) { Text("Save name") }
-                    if (!savedName.equals(savedCategory.defaultName, ignoreCase = true)) {
-                        TextButton(
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("reset_assistant_name_button"),
-                            onClick = {
-                                draftName = savedCategory.defaultName
-                                assistant.saveAssistantProfile(savedCategory, savedCategory.defaultName, savedVoice)
-                                keyboard?.hide()
-                                justSaved = true
-                            },
-                        ) { Text("Use ${savedCategory.defaultName}") }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    if (justSaved) {
-                        Text("Saved", style = MaterialTheme.typography.labelMedium, color = Accent)
-                    }
-                }
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Voice (${savedCategory.label})", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Pick a ${savedCategory.label.lowercase()} voice for replies. Changes take effect immediately.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Muted,
-                )
-                voices.chunked(2).forEach { rowVoices ->
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        rowVoices.forEach { option ->
-                            val selected = option.id.equals(savedVoice, ignoreCase = true)
-                            val shape = RoundedCornerShape(12.dp)
-                            Column(
-                                Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 52.dp)
-                                    .clip(shape)
-                                    .background(
-                                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                                        shape = shape,
-                                    )
-                                    .border(
-                                        width = if (selected) 1.5.dp else 1.dp,
-                                        color = if (selected) Accent else MaterialTheme.colorScheme.outlineVariant,
-                                        shape = shape,
-                                    )
-                                    .testTag("voice_option_${option.id.lowercase()}")
-                                    .clickable {
-                                        val cleanName = AssistantCatalog.normalizeName(draftName, savedCategory)
-                                        draftName = cleanName
-                                        justSaved = true
-                                        assistant.saveAssistantProfile(savedCategory, cleanName, option.id)
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                Text(
-                                    option.label,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    option.style,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else Muted,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            val avatarStyle by assistant.avatarStyle.collectAsStateWithLifecycle()
-            val avatarCharacterId by assistant.avatarCharacterId.collectAsStateWithLifecycle()
-            AvatarStylePicker(
-                selectedStyle = avatarStyle,
-                category = savedCategory,
-                selectedCharacterId = avatarCharacterId,
-                onSelect = assistant::setAvatarStyle,
-                onSelectCharacter = assistant::setAvatarCharacter,
-            )
-
-            InfoRow(
-                "Active behaviour",
-                "${savedCategory.behaviourSummary}. $savedName replies in ${savedCategory.label.lowercase()} persona " +
-                    "using ${AssistantCatalog.describeVoice(savedVoice)} voice.",
-            )
         }
+
+        // 4. Floating & Chat Animation
+        AvatarStylePicker(
+            selectedStyle = draftAvatarStyle,
+            category = draftCategory,
+            selectedCharacterId = draftCharacterId,
+            onSelect = { style ->
+                draftAvatarStyle = style
+                justSaved = false
+            },
+            onSelectCharacter = { charId ->
+                if (draftCategory == AssistantCategory.Female) draftFemaleCharId = charId
+                else draftMaleCharId = charId
+                justSaved = false
+            },
+        )
+
+        // 5. Unified Save Button below all Jarvis modification settings
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                enabled = draftName.trim().isNotEmpty(),
+                onClick = saveAll,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp)
+                    .testTag("save_jarvis_modifications_button"),
+            ) {
+                Icon(Icons.Filled.Check, contentDescription = null)
+                Spacer(Modifier.padding(horizontal = 4.dp))
+                Text(
+                    if (hasPendingChanges) "Save" else if (justSaved) "Saved" else "Save",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
+            if (justSaved && !hasPendingChanges) {
+                Text(
+                    "Saved · ${draftCategory.label} · $savedName · ${AssistantCatalog.describeVoice(savedVoice)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Accent,
+                )
+            }
+        }
+    }
 }

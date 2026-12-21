@@ -172,8 +172,16 @@ fun HomeScreen(
                     .then(if (!hasChat) Modifier.fillMaxSize() else Modifier.padding(vertical = 8.dp)),
                 contentAlignment = Alignment.Center,
             ) {
+                val isAnime = avatarStyle == app.shilex.android.data.AvatarStyle.Anime
                 val orbModifier = Modifier
-                    .size(if (hasChat) 116.dp else 220.dp)
+                    .size(
+                        when {
+                            isAnime && hasChat -> 162.dp
+                            isAnime -> 272.dp
+                            hasChat -> 116.dp
+                            else -> 220.dp
+                        },
+                    )
                     .testTag("jarvis_orb")
                     .semantics { contentDescription = "$assistantName: ${now.title}" }
                     .clickable(remember { MutableInteractionSource() }, indication = null) {
@@ -184,14 +192,16 @@ fun HomeScreen(
                             else -> Unit
                         }
                     }
-                if (avatarStyle == app.shilex.android.data.AvatarStyle.Anime) {
+                if (isAnime) {
                     val lastAssistantReply = state.lines.lastOrNull { !it.fromUser }?.text.orEmpty()
+                    val lastUserMessage = state.lines.lastOrNull { it.fromUser }?.text.orEmpty()
                     AnimeTalkingAvatar(
                         category = assistantCategory,
                         characterId = avatarCharacterId,
                         phase = now.orb,
                         level = level,
                         latestReply = lastAssistantReply,
+                        latestUserMessage = lastUserMessage,
                         contentDescription = "$assistantName: ${now.title}",
                         modifier = orbModifier,
                     )

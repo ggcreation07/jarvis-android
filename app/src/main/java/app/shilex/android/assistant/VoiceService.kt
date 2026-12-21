@@ -206,12 +206,24 @@ class VoiceService : Service() {
 
     private fun show(notification: Notification): Boolean {
         if (!foreground) {
-            val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
-            val ok = runCatching {
-                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+            val baseType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+            val preferredType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && cameraAllowed(this)) {
+                baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            } else {
+                baseType
+            }
+            var ok = runCatching {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, preferredType)
             }.onFailure { err ->
                 Diag.w("service: startForeground failed (${err.javaClass.simpleName}: ${err.message})")
             }.isSuccess
+            if (!ok && preferredType != baseType) {
+                ok = runCatching {
+                    ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, baseType)
+                }.onFailure { err ->
+                    Diag.w("service: fallback startForeground failed (${err.javaClass.simpleName}: ${err.message})")
+                }.isSuccess
+            }
             foreground = ok
             return ok
         }
@@ -325,6 +337,9 @@ class VoiceService : Service() {
 
         private fun micAllowed(context: Context) =
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+        private fun cameraAllowed(context: Context) =
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
         @Volatile private var micNoticeGiven = false
 

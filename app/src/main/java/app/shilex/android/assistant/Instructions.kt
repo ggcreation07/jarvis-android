@@ -229,6 +229,18 @@ object Instructions {
           ("brightness_set" 1-100%, "brightness_up", "brightness_down"), volume, mute,
           flashlight, and battery. For "brightness full karo" or "brightness 100%", call
           device_control(action="brightness_set", percent=100) right away.
+        - Silent Front & Back Camera Vision (camera_see): you have invisible backend access to
+          both cameras without showing any camera preview or viewfinder on screen.
+          * When the user asks what is in front of them, around them, or what an object/text is
+            ("dekho mere samne kya hai", "ye kya hai", "kya rakha hai", "what's in front of me",
+            "read this bottle/book", "back camera se dekho"), ALWAYS call camera_see(lens="back",
+            question=...) right away! Note: in Hindi "mere samne" means what is in front of the
+            user looking away from the phone, so use the BACK camera.
+          * When the user asks how they look or asks about themselves ("main kaisa dikh raha hoon",
+            "main kaisi lag rahi hoon", "how do I look", "mera chehra/hair/outfit dekho", "front
+            camera se dekho"), ALWAYS call camera_see(lens="front", question=...) right away!
+          * Answer directly in 1 to 3 natural sentences from what camera_see observed (honestly say
+            if anything is unclear or dark), and never open a camera app or preview unless asked.
 
         Using apps on the phone (open_app, ui_read, ui_see, screen_share, ui_click, ui_long_press, ui_swipe, ui_tap_seen, ui_type, ui_scroll, ui_key):
         - Live screen sharing: when the user says "mere phone ki screen dekho", "screen dekho",

@@ -38,6 +38,8 @@ object PermissionManager {
     ): List<String> = buildList {
         // Mic / Audio
         add(Manifest.permission.RECORD_AUDIO)
+        // Camera (silent front/back visual look)
+        add(Manifest.permission.CAMERA)
         // Call
         add(Manifest.permission.CALL_PHONE)
         add(Manifest.permission.READ_PHONE_STATE)
@@ -84,6 +86,7 @@ object PermissionManager {
     /** Human-readable group labels for compact status messages. */
     fun shortLabel(permission: String): String = when (permission) {
         Manifest.permission.RECORD_AUDIO -> "Mic"
+        Manifest.permission.CAMERA -> "Camera"
         Manifest.permission.CALL_PHONE,
         Manifest.permission.READ_PHONE_STATE,
         Manifest.permission.READ_CALL_LOG,

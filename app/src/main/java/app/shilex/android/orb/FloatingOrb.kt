@@ -207,12 +207,14 @@ object FloatingOrb {
                 ) {
                     if (avatarStyle == app.shilex.android.data.AvatarStyle.Anime) {
                         val lastAssistantReply = state.lines.lastOrNull { !it.fromUser }?.text.orEmpty()
+                        val lastUserMessage = state.lines.lastOrNull { it.fromUser }?.text.orEmpty()
                         app.shilex.android.ui.AnimeTalkingAvatar(
                             category = assistantCategory,
                             characterId = avatarCharacterId,
                             phase = phase,
                             level = level,
                             latestReply = lastAssistantReply,
+                            latestUserMessage = lastUserMessage,
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {

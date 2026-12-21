@@ -207,4 +207,83 @@ class AnimeAvatarTest {
             }
         }
     }
+
+    @Test
+    fun listeningPhaseTriggersAttentiveListeningOrUserChatEmotion() {
+        assertEquals(
+            AnimeEmotion.Listening,
+            AnimeEmotionDetector.detect(latestReply = "", phase = Phase.Listening, latestUserMessage = "Set an alarm for 7 am"),
+        )
+        assertEquals(
+            AnimeEmotion.Funny,
+            AnimeEmotionDetector.detect(latestReply = "", phase = Phase.Listening, latestUserMessage = "Haha ek funny joke suno 😂"),
+        )
+        assertEquals(
+            AnimeEmotion.Sad,
+            AnimeEmotionDetector.detect(latestReply = "", phase = Phase.Listening, latestUserMessage = "Aaj bahut sad feel ho raha hai 😔"),
+        )
+
+        val listeningPose = AnimeMotionEngine.pose(
+            phase = Phase.Listening,
+            category = AssistantCategory.Female,
+            emotion = AnimeEmotion.Listening,
+            clockSeconds = 0.35f,
+            voice = 0.65f,
+            mouthOpen = 0f,
+        )
+        assertTrue("Expected attentive tilted gaze when listening", kotlin.math.abs(listeningPose.headTiltDegrees) > 2f)
+        assertTrue("Expected slightly lifted attentive eyebrows", listeningPose.browLift > 0.3f)
+    }
+
+    @Test
+    fun splitRigKeepsTorsoAnchoredWhileHeadMovesIndependently() {
+        listOf(AssistantCategory.Female, AssistantCategory.Male).forEach { category ->
+            val speakingFrames = (0..25).map { i ->
+                AnimeMotionEngine.pose(
+                    phase = Phase.Speaking,
+                    category = category,
+                    emotion = AnimeEmotion.Happy,
+                    clockSeconds = i * 0.12f,
+                    voice = 0.8f,
+                    mouthOpen = 0.7f,
+                )
+            }
+            val maxTorsoShift = speakingFrames.maxOf { kotlin.math.abs(it.torsoShiftY) }
+            val headTiltSpan = speakingFrames.maxOf { it.headTiltDegrees } - speakingFrames.minOf { it.headTiltDegrees }
+            val headNodSpan = speakingFrames.maxOf { it.headNodY } - speakingFrames.minOf { it.headNodY }
+
+            assertTrue("Torso must stay softly anchored ($maxTorsoShift dp)", maxTorsoShift <= 0.6f)
+            assertTrue("Head should articulate independently with tilt ($headTiltSpan deg)", headTiltSpan > 2.2f)
+            assertTrue("Head should nod independently while speaking ($headNodSpan dp)", headNodSpan > 1.8f)
+        }
+    }
+
+    @Test
+    fun mouthFrameModulatesWidthAndJawDropDuringSpeaking() {
+        val idle = AnimeMouthSync.mouthFrame(Phase.Listening, mouthOpen = 0.5f, clockSeconds = 1.0f)
+        assertEquals(0f, idle.open, 0.0001f)
+        assertEquals(0f, idle.jawDropNorm, 0.0001f)
+
+        val visemes = (0..20).map { i ->
+            AnimeMouthSync.mouthFrame(Phase.Speaking, mouthOpen = 0.85f, clockSeconds = i * 0.09f)
+        }
+        val widthSpan = visemes.maxOf { it.widthMod } - visemes.minOf { it.widthMod }
+        val jawSpan = visemes.maxOf { it.jawDropNorm } - visemes.minOf { it.jawDropNorm }
+        assertTrue("Expected dynamic horizontal viseme width changes ($widthSpan)", widthSpan > 0.05f)
+        assertTrue("Expected dynamic vertical jaw drop changes ($jawSpan)", jawSpan > 0.12f)
+    }
+
+    @Test
+    fun allCharactersHaveTightNonOverlappingEyeMouthAndNeckBounds() {
+        AnimeCharacterCatalog.all.forEach { spec ->
+            assertTrue("${spec.id} neckJointY out of range", spec.neckJointY in 0.40f..0.65f)
+            assertTrue(
+                "${spec.id} mouthOverlay must sit cleanly below eyesOverlay to prevent blur/ghosting",
+                spec.mouthOverlay.top >= spec.eyesOverlay.bottom - 0.01f,
+            )
+            assertTrue("${spec.id} mouthOverlay must stay above neckJointY", spec.mouthOverlay.bottom <= spec.neckJointY)
+            assertTrue("${spec.id} eyesOverlay width valid", spec.eyesOverlay.right > spec.eyesOverlay.left)
+            assertTrue("${spec.id} mouthOverlay width valid", spec.mouthOverlay.right > spec.mouthOverlay.left)
+        }
+    }
 }

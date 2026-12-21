@@ -249,6 +249,15 @@ object BusyCallManager {
         finishInternal(appCtx, reasonLabel = null, announceSummary = true)
     }
 
+    fun onAudioCaptureSilenced() {
+        _state.update {
+            if (!it.active) it
+            else it.copy(
+                statusText = "Android muted app mic capture during the active call — caller can still hear speakerphone, but live transcription may be blocked by OS.",
+            )
+        }
+    }
+
     fun dismissSummary() {
         _state.update { it.copy(lastRecord = null) }
     }

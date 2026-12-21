@@ -181,6 +181,12 @@ private fun AssistBottomDock(
             }
         }
     }
+    val askForTool = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        session.permissionAnswered(granted)
+    }
+    androidx.compose.runtime.LaunchedEffect(state.permissionNeeded) {
+        state.permissionNeeded?.let(askForTool::launch)
+    }
 
     val phase = when {
         state.phase == Phase.Listening && !state.micActive -> Phase.Off
@@ -242,7 +248,6 @@ private fun AssistBottomDock(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    val orbSize = minOf(maxWidth, 240.dp)
                     val prefs = remember { app.shilex.android.data.Settings(context) }
                     var avatarStyle by remember { mutableStateOf(prefs.avatarStyle) }
                     var assistantCategory by remember { mutableStateOf(prefs.assistantCategory) }
@@ -255,14 +260,17 @@ private fun AssistBottomDock(
                         }
                         onDispose { prefs.unwatch(listener) }
                     }
+                    val orbSize = minOf(maxWidth, if (avatarStyle == app.shilex.android.data.AvatarStyle.Anime) 280.dp else 240.dp)
                     if (avatarStyle == app.shilex.android.data.AvatarStyle.Anime) {
                         val lastAssistantReply = state.lines.lastOrNull { !it.fromUser }?.text.orEmpty()
+                        val lastUserMessage = state.lines.lastOrNull { it.fromUser }?.text.orEmpty()
                         app.shilex.android.ui.AnimeTalkingAvatar(
                             category = assistantCategory,
                             characterId = avatarCharacterId,
                             phase = phase,
                             level = level,
                             latestReply = lastAssistantReply,
+                            latestUserMessage = lastUserMessage,
                             contentDescription = "${Branding.ASSISTANT_NAME}: $statusText",
                             modifier = Modifier.size(orbSize).aspectRatio(1f),
                         )

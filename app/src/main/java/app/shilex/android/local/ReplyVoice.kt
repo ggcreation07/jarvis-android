@@ -2,6 +2,7 @@ package app.shilex.android.local
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.os.Handler
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -10,6 +11,7 @@ import app.shilex.android.Diag
 import app.shilex.android.audio.VoiceVolume
 import app.shilex.android.data.AssistantCategory
 import app.shilex.android.data.Settings
+import app.shilex.android.notify.CallAudioBridge
 import java.util.Locale
 
 /**
@@ -44,7 +46,19 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
                     SelfVoice.ended()
-                    if (utteranceId == LOUD_NOTICE) restoreAssistantAttributes()
+                    if (utteranceId == LOUD_NOTICE) {
+                        Diag.w("local: loud notice TTS error")
+                        restoreAssistantAttributes()
+                    }
+                    if (utteranceId == REPLY) main.post { partDone = null; onReplyDone() }
+                }
+
+                override fun onError(utteranceId: String?, errorCode: Int) {
+                    SelfVoice.ended()
+                    if (utteranceId == LOUD_NOTICE) {
+                        Diag.w("local: loud notice TTS error (code=$errorCode)")
+                        restoreAssistantAttributes()
+                    }
                     if (utteranceId == REPLY) main.post { partDone = null; onReplyDone() }
                 }
             })
@@ -112,6 +126,9 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
         main.postDelayed({
             val voice = tts?.takeIf { ready }
             if (voice != null) {
+                val audio = context.getSystemService(AudioManager::class.java)
+                val ext = CallAudioBridge.isExternalOutputActive(context)
+                Diag.i("local: loud notice TTS (mode=${audio?.mode}, extOut=$ext, ready=$ready)")
                 applyCategoryVoice(voice)
                 voice.setAudioAttributes(
                     AudioAttributes.Builder()

@@ -13,6 +13,7 @@ class OnboardingPermissionsTest {
     fun android13PlusIncludesAllRequestedRuntimePermissions() {
         val perms = OnboardingPermissions.allPermissions(Build.VERSION_CODES.TIRAMISU, includeSms = true)
         assertTrue(Manifest.permission.RECORD_AUDIO in perms)
+        assertTrue(Manifest.permission.CAMERA in perms)
         assertTrue(Manifest.permission.CALL_PHONE in perms)
         assertTrue(Manifest.permission.READ_PHONE_STATE in perms)
         assertTrue(Manifest.permission.READ_CALL_LOG in perms)
@@ -31,6 +32,7 @@ class OnboardingPermissionsTest {
     fun playBuildAndAndroid12FilterPermissionsCorrectly() {
         val perms = OnboardingPermissions.allPermissions(Build.VERSION_CODES.S_V2, includeSms = false)
         assertTrue(Manifest.permission.RECORD_AUDIO in perms)
+        assertTrue(Manifest.permission.CAMERA in perms)
         assertTrue(Manifest.permission.READ_CONTACTS in perms)
         assertTrue(Manifest.permission.READ_CALENDAR in perms)
         assertTrue(Manifest.permission.WRITE_CALENDAR in perms)
@@ -57,8 +59,9 @@ class OnboardingPermissionsTest {
         assertFalse(Manifest.permission.READ_CALENDAR in missing)
         assertTrue(Manifest.permission.WRITE_CALENDAR in missing)
         assertTrue(Manifest.permission.SEND_SMS in missing)
+        assertTrue(Manifest.permission.CAMERA in missing)
         assertTrue(Manifest.permission.ACCESS_FINE_LOCATION in missing)
-        assertEquals(10, missing.size)
+        assertEquals(11, missing.size)
     }
 
     @Test

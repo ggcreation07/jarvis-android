@@ -41,6 +41,7 @@ object Capabilities {
         Capability("ui_read", "Read the screen", Risk.Medium),
         Capability("ui_see", "Look at the live screen", Risk.Medium),
         Capability("screen_share", "Share live screen", Risk.Medium),
+        Capability("camera_see", "Look with camera silently", Risk.Medium),
         Capability("notifications_check", "Check notifications", Risk.Medium),
         Capability("read_latest_message", "Read incoming message", Risk.Medium),
         Capability("watch_messages", "Watch messages", Risk.Low),

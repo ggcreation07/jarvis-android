@@ -1,10 +1,13 @@
 package app.shilex.android.audio
 
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.os.Build
 import android.os.Process
 import android.os.SystemClock
+import app.shilex.android.Diag
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -135,10 +138,14 @@ class Speaker {
     private var track: AudioTrack? = null
     private var trackRate = 0
     private var trackCallBoost = false
+    private var trackPreferredDeviceId: Int? = null
     private var underrunsSeen = 0
 
-    /** Set true while speaking into a speakerphone call so audio routes via USAGE_MEDIA at full volume. */
+    /** Set true while speaking into a speakerphone call so audio routes via USAGE_MEDIA at max clean volume. */
     @Volatile var callOutputBoost = false
+
+    /** Optional built-in speaker target on API 28+ so Bluetooth A2DP/wired headsets don't steal call audio. */
+    @Volatile var preferredCallDevice: AudioDeviceInfo? = null
 
     // A 16 kHz copy of everything written to the track, for the echo canceller (TalkOver).
     private val ring = ShortArray(RING)
@@ -298,13 +305,25 @@ class Speaker {
         track = null
         trackRate = 0
         trackCallBoost = false
+        trackPreferredDeviceId = null
         underrunsSeen = 0
         clearRing()
     }
 
     private fun trackFor(rate: Int): AudioTrack {
         val boost = callOutputBoost
-        track?.let { if (trackRate == rate && trackCallBoost == boost) return it else runCatching { it.release() } }
+        val targetDevice = if (boost) preferredCallDevice else null
+        track?.let {
+            if (trackRate == rate && trackCallBoost == boost) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && trackPreferredDeviceId != targetDevice?.id) {
+                    runCatching { it.setPreferredDevice(targetDevice) }
+                    trackPreferredDeviceId = targetDevice?.id
+                }
+                return it
+            } else {
+                runCatching { it.release() }
+            }
+        }
         val minBuffer = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
         // Use at least ~2 seconds of hardware PCM buffer so long responses glide smoothly past jitter spikes.
         val twoSecondsBytes = rate * 2 * BUFFER_SECONDS
@@ -326,12 +345,27 @@ class Speaker {
             .setBufferSizeInBytes(bufferSize)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
-        created.setVolume(if (boost) 1.0f else VoiceVolume.LEVEL)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && targetDevice != null) {
+            runCatching { created.setPreferredDevice(targetDevice) }
+        }
+        val vol = if (boost) CALL_BOOST_VOLUME else VoiceVolume.LEVEL
+        created.setVolume(vol)
         created.play()
+        val routedType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { created.routedDevice?.type }.getOrNull()
+        } else {
+            null
+        }
+        Diag.i(
+            "speaker: track opened (rate=$rate, session=${created.audioSessionId}, boost=$boost, " +
+                "usage=${if (boost) "MEDIA" else "ASSISTANT"}, prefDev=${targetDevice?.type ?: "auto"}, " +
+                "routedDev=${routedType ?: "pending"}, vol=$vol, buf=$bufferSize)",
+        )
         clearRing()
         track = created
         trackRate = rate
         trackCallBoost = boost
+        trackPreferredDeviceId = targetDevice?.id
         underrunsSeen = 0
         return created
     }
@@ -388,5 +422,7 @@ class Speaker {
         const val RING = REF_RATE * 4 // 4 s
         const val LEAD_IN_MS = 160L
         const val BUFFER_SECONDS = 2
+        // Slightly below 1.0f (-0.4 dB) prevents DAC/speaker clipping near the mic capsule that triggers modem NLP gating.
+        const val CALL_BOOST_VOLUME = 0.95f
     }
 }

@@ -5,8 +5,16 @@ import androidx.compose.ui.graphics.Color
 import app.shilex.android.R
 import app.shilex.android.data.AssistantCategory
 
-/** Normalized rectangle `[0f, 1f]` covering eyes and mouth for crisp pixel-locked overlays. */
-data class FaceOverlayRect(
+/** Normalized rectangle `[0f, 1f]` tightly wrapping just the mouth/lips for crisp artifact-free lip-sync. */
+data class MouthOverlayRect(
+    val left: Float,
+    val right: Float,
+    val top: Float,
+    val bottom: Float,
+)
+
+/** Normalized rectangle `[0f, 1f]` tightly wrapping both eyes for crisp blink crossfades. */
+data class EyesOverlayRect(
     val left: Float,
     val right: Float,
     val top: Float,
@@ -29,22 +37,29 @@ data class AnimeCharacterSpec(
     val category: AssistantCategory,
     val name: String,
     val styleTag: String,
-    @DrawableRes val idleRes: Int,
-    @DrawableRes val talkRes: Int,
-    @DrawableRes val blinkRes: Int,
+    @param:DrawableRes val idleRes: Int,
+    @param:DrawableRes val talkRes: Int,
+    @param:DrawableRes val blinkRes: Int,
     val glowPrimary: Color,
     val glowSecondary: Color,
     val eyeY: Float,
     val leftEyeX: Float,
     val rightEyeX: Float,
-    val faceOverlay: FaceOverlayRect,
+    /** Vertical collar/neck split fraction `[0f, 1f]`: head above this rotates/nods independently from steady shoulders below. */
+    val neckJointY: Float,
+    /** Horizontal neck pivot X fraction `[0f, 1f]`. */
+    val neckPivotX: Float,
+    /** Tight eyes box used for blink crossfade without disturbing mouth or cheeks. */
+    val eyesOverlay: EyesOverlayRect,
+    /** Tight mouth box used for lip-sync crossfade without ghosting eyes or cheeks. */
+    val mouthOverlay: MouthOverlayRect,
     val hairLayout: HairLayout,
 )
 
 /**
  * Curated roster of 4 Female and 4 Male youthful (~19-20yo) glowing transparent anime characters
  * spanning diverse styles (Cyber, Classic, Street, Academy, Fantasy) — all pixel-locked with
- * matching idle, talking, and blinking frames.
+ * matching idle, talking, and blinking frames plus exact head/neck/eyes/mouth rig coordinates.
  */
 object AnimeCharacterCatalog {
     const val DEFAULT_FEMALE_ID = "f_cyber"
@@ -65,7 +80,10 @@ object AnimeCharacterCatalog {
             eyeY = 0.31f,
             leftEyeX = 0.51f,
             rightEyeX = 0.63f,
-            faceOverlay = FaceOverlayRect(0.42f, 0.72f, 0.20f, 0.46f),
+            neckJointY = 0.45f,
+            neckPivotX = 0.54f,
+            eyesOverlay = EyesOverlayRect(0.45f, 0.70f, 0.24f, 0.35f),
+            mouthOverlay = MouthOverlayRect(0.50f, 0.62f, 0.35f, 0.43f),
             hairLayout = HairLayout.CyberLeftFlow,
         ),
         AnimeCharacterSpec(
@@ -81,7 +99,10 @@ object AnimeCharacterCatalog {
             eyeY = 0.41f,
             leftEyeX = 0.41f,
             rightEyeX = 0.59f,
-            faceOverlay = FaceOverlayRect(0.30f, 0.70f, 0.28f, 0.60f),
+            neckJointY = 0.59f,
+            neckPivotX = 0.50f,
+            eyesOverlay = EyesOverlayRect(0.32f, 0.68f, 0.33f, 0.46f),
+            mouthOverlay = MouthOverlayRect(0.42f, 0.58f, 0.47f, 0.57f),
             hairLayout = HairLayout.SymmetricLongHair,
         ),
         AnimeCharacterSpec(
@@ -97,7 +118,10 @@ object AnimeCharacterCatalog {
             eyeY = 0.41f,
             leftEyeX = 0.42f,
             rightEyeX = 0.58f,
-            faceOverlay = FaceOverlayRect(0.31f, 0.69f, 0.29f, 0.60f),
+            neckJointY = 0.58f,
+            neckPivotX = 0.50f,
+            eyesOverlay = EyesOverlayRect(0.33f, 0.67f, 0.33f, 0.46f),
+            mouthOverlay = MouthOverlayRect(0.42f, 0.58f, 0.47f, 0.57f),
             hairLayout = HairLayout.SymmetricLongHair,
         ),
         AnimeCharacterSpec(
@@ -113,7 +137,10 @@ object AnimeCharacterCatalog {
             eyeY = 0.39f,
             leftEyeX = 0.42f,
             rightEyeX = 0.58f,
-            faceOverlay = FaceOverlayRect(0.31f, 0.69f, 0.27f, 0.58f),
+            neckJointY = 0.56f,
+            neckPivotX = 0.50f,
+            eyesOverlay = EyesOverlayRect(0.33f, 0.67f, 0.31f, 0.44f),
+            mouthOverlay = MouthOverlayRect(0.42f, 0.58f, 0.45f, 0.55f),
             hairLayout = HairLayout.SymmetricLongHair,
         ),
 
@@ -131,7 +158,10 @@ object AnimeCharacterCatalog {
             eyeY = 0.37f,
             leftEyeX = 0.42f,
             rightEyeX = 0.58f,
-            faceOverlay = FaceOverlayRect(0.34f, 0.66f, 0.26f, 0.56f),
+            neckJointY = 0.54f,
+            neckPivotX = 0.50f,
+            eyesOverlay = EyesOverlayRect(0.33f, 0.67f, 0.29f, 0.42f),
+            mouthOverlay = MouthOverlayRect(0.42f, 0.58f, 0.43f, 0.53f),
             hairLayout = HairLayout.UpperHairTufts,
         ),
         AnimeCharacterSpec(
@@ -147,7 +177,10 @@ object AnimeCharacterCatalog {
             eyeY = 0.38f,
             leftEyeX = 0.43f,
             rightEyeX = 0.57f,
-            faceOverlay = FaceOverlayRect(0.33f, 0.67f, 0.27f, 0.58f),
+            neckJointY = 0.56f,
+            neckPivotX = 0.50f,
+            eyesOverlay = EyesOverlayRect(0.34f, 0.66f, 0.30f, 0.43f),
+            mouthOverlay = MouthOverlayRect(0.42f, 0.58f, 0.44f, 0.54f),
             hairLayout = HairLayout.UpperHairTufts,
         ),
         AnimeCharacterSpec(
@@ -163,7 +196,10 @@ object AnimeCharacterCatalog {
             eyeY = 0.41f,
             leftEyeX = 0.44f,
             rightEyeX = 0.56f,
-            faceOverlay = FaceOverlayRect(0.34f, 0.66f, 0.30f, 0.60f),
+            neckJointY = 0.57f,
+            neckPivotX = 0.50f,
+            eyesOverlay = EyesOverlayRect(0.35f, 0.65f, 0.33f, 0.46f),
+            mouthOverlay = MouthOverlayRect(0.42f, 0.58f, 0.46f, 0.56f),
             hairLayout = HairLayout.UpperHairTufts,
         ),
         AnimeCharacterSpec(
@@ -179,7 +215,10 @@ object AnimeCharacterCatalog {
             eyeY = 0.39f,
             leftEyeX = 0.42f,
             rightEyeX = 0.58f,
-            faceOverlay = FaceOverlayRect(0.33f, 0.67f, 0.28f, 0.58f),
+            neckJointY = 0.56f,
+            neckPivotX = 0.50f,
+            eyesOverlay = EyesOverlayRect(0.34f, 0.66f, 0.31f, 0.44f),
+            mouthOverlay = MouthOverlayRect(0.42f, 0.58f, 0.45f, 0.55f),
             hairLayout = HairLayout.UpperHairTufts,
         ),
     )

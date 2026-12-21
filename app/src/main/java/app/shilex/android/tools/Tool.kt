@@ -55,6 +55,12 @@ interface ToolHost {
             code = "unavailable",
             message = "Live screen sharing is not available right now.",
         )
+
+    /** Latest spoken/typed text from the current user turn, used to disambiguate camera lens intent. */
+    fun recentUserSpeech(): String = ""
+
+    /** Sends an optional captured JPEG frame directly into the live Gemini session context. */
+    fun sendLiveFrame(jpeg: ByteArray) {}
 }
 
 /** Tool results the model reads. `status` is always one of these words. */

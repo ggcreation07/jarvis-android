@@ -33,6 +33,7 @@ import app.shilex.android.memory.ChatMemory
 import app.shilex.android.memory.ConversationMemoryRules
 import app.shilex.android.memory.MemoryStore
 import app.shilex.android.notify.BusyCallManager
+import app.shilex.android.notify.CallAudioBridge
 import app.shilex.android.orb.FloatingOrb
 import app.shilex.android.task.TaskTracker
 import kotlinx.coroutines.CoroutineScope
@@ -74,7 +75,11 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     private val http = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
     private val client = LiveClient(http)
     private val speaker = Speaker()
-    private val mic = MicRecorder(app, ::onMicChunk)
+    private val mic = MicRecorder(app, ::onMicChunk) { silenced ->
+        if (busyCallActive && silenced) {
+            BusyCallManager.onAudioCaptureSilenced()
+        }
+    }
     private val wave = WaveStop(app) { interrupt("a wave") }
     private val talkOver = TalkOver(speaker)
     private val transcript = Transcript()
@@ -95,6 +100,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         note = { if (wanted) client.send(LiveProtocol.appNoteMessage(it)) },
         endSoon = ::endAfterReply,
         onScreenShare = { enabled -> if (enabled) screenShare.start() else screenShare.stop() },
+        onLiveFrame = { jpeg -> if (wanted && socketReady && !busyCallActive) client.sendVideo(jpeg) },
     )
     private val musicPause = MusicPause(app)
 
@@ -273,6 +279,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             assistantCategory = assistantCategory,
         )
         busyCallActive = true
+        speaker.preferredCallDevice = CallAudioBridge.findBuiltInSpeaker(app)
         speaker.callOutputBoost = true
         val owner = userName.trim().ifEmpty { "your user" }
         val cleanReason = busyReason.trim().ifEmpty { "abhi busy hain" }
@@ -317,6 +324,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         busyCallActive = false
         busyCallInstruction = null
         speaker.callOutputBoost = false
+        speaker.preferredCallDevice = null
         if (stopSession && wasBusy && wanted) {
             stop("busy call ended")
         }
@@ -336,6 +344,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         busyCallActive = false
         busyCallInstruction = null
         speaker.callOutputBoost = false
+        speaker.preferredCallDevice = null
         clearPreRoll()
         reconnectJob?.cancel()
         reconnectJob = null
@@ -731,15 +740,15 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
 
     private fun onMicChunk(raw: ByteArray) {
         if (!wanted || !micWanted || (inActiveCall && !busyCallActive)) return
-        val audible = speaker.isAudible()
-        val suppressNoise = settings.noiseCancellation && (!audible || headphonesConnected(app))
-        val pcm = talkOver.clean(raw, suppressNoise = suppressNoise)
-        val level = pcmLevel(pcm)
+        val echoTailMs = if (busyCallActive) BUSY_CALL_ECHO_TAIL_MS else DEFAULT_ECHO_TAIL_MS
+        val audible = speaker.isAudible(echoTailMs)
         // Prevent speaker echo from feeding back into Gemini and cutting off JARVIS's own reply.
         val muteForEcho = audible && (busyCallActive || (!headphonesConnected(app) && settings.halfDuplex))
         if (muteForEcho) {
             if (!busyCallActive && settings.talkOver && talkOver.available) {
-                val cut = talkOver.duringReply(raw, pcm)
+                val suppressNoise = settings.noiseCancellation && headphonesConnected(app)
+                val cleaned = talkOver.clean(raw, suppressNoise = suppressNoise)
+                val cut = talkOver.duringReply(raw, cleaned)
                 if (cut == null) {
                     mutedChunks++
                     return
@@ -751,6 +760,14 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             mutedChunks++
             return
         }
+        val pcm = if (busyCallActive) {
+            // Preserve thin narrowband cellular caller audio from the speakerphone without SpeexDSP suppression.
+            raw
+        } else {
+            val suppressNoise = settings.noiseCancellation && (!audible || headphonesConnected(app))
+            talkOver.clean(raw, suppressNoise = suppressNoise)
+        }
+        val level = pcmLevel(pcm)
         _level.value = loudness(level)
         if (level > loudest) loudest = level
         if (!replyStarted && level >= VOICE_LEVEL) {
@@ -797,6 +814,8 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         private const val MIC_RETRY_LIMIT = 15
         private const val PRE_ROLL_CHUNKS = 25 // up to 2.5 s while SetupComplete finishes
         private const val DROP_TIMEOUT_MS = 1_200L
+        private const val DEFAULT_ECHO_TAIL_MS = 300L
+        private const val BUSY_CALL_ECHO_TAIL_MS = 160L
         private const val LOUD_LEVEL = 3_000f // a clear voice near the phone
 
         @Volatile private var instance: VoiceSession? = null

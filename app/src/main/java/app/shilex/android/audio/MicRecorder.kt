@@ -6,6 +6,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
@@ -14,6 +15,8 @@ import android.os.Build
 import app.shilex.android.Diag
 import app.shilex.android.data.Settings
 import app.shilex.android.live.LiveProtocol
+import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 16 kHz mono PCM from the mic, in 100 ms chunks, on its own thread.
@@ -24,6 +27,7 @@ import app.shilex.android.live.LiveProtocol
 class MicRecorder(
     private val context: Context,
     private val onChunk: (ByteArray) -> Unit,
+    private val onCallSilencedChanged: ((Boolean) -> Unit)? = null,
 ) {
     @Volatile private var running = false
     private var thread: Thread? = null
@@ -69,6 +73,17 @@ class MicRecorder(
             Diag.w("mic: could not open (busy or blocked)")
             return false
         }
+        val audio = context.getSystemService(AudioManager::class.java)
+        val preferredMic = if (duringCall && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                audio?.getDevices(AudioManager.GET_DEVICES_INPUTS)
+                    ?.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+            }.getOrNull()?.also { micDev ->
+                runCatching { record.setPreferredDevice(micDev) }
+            }
+        } else {
+            null
+        }
         val echo = runCatching {
             if (!duringCall && AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(record.audioSessionId) else null
         }.getOrNull()
@@ -80,8 +95,42 @@ class MicRecorder(
         }.getOrNull()
         val effects = listOfNotNull(echo, noise, agc).onEach { runCatching { it.enabled = true } }
         val hw = inspectHardware(context)
+
+        val lastSilenced = AtomicReference<Boolean?>(null)
+        val recordingCallback = if (duringCall && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            object : AudioManager.AudioRecordingCallback() {
+                override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
+                    val mine = configs.firstOrNull { it.clientAudioSessionId == record.audioSessionId } ?: return
+                    val silenced = mine.isClientSilenced
+                    val prev = lastSilenced.getAndSet(silenced)
+                    if (prev != silenced) {
+                        val devType = mine.audioDevice?.type
+                        if (silenced) {
+                            Diag.w("mic: OS silenced AudioRecord during call (src=$chosenSource, dev=$devType)")
+                        } else {
+                            Diag.i("mic: AudioRecord unsilenced during call (src=$chosenSource, dev=$devType)")
+                        }
+                        onCallSilencedChanged?.invoke(silenced)
+                    }
+                }
+            }.also { cb ->
+                runCatching {
+                    record.registerAudioRecordingCallback(Executor { it.run() }, cb)
+                }
+            }
+        } else {
+            null
+        }
+
+        val routedType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { record.routedDevice?.type }.getOrNull()
+        } else {
+            null
+        }
         Diag.i(
-            "mic: started (duringCall=$duringCall, source=$chosenSource, builtInMics=${hw.builtInMicCount}, dualMic=${hw.hasDualMic}, " +
+            "mic: started (duringCall=$duringCall, source=$chosenSource, session=${record.audioSessionId}, " +
+                "prefMic=${preferredMic?.type ?: "auto"}, routedMic=${routedType ?: "pending"}, " +
+                "builtInMics=${hw.builtInMicCount}, dualMic=${hw.hasDualMic}, " +
                 "echo=${echo != null}, noise=${noise != null}, agc=${agc != null})",
         )
 
@@ -89,25 +138,65 @@ class MicRecorder(
         val started = runCatching { record.startRecording() }.isSuccess
         if (!started || record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
             running = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && recordingCallback != null) {
+                runCatching { record.unregisterAudioRecordingCallback(recordingCallback) }
+            }
             effects.forEach { runCatching { it.release() } }
             runCatching { record.release() }
             Diag.w("mic: startRecording failed")
             return false
         }
+        if (duringCall && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val cfg = record.activeRecordingConfiguration
+                if (cfg != null) {
+                    lastSilenced.set(cfg.isClientSilenced)
+                    Diag.i("mic: call capture config (silenced=${cfg.isClientSilenced}, dev=${cfg.audioDevice?.type}, fx=${cfg.effects.size})")
+                    if (cfg.isClientSilenced) onCallSilencedChanged?.invoke(true)
+                }
+            }
+        }
         thread = Thread({
             val buffer = ByteArray(chunkBytes)
             var reportedError = false
+            var callChunks = 0
+            var silentChunks = 0
+            var windowPeak = 0
             try {
                 while (running) {
                     val read = record.read(buffer, 0, buffer.size)
                     if (read > 0) {
-                        onChunk(buffer.copyOf(read))
+                        val copy = buffer.copyOf(read)
+                        if (duringCall) {
+                            val peak = pcmLevel(copy)
+                            if (peak > windowPeak) windowPeak = peak
+                            if (peak < SILENT_PCM_THRESHOLD) silentChunks++
+                            callChunks++
+                            if (callChunks >= CALL_TELEMETRY_CHUNKS) {
+                                val rType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                    runCatching { record.routedDevice?.type }.getOrNull()
+                                } else {
+                                    null
+                                }
+                                Diag.i(
+                                    "mic: call-rx window (chunks=$callChunks, silent=$silentChunks, peak=$windowPeak, " +
+                                        "silenced=${lastSilenced.get() ?: false}, routedMic=${rType ?: "unknown"})",
+                                )
+                                callChunks = 0
+                                silentChunks = 0
+                                windowPeak = 0
+                            }
+                        }
+                        onChunk(copy)
                     } else if (read < 0 && !reportedError) {
                         reportedError = true
                         Diag.w("mic: read error $read")
                     }
                 }
             } finally {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && recordingCallback != null) {
+                    runCatching { record.unregisterAudioRecordingCallback(recordingCallback) }
+                }
                 runCatching { record.stop() }
                 effects.forEach { runCatching { it.release() } }
                 runCatching { record.release() }
@@ -156,6 +245,9 @@ class MicRecorder(
             MediaRecorder.AudioSource.MIC,
             MediaRecorder.AudioSource.VOICE_COMMUNICATION,
         )
+
+        private const val SILENT_PCM_THRESHOLD = 12
+        private const val CALL_TELEMETRY_CHUNKS = 30 // ~3s at 100 ms chunks
 
         fun inspectHardware(context: Context): MicHardware {
             val audio = context.getSystemService(AudioManager::class.java)

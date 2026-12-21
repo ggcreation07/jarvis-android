@@ -36,6 +36,7 @@ import app.shilex.android.live.FunctionResult
 import app.shilex.android.tools.AppTools
 import app.shilex.android.tools.BookingTools
 import app.shilex.android.tools.CalendarTools
+import app.shilex.android.tools.CameraTools
 import app.shilex.android.tools.ClockTools
 import app.shilex.android.tools.CommsTools
 import app.shilex.android.tools.DeviceTools
@@ -84,12 +85,13 @@ class ToolRunner(
     private val onScreenShare: (Boolean) -> ScreenShareOutcome = {
         ScreenShareOutcome(false, "unavailable", "Live screen sharing is not available right now.")
     },
+    private val onLiveFrame: (ByteArray) -> Unit = {},
 ) : ToolHost {
     private val tools = (
         CommsTools.all() + ClockTools.all() + ReminderTools.all() + MediaTools.all() + InfoTools.all() +
             // Play build: no tool lets Gemini read or operate the screen (Play's Accessibility policy).
             (if (BuildConfig.AI_SCREEN_CONTROL) ScreenTools.all() + BookingTools.all() else emptyList()) +
-            AppTools.all() + DeviceTools.all() + NotifyTools.all() + CalendarTools.all() + MailTools.all() + MemoryTools.all() + MapTools.all()
+            AppTools.all() + DeviceTools.all() + NotifyTools.all() + CalendarTools.all() + MailTools.all() + MemoryTools.all() + MapTools.all() + CameraTools.all()
         ).associateBy { it.name }
 
     private val duplicates = DuplicateGuard()
@@ -317,6 +319,10 @@ class ToolRunner(
     }
 
     override fun setScreenSharing(enabled: Boolean): ScreenShareOutcome = onScreenShare(enabled)
+
+    override fun recentUserSpeech(): String = turnUserText.toString().ifBlank { heard.toString() }
+
+    override fun sendLiveFrame(jpeg: ByteArray) = onLiveFrame(jpeg)
 
     private fun userAuthorizedSendTool(tool: String): Boolean =
         tool in MESSAGE_SEND_TOOLS && SendIntent.userAskedToSend(turnUserText.toString())

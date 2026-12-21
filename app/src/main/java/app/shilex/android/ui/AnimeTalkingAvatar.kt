@@ -16,6 +16,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -36,32 +37,53 @@ import app.shilex.android.assistant.Phase
 import app.shilex.android.data.AssistantCategory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlin.math.PI
-import kotlin.math.cos
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-/** Pure math helper driving natural anime mouth lip-sync & cutout frame mapping. */
+/** Pure math helper driving realistic syllable-accurate anime lip-sync & shape modulation. */
 internal object AnimeMouthSync {
+    data class MouthFrame(
+        val open: Float,
+        val jawDropNorm: Float,
+        val widthMod: Float,
+    )
+
     /**
      * Returns target mouth-open amount in `[0f, 1f]`.
-     * Combines real-time audio [level] (Gemini Live) with a gentle natural syllable cadence so
-     * local TTS replies (where live amplitude may be 0) still animate smoothly as if talking.
+     * Combines real-time audio [level] (Gemini Live) with a multi-harmonic phonetic syllable cadence
+     * including natural consonant closures so speech matches realistic mouth openings rather than
+     * staying half-open continuously.
      */
     fun targetOpen(phase: Phase, level: Float, clockSeconds: Float): Float {
         if (phase != Phase.Speaking) return 0f
         val safeLevel = level.coerceIn(0f, 1f)
-        val wavePrimary = (sin(clockSeconds * 16.5f) * 0.5f + 0.5f)
-        val waveAccent = (sin(clockSeconds * 9.3f + 1.1f) * 0.5f + 0.5f)
-        val breathPause = if (sin(clockSeconds * 2.1f) < -0.78f) 0.15f else 1f
-        val cadence = ((0.62f * wavePrimary) + (0.38f * waveAccent)) * breathPause
-        val driven = if (safeLevel > 0.06f) {
-            (0.25f * cadence + 0.95f * safeLevel) * (0.45f + 0.55f * wavePrimary)
+        val syllable = (sin(clockSeconds * 15.8f) * 0.5f + 0.5f)
+        val secondary = (sin(clockSeconds * 8.9f + 1.2f) * 0.5f + 0.5f)
+        // Brief consonant/word-boundary closures make talking look genuinely spoken.
+        val phraseGate = sin(clockSeconds * 2.4f + 0.4f)
+        val breathPause = if (phraseGate < -0.74f) 0.05f else 1f
+        val consonantDip = if (sin(clockSeconds * 21.5f) < -0.82f) 0.14f else 1f
+        val cadence = ((0.64f * syllable) + (0.36f * secondary)) * breathPause * consonantDip
+        val driven = if (safeLevel > 0.05f) {
+            val boosted = (safeLevel * 1.35f).coerceIn(0f, 1f)
+            (0.18f * cadence + 0.92f * boosted) * (0.30f + 0.70f * syllable) * consonantDip
         } else {
-            cadence * 0.95f
+            cadence * 0.98f
         }
         return driven.coerceIn(0f, 1f)
+    }
+
+    /** Multi-viseme mouth geometry helper producing natural 'aa'/'oh'/'ee' lip modulation while talking. */
+    fun mouthFrame(phase: Phase, mouthOpen: Float, clockSeconds: Float): MouthFrame {
+        if (phase != Phase.Speaking || mouthOpen <= 0.04f) {
+            return MouthFrame(open = 0f, jawDropNorm = 0f, widthMod = 1f)
+        }
+        val visemeCycle = sin(clockSeconds * 7.4f + 0.6f) // -1 (rounded 'oo') .. +1 (wider 'aa'/'ee')
+        val widthMod = (1f + visemeCycle * 0.08f * mouthOpen).coerceIn(0.88f, 1.12f)
+        val jawDropNorm = (mouthOpen * (0.85f + 0.30f * (sin(clockSeconds * 11.2f) * 0.5f + 0.5f))).coerceIn(0f, 1.2f)
+        return MouthFrame(open = mouthOpen, jawDropNorm = jawDropNorm, widthMod = widthMod)
     }
 
     /** Backwards-compatible motion helper used by unit tests. */
@@ -90,7 +112,7 @@ internal object AnimeMouthSync {
         return AvatarMotion(p.shiftX, p.shiftY, p.scale, p.tiltDegrees)
     }
 
-    /** Closed/idle + open/talking drawable pair for a gender category. */
+    /** Closed/idle + open/talking drawable pair for default gender categories. */
     fun framesFor(category: AssistantCategory): Pair<Int, Int> = when (category) {
         AssistantCategory.Female ->
             R.drawable.img_cyber_f_idle_1797774185172 to R.drawable.img_cyber_f_talk_1797774210226
@@ -98,7 +120,7 @@ internal object AnimeMouthSync {
             R.drawable.img_cyber_m_idle_1797774187287 to R.drawable.img_cyber_m_talk_1797774209971
     }
 
-    /** Blinking (closed-eyes) drawable resource for a gender category. */
+    /** Blinking (closed-eyes) drawable resource for default gender categories. */
     fun blinkFrameFor(category: AssistantCategory): Int = when (category) {
         AssistantCategory.Female -> R.drawable.img_cyber_f_blink_1797774209301
         AssistantCategory.Male -> R.drawable.img_cyber_m_blink_1797774210195
@@ -106,11 +128,12 @@ internal object AnimeMouthSync {
 }
 
 /**
- * Pure transparent floating anime character with NO background box or circle:
- * - Soft contour-hugging side glow matched to gender & active emotion
- * - Breeze-swayed hair wave (strong flowing wave for Female, crisp subtle tuft motion for Male)
- * - Real eye-blinking & live voice-synced mouth lip-sync
- * - Expressive gender-specific neck tilt / head nod & emotion FX (Funny, Happy, Sad, Crying, Wow, Thinking)
+ * Transparent floating anime assistant avatar with realistic split-rig articulation:
+ * - Anchored shoulders & outfit (never rocks the whole body together as a single rigid block)
+ * - Independent neck-pivoted head & hair movement + flowing side hair wisps
+ * - Very lightweight soft rim aura (zero heavy rings or cluttered neon glow)
+ * - Automatic chat-driven facial expressions (Funny, Happy, Sad, Crying, Wow, Thinking, Attentive Listening)
+ * - Multi-viseme artifact-free lip-sync & expressive eyebrows/blush/tears
  */
 @Composable
 fun AnimeTalkingAvatar(
@@ -120,6 +143,7 @@ fun AnimeTalkingAvatar(
     characterId: String? = null,
     level: Float = 0f,
     latestReply: String = "",
+    latestUserMessage: String = "",
     emotionOverride: AnimeEmotion? = null,
     contentDescription: String? = null,
 ) {
@@ -141,8 +165,12 @@ fun AnimeTalkingAvatar(
         }
     }
 
-    val emotion = emotionOverride ?: remember(latestReply, phase) {
-        AnimeEmotionDetector.detect(latestReply, phase)
+    val emotion = emotionOverride ?: remember(latestReply, latestUserMessage, phase) {
+        AnimeEmotionDetector.detect(
+            latestReply = latestReply,
+            phase = phase,
+            latestUserMessage = latestUserMessage,
+        )
     }
     val glowPalette = remember(category, emotion, spec.id) {
         AnimeMotionEngine.glowColors(
@@ -163,7 +191,7 @@ fun AnimeTalkingAvatar(
     var mouthOpen by remember { mutableFloatStateOf(0f) }
     var blink by remember { mutableFloatStateOf(0f) }
 
-    // Always-alive 60/120fps motion clock: hair breeze, eye blink, neck tilt, breathing & mood FX.
+    // Smooth 60/120fps articulation clock for hair sway, blinking, listening nods, and lip-sync.
     LaunchedEffect(Unit) {
         var lastNs = 0L
         while (true) {
@@ -183,8 +211,9 @@ fun AnimeTalkingAvatar(
             val targetMouth = AnimeMouthSync.targetOpen(curPhase, targetV, clock)
             val targetBlink = AnimeMotionEngine.blinkAmount(clock, curCat, curEmotion, targetMouth)
 
-            voice += (targetV - voice) * (1f - exp(-12f * dt))
-            val mouthBlend = if (targetMouth > mouthOpen) 1f - exp(-26f * dt) else 1f - exp(-18f * dt)
+            voice += (targetV - voice) * (1f - exp(-13f * dt))
+            // Snappier open/close curves eliminate ghosted double-mouth mid-transitions.
+            val mouthBlend = if (targetMouth > mouthOpen) 1f - exp(-30f * dt) else 1f - exp(-22f * dt)
             mouthOpen += (targetMouth - mouthOpen) * mouthBlend
             blink += (targetBlink - blink) * (1f - exp(-28f * dt))
         }
@@ -192,6 +221,7 @@ fun AnimeTalkingAvatar(
 
     val loaded = assets
     val pose = AnimeMotionEngine.pose(phase, category, emotion, clock, voice, mouthOpen)
+    val mouthFrame = AnimeMouthSync.mouthFrame(phase, mouthOpen, clock)
 
     val semanticsMod = if (contentDescription != null) {
         modifier.semantics { this.contentDescription = contentDescription }
@@ -206,163 +236,169 @@ fun AnimeTalkingAvatar(
         if (loaded == null) return@Box
 
         val primaryColor = glowPalette.primary
-        val secondaryColor = glowPalette.secondary
-        val leftGlowFilter = remember(primaryColor) { ColorFilter.tint(primaryColor) }
-        val rightGlowFilter = remember(secondaryColor) { ColorFilter.tint(secondaryColor) }
-        val coreGlowFilter = remember(primaryColor) { ColorFilter.tint(primaryColor.copy(alpha = 0.92f)) }
+        val rimGlowFilter = remember(primaryColor) { ColorFilter.tint(primaryColor) }
 
         Canvas(Modifier.fillMaxSize()) {
             val sidePad = size.width * 0.04f
             val drawW = size.width - sidePad * 2f
             val drawH = size.height * 0.96f
             val topY = (size.height - drawH) * 0.65f
-            val pivot = Offset(size.width / 2f, topY + drawH * 0.74f)
-            val breathePulse = (sin(clock * 2.1f) * 0.5f + 0.5f)
-            val glowAlpha = (0.48f + 0.16f * breathePulse + 0.22f * voice + 0.12f * mouthOpen).coerceIn(0f, 0.90f)
 
-            // 1. Soft swirling back aura + dreamy bottom mist wrapping right below the chest.
-            drawBottomMistAndBackRibbon(
+            // Very lightweight ambient rim & soft lower chest mist (subtle, never heavy!).
+            val rimAlpha = when (phase) {
+                Phase.Listening -> (0.20f + 0.14f * voice).coerceIn(0f, 0.34f)
+                Phase.Speaking -> (0.18f + 0.12f * voice).coerceIn(0f, 0.32f)
+                Phase.Connecting -> 0.22f
+                Phase.Off -> 0.14f
+            }
+            drawLightweightMist(
                 primary = primaryColor,
-                secondary = secondaryColor,
-                clock = clock,
-                voice = voice,
+                secondary = glowPalette.secondary,
                 topY = topY,
                 drawH = drawH,
+                alpha = rimAlpha,
             )
 
-            // Silhouette halo hugging hair, shoulders, and upper chest.
-            val glowSize = IntSize((drawW * 1.06f).roundToInt().coerceAtLeast(1), (drawH * 1.03f).roundToInt().coerceAtLeast(1))
-            val glowCenterLeft = sidePad - drawW * 0.03f
-            val glowTop = topY - drawH * 0.015f
+            // Subtle single lightweight contour rim glow behind character.
+            val glowSize = IntSize((drawW * 1.03f).roundToInt().coerceAtLeast(1), (drawH * 1.01f).roundToInt().coerceAtLeast(1))
+            val glowLeft = sidePad - drawW * 0.015f
+            val glowTop = topY - drawH * 0.005f
+            drawImage(
+                image = loaded.glowMask,
+                dstOffset = IntOffset(glowLeft.roundToInt(), (glowTop + pose.torsoShiftY * density).roundToInt()),
+                dstSize = glowSize,
+                alpha = rimAlpha,
+                colorFilter = rimGlowFilter,
+            )
 
-            translate(left = pose.shiftX * density, top = pose.shiftY * density) {
-                rotate(degrees = pose.tiltDegrees, pivot = pivot) {
-                    // Tight luminous rim + fanned left/right glow halo.
-                    drawImage(
-                        image = loaded.glowMask,
-                        dstOffset = IntOffset((glowCenterLeft - drawW * 0.045f).roundToInt(), glowTop.roundToInt()),
-                        dstSize = glowSize,
-                        alpha = glowAlpha * 0.72f,
-                        colorFilter = leftGlowFilter,
-                    )
-                    drawImage(
-                        image = loaded.glowMask,
-                        dstOffset = IntOffset((glowCenterLeft + drawW * 0.045f).roundToInt(), glowTop.roundToInt()),
-                        dstSize = glowSize,
-                        alpha = glowAlpha * 0.65f,
-                        colorFilter = rightGlowFilter,
-                    )
-                    drawImage(
-                        image = loaded.glowMask,
-                        dstOffset = IntOffset(glowCenterLeft.roundToInt(), glowTop.roundToInt()),
-                        dstSize = glowSize,
-                        alpha = glowAlpha * 0.88f,
-                        colorFilter = coreGlowFilter,
-                    )
+            // 1. Anchored torso & shoulders (ONLY tiny chest breathing, ZERO rotation or horizontal sway!).
+            val bodyScale = pose.torsoBreathScale
+            val bodyLeft = sidePad - drawW * (bodyScale - 1f) * 0.5f
+            val bodyTop = topY - drawH * (bodyScale - 1f) * 0.85f + pose.torsoShiftY * density
+            val bodyW = drawW * bodyScale
+            val bodyH = drawH * bodyScale
 
-                    // 2. Grounded breathing anchored right below the chest so the character never looks floating.
-                    val scaleOffsetX = drawW * (pose.scale - 1f) * 0.5f
-                    val scaleOffsetY = drawH * (pose.scale - 1f) * 0.74f
-                    val baseLeft = sidePad - scaleOffsetX
-                    val baseTop = topY - scaleOffsetY
-                    val scaledW = drawW * pose.scale
-                    val scaledH = drawH * pose.scale
+            // Draw swaying long back hair tips behind shoulders for long-hair females.
+            drawTorsoAndBackHair(
+                image = loaded.idle,
+                left = bodyLeft,
+                top = bodyTop,
+                width = bodyW,
+                height = bodyH,
+                clock = clock,
+                spec = spec,
+                emotion = emotion,
+                voice = voice,
+            )
 
-                    drawGroundedCharacterSprite(
+            // 2. Independent neck-pivoted head + face + bangs/hair tufts + facial expressions + lip-sync.
+            val neckPivot = Offset(
+                x = bodyLeft + bodyW * spec.neckPivotX,
+                y = bodyTop + bodyH * spec.neckJointY,
+            )
+            translate(left = pose.headShiftX * density, top = pose.headNodY * density) {
+                rotate(degrees = pose.headTiltDegrees, pivot = neckPivot) {
+                    drawHeadRegion(
                         image = loaded.idle,
-                        left = baseLeft,
-                        top = baseTop,
-                        width = scaledW,
-                        height = scaledH,
+                        left = bodyLeft,
+                        top = bodyTop,
+                        width = bodyW,
+                        height = bodyH,
                         clock = clock,
                         spec = spec,
                         emotion = emotion,
                         voice = voice,
-                        alpha = 1f,
                     )
 
-                    // Crisp unshifted center face overlay for blinking eyes & lip-synced mouth.
+                    // Smooth crisp blinking eyes strictly within eyesOverlay box.
                     if (blink > 0.04f && mouthOpen < 0.72f) {
-                        drawFaceOverlay(
+                        drawTightRegion(
                             image = loaded.blink,
-                            left = baseLeft,
-                            top = baseTop,
-                            width = scaledW,
-                            height = scaledH,
-                            rect = spec.faceOverlay,
+                            left = bodyLeft,
+                            top = bodyTop,
+                            width = bodyW,
+                            height = bodyH,
+                            leftFrac = spec.eyesOverlay.left,
+                            rightFrac = spec.eyesOverlay.right,
+                            topFrac = spec.eyesOverlay.top,
+                            bottomFrac = spec.eyesOverlay.bottom,
                             alpha = blink.coerceIn(0f, 1f),
                         )
                     }
 
-                    if (mouthOpen > 0.02f) {
-                        drawFaceOverlay(
-                            image = loaded.talk,
-                            left = baseLeft,
-                            top = baseTop,
-                            width = scaledW,
-                            height = scaledH,
-                            rect = spec.faceOverlay,
-                            alpha = mouthOpen.coerceIn(0f, 1f),
+                    // Crisp multi-viseme lip-synced mouth strictly within mouthOverlay (zero eye/cheek blur!).
+                    if (mouthFrame.open > 0.03f) {
+                        drawCrispLipSyncMouth(
+                            talkImage = loaded.talk,
+                            left = bodyLeft,
+                            top = bodyTop,
+                            width = bodyW,
+                            height = bodyH,
+                            rect = spec.mouthOverlay,
+                            frame = mouthFrame,
                         )
                     }
 
-                    // 3. Delicate crying tear drops sliding smoothly under the character's exact eyes.
-                    if (emotion == AnimeEmotion.Crying) {
-                        drawAnimeTears(
-                            left = baseLeft,
-                            top = baseTop,
-                            width = scaledW,
-                            height = scaledH,
-                            clock = clock,
-                            spec = spec,
-                        )
-                    }
+                    // Realistic expressive brows, warm blush, happy squint & crying tears on head layer!
+                    drawRealisticExpressionOverlay(
+                        left = bodyLeft,
+                        top = bodyTop,
+                        width = bodyW,
+                        height = bodyH,
+                        spec = spec,
+                        pose = pose,
+                        emotion = emotion,
+                        blink = blink,
+                        clock = clock,
+                    )
                 }
             }
 
-            // 4. Translucent swirling cyan/lavender energy ribbon wrapping the lower waist in front.
-            drawFrontEnergySwirl(
-                primary = primaryColor,
-                secondary = secondaryColor,
-                clock = clock,
-                voice = voice,
-                topY = topY,
-                drawH = drawH,
-            )
+            // 3. Re-anchor front collar seam cleanly on top of neck bottom for high-collar characters (Zero neck seam!).
+            if (spec.hairLayout == HairLayout.UpperHairTufts || spec.id == "f_star") {
+                drawRectRegion(
+                    image = loaded.idle,
+                    left = bodyLeft,
+                    top = bodyTop,
+                    width = bodyW,
+                    height = bodyH,
+                    xStartFrac = 0.25f,
+                    xEndFrac = 0.75f,
+                    yStartFrac = (spec.neckJointY + 0.008f).coerceAtMost(0.95f),
+                    yEndFrac = (spec.neckJointY + 0.14f).coerceAtMost(0.99f),
+                    alpha = 1f,
+                )
+            }
 
-            // 5. Transparent emotion-matched side accent sparkles & drifting cyan light motes.
-            drawEmotionSideFx(
+            // 4. Minimal emotion/listening indicators (clean ear pulse when listening, delicate tears/sparks for moods).
+            drawLightweightStatusAccents(
+                phase = phase,
                 emotion = emotion,
                 primary = primaryColor,
-                secondary = secondaryColor,
+                secondary = glowPalette.secondary,
                 clock = clock,
                 voice = voice,
-                phase = phase,
             )
         }
     }
 }
 
-/** Draws the soft luminous mist pool under the waist + back arc of the glowing cyan energy ribbon. */
-private fun DrawScope.drawBottomMistAndBackRibbon(
+/** Very subtle airy haze under the fading chest edge (replaces heavy neon energy rings). */
+private fun DrawScope.drawLightweightMist(
     primary: Color,
     secondary: Color,
-    clock: Float,
-    voice: Float,
     topY: Float,
     drawH: Float,
+    alpha: Float,
 ) {
     val cx = size.width / 2f
-    val mistY = topY + drawH * 0.67f
-    val mistRadius = size.width * 0.45f
-    val pulse = 0.86f + 0.14f * sin(clock * 2.0f) + 0.14f * voice
-
-    // Soft glowing bottom haze melting the chest fade seamlessly into air.
+    val mistY = topY + drawH * 0.70f
+    val mistRadius = size.width * 0.36f
     drawCircle(
         brush = Brush.radialGradient(
             colors = listOf(
-                primary.copy(alpha = (0.30f * pulse).coerceAtMost(0.46f)),
-                secondary.copy(alpha = (0.14f * pulse).coerceAtMost(0.24f)),
+                primary.copy(alpha = (alpha * 0.45f).coerceAtMost(0.18f)),
+                secondary.copy(alpha = (alpha * 0.20f).coerceAtMost(0.08f)),
                 Color.Transparent,
             ),
             center = Offset(cx, mistY),
@@ -371,118 +407,13 @@ private fun DrawScope.drawBottomMistAndBackRibbon(
         radius = mistRadius,
         center = Offset(cx, mistY),
     )
-
-    // Back arc curving softly behind the character just below the chest.
-    val sway = sin(clock * 1.4f) * size.height * 0.011f
-    val backPath = Path().apply {
-        moveTo(size.width * 0.10f, topY + drawH * 0.63f + sway)
-        cubicTo(
-            size.width * 0.30f, topY + drawH * 0.53f - sway,
-            size.width * 0.72f, topY + drawH * 0.53f + sway,
-            size.width * 0.90f, topY + drawH * 0.61f - sway,
-        )
-    }
-    drawPath(
-        path = backPath,
-        color = primary.copy(alpha = (0.16f + 0.10f * voice).coerceAtMost(0.32f)),
-        style = Stroke(width = 10f * density, cap = StrokeCap.Round),
-    )
-}
-
-/** Draws silky glowing energy ribbons swirling gently right below the chest + floating light motes. */
-private fun DrawScope.drawFrontEnergySwirl(
-    primary: Color,
-    secondary: Color,
-    clock: Float,
-    voice: Float,
-    topY: Float,
-    drawH: Float,
-) {
-    val sway = sin(clock * 1.55f) * size.height * 0.012f
-    val shimmer = 0.76f + 0.24f * (sin(clock * 2.7f) * 0.5f + 0.5f)
-    val energyAlpha = (shimmer * (0.48f + 0.24f * voice)).coerceIn(0f, 0.85f)
-
-    val outerRibbon = Path().apply {
-        moveTo(size.width * 0.11f, topY + drawH * 0.62f + sway)
-        cubicTo(
-            size.width * 0.24f, topY + drawH * 0.77f + sway * 0.5f,
-            size.width * 0.74f, topY + drawH * 0.76f - sway * 0.6f,
-            size.width * 0.89f, topY + drawH * 0.60f - sway,
-        )
-    }
-    // Wide misty outer ribbon glow.
-    drawPath(
-        path = outerRibbon,
-        brush = Brush.horizontalGradient(
-            colors = listOf(
-                Color.Transparent,
-                primary.copy(alpha = energyAlpha * 0.42f),
-                secondary.copy(alpha = energyAlpha * 0.34f),
-                primary.copy(alpha = energyAlpha * 0.46f),
-                Color.Transparent,
-            ),
-        ),
-        style = Stroke(width = 13f * density, cap = StrokeCap.Round),
-    )
-    // Bright thin glowing core highlight.
-    drawPath(
-        path = outerRibbon,
-        brush = Brush.horizontalGradient(
-            colors = listOf(
-                Color.Transparent,
-                Color.White.copy(alpha = energyAlpha * 0.45f),
-                primary.copy(alpha = energyAlpha * 0.78f),
-                Color.White.copy(alpha = energyAlpha * 0.38f),
-                Color.Transparent,
-            ),
-        ),
-        style = Stroke(width = 2.5f * density, cap = StrokeCap.Round),
-    )
-
-    // Delicate floating secondary wisp slightly offset.
-    val innerRibbon = Path().apply {
-        moveTo(size.width * 0.19f, topY + drawH * 0.66f - sway * 0.7f)
-        cubicTo(
-            size.width * 0.38f, topY + drawH * 0.75f + sway * 0.4f,
-            size.width * 0.66f, topY + drawH * 0.74f - sway * 0.4f,
-            size.width * 0.84f, topY + drawH * 0.64f + sway * 0.5f,
-        )
-    }
-    drawPath(
-        path = innerRibbon,
-        brush = Brush.horizontalGradient(
-            colors = listOf(
-                Color.Transparent,
-                primary.copy(alpha = energyAlpha * 0.28f),
-                Color.White.copy(alpha = energyAlpha * 0.24f),
-                secondary.copy(alpha = energyAlpha * 0.26f),
-                Color.Transparent,
-            ),
-        ),
-        style = Stroke(width = 5.5f * density, cap = StrokeCap.Round),
-    )
-
-    // Soft floating light motes drifting along the chest mist.
-    repeat(6) { i ->
-        val p = (clock * 0.28f + i * 0.17f) % 1f
-        val mx = size.width * (0.14f + 0.72f * p)
-        val waveY = sin(p * PI.toFloat()) * drawH * 0.09f
-        val my = topY + drawH * 0.63f + waveY + sin(clock * 2.4f + i * 1.3f) * 5f * density
-        val mAlpha = (sin(p * PI.toFloat()) * energyAlpha * 0.9f).coerceIn(0f, 0.92f)
-        val r = (1.6f + (i % 3) * 0.9f) * density
-        drawCircle(color = primary.copy(alpha = mAlpha * 0.55f), radius = r * 2.1f, center = Offset(mx, my))
-        drawCircle(color = Color.White.copy(alpha = mAlpha * 0.9f), radius = r * 0.85f, center = Offset(mx, my))
-    }
 }
 
 /**
- * Draws each gender cutout with ZERO sleeve/shoulder wobble:
- * - Female: only her long LEFT flowing hair tips ripple in the breeze while face, headset,
- *   hand, raised sleeve, and torso remain 100% solid and sharp.
- * - Male: only his UPPER left/right hair tufts stir gently while face, collar, shoulders,
- *   and jacket stay 100% rock-steady.
+ * Draws the completely steady lower torso, shoulders, and chest from [spec.neckJointY] downward,
+ * plus subtle swaying on long outer hair tips where hair extends beside the shoulders.
  */
-private fun DrawScope.drawGroundedCharacterSprite(
+private fun DrawScope.drawTorsoAndBackHair(
     image: ImageBitmap,
     left: Float,
     top: Float,
@@ -492,47 +423,311 @@ private fun DrawScope.drawGroundedCharacterSprite(
     spec: AnimeCharacterSpec,
     emotion: AnimeEmotion,
     voice: Float,
-    alpha: Float,
 ) {
+    val neckY = spec.neckJointY
     when (spec.hairLayout) {
         HairLayout.CyberLeftFlow -> {
-            // Upper flowing lavender hair behind left shoulder (y: 0.25..0.56, x: 0..0.34).
-            drawHairZone(image, left, top, width, height, 0f, 0.34f, 0.25f, 0.56f, clock, spec.category, emotion, voice, alpha)
-            // Lower flowing outer hair tips ONLY (y: 0.56..0.80, x: 0..0.20, safely clear of sleeve).
-            drawHairZone(image, left, top, width, height, 0f, 0.20f, 0.56f, 0.80f, clock + 0.35f, spec.category, emotion, voice, alpha)
-            // Solid crisp upper crown/headset band (y: 0..0.25).
-            drawRectRegion(image, left, top, width, height, 0f, 1f, 0f, 0.25f, alpha)
-            // Solid crisp center face, neck, hand, torso & right sleeve (y: 0.25..0.56, x: 0.30..1).
-            drawRectRegion(image, left, top, width, height, 0.30f, 1f, 0.25f, 0.56f, alpha)
-            // Solid crisp jacket, sleeves & chest (y: 0.56..1, x: 0.17..1).
-            drawRectRegion(image, left, top, width, height, 0.17f, 1f, 0.56f, 1f, alpha)
-            // Lower far-left corner below hair tips (y: 0.80..1, x: 0..0.17).
-            drawRectRegion(image, left, top, width, height, 0f, 0.17f, 0.80f, 1f, alpha)
+            // Left lower flowing hair wing only (x: 0..0.21, y: neckY..0.82) — sleeve stays completely steady.
+            drawHairZone(image, left, top, width, height, 0f, 0.21f, neckY, 0.82f, clock + 0.3f, spec.category, emotion, voice, 1f)
+            drawRectRegion(image, left, top, width, height, 0.17f, 1f, neckY, 1f, 1f)
+            drawRectRegion(image, left, top, width, height, 0f, 0.17f, 0.82f, 1f, 1f)
         }
         HairLayout.SymmetricLongHair -> {
-            // Symmetrical flowing side hair wings (y: 0.22..0.60, safely above cardigan/hoodie/capelet shoulders).
-            drawHairZone(image, left, top, width, height, 0f, 0.31f, 0.22f, 0.60f, clock, spec.category, emotion, voice, alpha)
-            drawHairZone(image, left, top, width, height, 0.69f, 1f, 0.22f, 0.60f, clock + 0.6f, spec.category, emotion, voice, alpha)
-            // Solid crisp crown (y: 0..0.22).
-            drawRectRegion(image, left, top, width, height, 0f, 1f, 0f, 0.22f, alpha)
-            // Solid crisp center face & neck (y: 0.22..0.60, x: 0.27..0.73).
-            drawRectRegion(image, left, top, width, height, 0.27f, 0.73f, 0.22f, 0.60f, alpha)
-            // Solid crisp shoulders & upper chest (y: 0.60..1).
-            drawRectRegion(image, left, top, width, height, 0f, 1f, 0.60f, 1f, alpha)
+            drawHairZone(image, left, top, width, height, 0f, 0.24f, neckY, 0.72f, clock + 0.2f, spec.category, emotion, voice, 1f)
+            drawHairZone(image, left, top, width, height, 0.76f, 1f, neckY, 0.72f, clock + 0.7f, spec.category, emotion, voice, 1f)
+            drawRectRegion(image, left, top, width, height, 0.20f, 0.80f, neckY, 1f, 1f)
+            drawRectRegion(image, left, top, width, height, 0f, 0.22f, 0.72f, 1f, 1f)
+            drawRectRegion(image, left, top, width, height, 0.78f, 1f, 0.72f, 1f, 1f)
         }
         HairLayout.UpperHairTufts -> {
-            // Male: upper windswept left & right hair tufts only (y: 0..0.40).
-            drawHairZone(image, left, top, width, height, 0f, 0.34f, 0f, 0.40f, clock, spec.category, emotion, voice, alpha)
-            drawHairZone(image, left, top, width, height, 0.66f, 1f, 0f, 0.40f, clock + 0.6f, spec.category, emotion, voice, alpha)
-            // Steady crisp head center & headset (y: 0..0.40, x: 0.29..0.71).
-            drawRectRegion(image, left, top, width, height, 0.29f, 0.71f, 0f, 0.40f, alpha)
-            // Steady crisp lower face, collar, shoulders, and full outfit (y: 0.40..1).
-            drawRectRegion(image, left, top, width, height, 0f, 1f, 0.40f, 1f, alpha)
+            drawRectRegion(image, left, top, width, height, 0f, 1f, neckY, 1f, 1f)
         }
     }
 }
 
-/** Slices a single hair zone horizontally so strands flutter naturally without wobbling clothing. */
+/**
+ * Draws the head, bangs, face, and upper hair above [spec.neckJointY] (with a slight collar overlap)
+ * inside the independent head-tilt/nod transform so ONLY the head moves while shoulders stay anchored.
+ */
+private fun DrawScope.drawHeadRegion(
+    image: ImageBitmap,
+    left: Float,
+    top: Float,
+    width: Float,
+    height: Float,
+    clock: Float,
+    spec: AnimeCharacterSpec,
+    emotion: AnimeEmotion,
+    voice: Float,
+) {
+    val headBottom = (spec.neckJointY + 0.025f).coerceAtMost(0.75f)
+    when (spec.hairLayout) {
+        HairLayout.CyberLeftFlow -> {
+            drawHairZone(image, left, top, width, height, 0f, 0.34f, 0.24f, headBottom, clock, spec.category, emotion, voice, 1f)
+            drawRectRegion(image, left, top, width, height, 0f, 1f, 0f, 0.24f, 1f)
+            drawRectRegion(image, left, top, width, height, 0.30f, 1f, 0.24f, headBottom, 1f)
+        }
+        HairLayout.SymmetricLongHair -> {
+            drawHairZone(image, left, top, width, height, 0f, 0.30f, 0.22f, headBottom, clock, spec.category, emotion, voice, 1f)
+            drawHairZone(image, left, top, width, height, 0.70f, 1f, 0.22f, headBottom, clock + 0.55f, spec.category, emotion, voice, 1f)
+            drawRectRegion(image, left, top, width, height, 0f, 1f, 0f, 0.22f, 1f)
+            drawRectRegion(image, left, top, width, height, 0.26f, 0.74f, 0.22f, headBottom, 1f)
+        }
+        HairLayout.UpperHairTufts -> {
+            drawHairZone(image, left, top, width, height, 0f, 0.33f, 0f, 0.38f, clock, spec.category, emotion, voice, 1f)
+            drawHairZone(image, left, top, width, height, 0.67f, 1f, 0f, 0.38f, clock + 0.6f, spec.category, emotion, voice, 1f)
+            drawRectRegion(image, left, top, width, height, 0.28f, 0.72f, 0f, 0.38f, 1f)
+            drawRectRegion(image, left, top, width, height, 0f, 1f, 0.38f, headBottom, 1f)
+        }
+    }
+}
+
+/**
+ * Renders the open/talking mouth sprite tightly cropped around the lips with crisp viseme width
+ * & jaw stretch + snap-threshold alpha so closed lips never ghost behind open speech.
+ */
+private fun DrawScope.drawCrispLipSyncMouth(
+    talkImage: ImageBitmap,
+    left: Float,
+    top: Float,
+    width: Float,
+    height: Float,
+    rect: MouthOverlayRect,
+    frame: AnimeMouthSync.MouthFrame,
+) {
+    // Boost transition curve so mid-syllables show crisp open lips cleanly instead of a 50% double-line.
+    val crispAlpha = (frame.open * 1.45f).coerceIn(0f, 1f)
+    val sx = (talkImage.width * rect.left).roundToInt().coerceIn(0, talkImage.width - 1)
+    val sxEnd = (talkImage.width * rect.right).roundToInt().coerceIn(sx + 1, talkImage.width)
+    val sy = (talkImage.height * rect.top).roundToInt().coerceIn(0, talkImage.height - 1)
+    val syEnd = (talkImage.height * rect.bottom).roundToInt().coerceIn(sy + 1, talkImage.height)
+
+    val boxW = width * (rect.right - rect.left)
+    val boxH = height * (rect.bottom - rect.top)
+    val centerX = left + width * ((rect.left + rect.right) * 0.5f)
+    val topAnchoredY = top + height * rect.top
+
+    // Modulate horizontal lip width ('oo' vs 'aa') and subtle vertical jaw stretch without moving nose/chin.
+    val scaledW = boxW * frame.widthMod
+    val scaledH = boxH * (0.94f + 0.14f * frame.jawDropNorm)
+    val dx = (centerX - scaledW * 0.5f).roundToInt()
+    val dy = topAnchoredY.roundToInt()
+
+    drawImage(
+        image = talkImage,
+        srcOffset = IntOffset(sx, sy),
+        srcSize = IntSize((sxEnd - sx).coerceAtLeast(1), (syEnd - sy).coerceAtLeast(1)),
+        dstOffset = IntOffset(dx, dy),
+        dstSize = IntSize(scaledW.roundToInt().coerceAtLeast(1), scaledH.roundToInt().coerceAtLeast(1)),
+        alpha = crispAlpha,
+    )
+}
+
+/**
+ * Adds subtle, lifelike anime facial expression overlays calibrated to each character's eye & mouth positions:
+ * - Animated eyebrows lifting (Happy/Funny/Surprised/Listening) or angling worriedly (Sad/Crying)
+ * - Soft warm cheek blush ovals when happy, laughing, or warmly listening
+ * - Gentle joyful eye-corner smile curves during Funny/Happy
+ * - Glistening falling teardrops when Crying
+ */
+private fun DrawScope.drawRealisticExpressionOverlay(
+    left: Float,
+    top: Float,
+    width: Float,
+    height: Float,
+    spec: AnimeCharacterSpec,
+    pose: AnimeMotionEngine.Pose,
+    emotion: AnimeEmotion,
+    blink: Float,
+    clock: Float,
+) {
+    val eyeY = top + height * spec.eyeY
+    val leftEyeX = left + width * spec.leftEyeX
+    val rightEyeX = left + width * spec.rightEyeX
+    val eyeSpan = abs(rightEyeX - leftEyeX).coerceAtLeast(width * 0.10f)
+
+    // 1. Soft warm cheek blush ovals (gives genuine anime warmth during Happy, Funny, Listening).
+    if (pose.blushAlpha > 0.01f) {
+        val blushY = eyeY + height * 0.055f
+        val blushColor = Color(0xFFFF7AA8)
+        listOf(leftEyeX - eyeSpan * 0.10f, rightEyeX + eyeSpan * 0.10f).forEach { bx ->
+            val radius = eyeSpan * 0.42f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(blushColor.copy(alpha = pose.blushAlpha), Color.Transparent),
+                    center = Offset(bx, blushY),
+                    radius = radius,
+                ),
+                radius = radius,
+                center = Offset(bx, blushY),
+            )
+        }
+    }
+
+    // 2. Subtle expressive eyebrow tilt/lift accent when non-Neutral (Sad/Crying furrow, Surprised arch, Funny bounce).
+    if (abs(pose.browLift) > 0.18f && blink < 0.7f) {
+        val browY = eyeY - height * 0.052f - pose.browLift * height * 0.012f
+        val innerDrop = if (pose.browLift < 0f) abs(pose.browLift) * height * 0.014f else 0f
+        val outerDrop = if (pose.browLift > 0.4f) -pose.browLift * height * 0.008f else 0f
+        val browWidth = eyeSpan * 0.46f
+        val browColor = Color(0xFF1F2430).copy(alpha = (abs(pose.browLift) * 0.55f).coerceIn(0f, 0.58f))
+        val strokeW = (width * 0.011f).coerceAtLeast(1.4f * density)
+
+        // Left eyebrow
+        val leftPath = Path().apply {
+            moveTo(leftEyeX - browWidth * 0.55f, browY + outerDrop + innerDrop * 0.5f)
+            quadraticTo(leftEyeX, browY - height * 0.010f, leftEyeX + browWidth * 0.5f, browY - innerDrop)
+        }
+        drawPath(leftPath, color = browColor, style = Stroke(width = strokeW, cap = StrokeCap.Round))
+
+        // Right eyebrow
+        val rightPath = Path().apply {
+            moveTo(rightEyeX - browWidth * 0.5f, browY - innerDrop)
+            quadraticTo(rightEyeX, browY - height * 0.010f, rightEyeX + browWidth * 0.55f, browY + outerDrop + innerDrop * 0.5f)
+        }
+        drawPath(rightPath, color = browColor, style = Stroke(width = strokeW, cap = StrokeCap.Round))
+    }
+
+    // 3. Cheerful squint highlight under eyes when laughing (Funny).
+    if (emotion == AnimeEmotion.Funny && blink < 0.5f) {
+        val squintColor = Color(0xFF2B2230).copy(alpha = 0.32f)
+        val w = eyeSpan * 0.36f
+        val sy = eyeY + height * 0.025f
+        val strokeW = (width * 0.010f).coerceAtLeast(1.2f * density)
+        listOf(leftEyeX, rightEyeX).forEach { ex ->
+            val p = Path().apply {
+                moveTo(ex - w, sy)
+                quadraticTo(ex, sy - height * 0.012f, ex + w, sy)
+            }
+            drawPath(p, color = squintColor, style = Stroke(width = strokeW, cap = StrokeCap.Round))
+        }
+    }
+
+    // 4. Delicate glistening teardrops when Crying.
+    if (emotion == AnimeEmotion.Crying) {
+        drawAnimeTears(leftEyeX, rightEyeX, eyeY, width, height, clock)
+    }
+}
+
+/** Draws subtle glistening teardrops sliding cleanly down from lower eye corners. */
+private fun DrawScope.drawAnimeTears(
+    leftEyeX: Float,
+    rightEyeX: Float,
+    eyeY: Float,
+    width: Float,
+    height: Float,
+    clock: Float,
+) {
+    listOf(leftEyeX to 0f, rightEyeX to 0.42f).forEach { (ex, offset) ->
+        val p = (clock * 0.9f + offset) % 1f
+        val dropY = eyeY + height * 0.018f + p * height * 0.11f
+        val dropAlpha = if (p < 0.15f) p / 0.15f else (1f - (p - 0.15f) / 0.85f)
+        val r = width * 0.014f
+        val tearPath = Path().apply {
+            moveTo(ex, dropY - r * 1.7f)
+            quadraticTo(ex + r * 1.15f, dropY, ex, dropY + r * 1.15f)
+            quadraticTo(ex - r * 1.15f, dropY, ex, dropY - r * 1.7f)
+            close()
+        }
+        drawPath(
+            path = tearPath,
+            color = Color(0xFF7DD3FC).copy(alpha = (dropAlpha * 0.88f).coerceIn(0f, 1f)),
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = (dropAlpha * 0.85f).coerceIn(0f, 1f)),
+            radius = r * 0.32f,
+            center = Offset(ex - r * 0.22f, dropY - r * 0.18f),
+        )
+    }
+}
+
+/** Very lightweight status accents: subtle listening wave bars near ear when listening, minimal mood cues otherwise. */
+private fun DrawScope.drawLightweightStatusAccents(
+    phase: Phase,
+    emotion: AnimeEmotion,
+    primary: Color,
+    secondary: Color,
+    clock: Float,
+    voice: Float,
+) {
+    val cx = size.width / 2f
+    val sideR = size.minDimension * 0.42f
+    if (phase == Phase.Listening) {
+        // Minimal 3-bar acoustic listening cue on outer side reacting smoothly to user voice.
+        val bx = cx + sideR * 0.90f
+        val by = size.height * 0.36f
+        val barAlpha = (0.35f + 0.45f * voice).coerceIn(0.25f, 0.82f)
+        repeat(3) { i ->
+            val wave = 0.35f + 0.65f * (sin(clock * 8.2f + i * 1.3f) * 0.5f + 0.5f) * (0.35f + 0.65f * voice)
+            val barH = (5f + wave * 12f) * density
+            val x = bx + i * 4.5f * density
+            drawLine(
+                color = primary.copy(alpha = barAlpha),
+                start = Offset(x, by - barH * 0.5f),
+                end = Offset(x, by + barH * 0.5f),
+                strokeWidth = 2.0f * density,
+                cap = StrokeCap.Round,
+            )
+        }
+        return
+    }
+
+    when (emotion) {
+        AnimeEmotion.Funny -> {
+            repeat(3) { i ->
+                val side = if (i % 2 == 0) -1f else 1f
+                val t = (clock * 1.6f + i * 0.45f) % 1f
+                val sx = cx + side * sideR * (0.86f + 0.10f * i)
+                val sy = size.height * (0.30f + 0.14f * i) - t * 12f * density
+                drawFourPointStar(
+                    center = Offset(sx, sy),
+                    radius = (3.4f + (i % 2) * 1.4f) * density,
+                    color = (if (i % 2 == 0) secondary else primary).copy(alpha = (1f - t) * 0.7f),
+                )
+            }
+        }
+        AnimeEmotion.Happy -> {
+            repeat(2) { i ->
+                val side = if (i == 0) -1f else 1f
+                val sx = cx + side * sideR * 0.86f
+                val sy = size.height * (0.28f + 0.12f * i) + sin(clock * 2.2f + i) * 4f * density
+                val twinkle = 0.3f + 0.6f * (sin(clock * 3.4f + i * 1.5f) * 0.5f + 0.5f)
+                drawFourPointStar(
+                    center = Offset(sx, sy),
+                    radius = 3.2f * density,
+                    color = primary.copy(alpha = twinkle * 0.68f),
+                )
+            }
+        }
+        AnimeEmotion.Sad, AnimeEmotion.Crying -> {
+            repeat(3) { i ->
+                val side = if (i % 2 == 0) -1f else 1f
+                val p = (clock * 0.85f + i * 0.33f) % 1f
+                val rx = cx + side * sideR * (0.84f + 0.08f * i)
+                val ry = size.height * (0.18f + p * 0.58f)
+                drawLine(
+                    color = primary.copy(alpha = (1f - p) * 0.42f),
+                    start = Offset(rx, ry),
+                    end = Offset(rx, ry + 8f * density),
+                    strokeWidth = 1.4f * density,
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+        AnimeEmotion.Thinking -> {
+            repeat(3) { i ->
+                val bob = sin(clock * 2.6f + i * 0.9f) * 2.8f * density
+                drawCircle(
+                    color = primary.copy(alpha = 0.38f + 0.14f * i),
+                    radius = (2.2f + i * 1.1f) * density,
+                    center = Offset(cx + sideR * (0.76f + i * 0.10f), size.height * (0.30f - i * 0.05f) + bob),
+                )
+            }
+        }
+        else -> Unit
+    }
+}
+
 private fun DrawScope.drawHairZone(
     image: ImageBitmap,
     left: Float,
@@ -582,7 +777,6 @@ private fun DrawScope.drawHairZone(
     }
 }
 
-/** Draws a crisp unshifted rectangular region of the sprite. */
 private fun DrawScope.drawRectRegion(
     image: ImageBitmap,
     left: Float,
@@ -613,160 +807,19 @@ private fun DrawScope.drawRectRegion(
     )
 }
 
-/** Draws blink/talk overlays strictly over the steady center face so nothing outside ever shifts. */
-private fun DrawScope.drawFaceOverlay(
+private fun DrawScope.drawTightRegion(
     image: ImageBitmap,
     left: Float,
     top: Float,
     width: Float,
     height: Float,
-    rect: FaceOverlayRect,
+    leftFrac: Float,
+    rightFrac: Float,
+    topFrac: Float,
+    bottomFrac: Float,
     alpha: Float,
 ) {
-    drawRectRegion(image, left, top, width, height, rect.left, rect.right, rect.top, rect.bottom, alpha)
-}
-
-/** Draws subtle glistening anime teardrops sliding down from both lower eye corners. */
-private fun DrawScope.drawAnimeTears(
-    left: Float,
-    top: Float,
-    width: Float,
-    height: Float,
-    clock: Float,
-    spec: AnimeCharacterSpec,
-) {
-    val eyeY = top + height * spec.eyeY
-    val leftEyeX = left + width * spec.leftEyeX
-    val rightEyeX = left + width * spec.rightEyeX
-
-    listOf(leftEyeX to 0f, rightEyeX to 0.42f).forEach { (ex, offset) ->
-        val p = (clock * 0.9f + offset) % 1f
-        val dropY = eyeY + p * height * 0.14f
-        val dropAlpha = if (p < 0.15f) p / 0.15f else (1f - (p - 0.15f) / 0.85f)
-        val r = width * 0.015f
-        val tearPath = Path().apply {
-            moveTo(ex, dropY - r * 1.8f)
-            quadraticTo(ex + r * 1.2f, dropY, ex, dropY + r * 1.2f)
-            quadraticTo(ex - r * 1.2f, dropY, ex, dropY - r * 1.8f)
-            close()
-        }
-        drawPath(
-            path = tearPath,
-            color = Color(0xFF7DD3FC).copy(alpha = (dropAlpha * 0.88f).coerceIn(0f, 1f)),
-        )
-        drawCircle(
-            color = Color.White.copy(alpha = (dropAlpha * 0.85f).coerceIn(0f, 1f)),
-            radius = r * 0.35f,
-            center = Offset(ex - r * 0.25f, dropY - r * 0.2f),
-        )
-    }
-}
-
-/** Transparent floating side particles reflecting emotion without putting any backdrop behind the character. */
-private fun DrawScope.drawEmotionSideFx(
-    emotion: AnimeEmotion,
-    primary: Color,
-    secondary: Color,
-    clock: Float,
-    voice: Float,
-    phase: Phase,
-) {
-    val cx = size.width / 2f
-    val sideR = size.minDimension * 0.42f
-    when (emotion) {
-        AnimeEmotion.Funny -> {
-            // Playful bouncing laugh sparkles on left/right sides.
-            repeat(6) { i ->
-                val side = if (i % 2 == 0) -1f else 1f
-                val t = (clock * 1.8f + i * 0.65f) % 1f
-                val sx = cx + side * sideR * (0.82f + 0.18f * (i / 2))
-                val sy = size.height * (0.28f + 0.18f * (i % 3)) - t * 18f * density
-                val alpha = (1f - t) * 0.9f
-                drawFourPointStar(
-                    center = Offset(sx, sy),
-                    radius = (4.5f + (i % 2) * 2.5f) * density,
-                    color = (if (i % 2 == 0) secondary else primary).copy(alpha = alpha),
-                )
-            }
-        }
-        AnimeEmotion.Happy -> {
-            repeat(5) { i ->
-                val side = if (i % 2 == 0) -1f else 1f
-                val sx = cx + side * sideR * (0.78f + 0.18f * sin(clock + i))
-                val sy = size.height * (0.22f + 0.14f * i) + sin(clock * 2.3f + i) * 6f * density
-                val twinkle = 0.4f + 0.6f * (sin(clock * 3.8f + i * 1.5f) * 0.5f + 0.5f)
-                drawFourPointStar(
-                    center = Offset(sx, sy),
-                    radius = 4.2f * density,
-                    color = (if (i % 2 == 0) Color.White else primary).copy(alpha = twinkle * 0.85f),
-                )
-            }
-        }
-        AnimeEmotion.Sad, AnimeEmotion.Crying -> {
-            // Faint vertical blue shimmer streaks on outer edges.
-            repeat(6) { i ->
-                val side = if (i % 2 == 0) -1f else 1f
-                val p = (clock * 0.95f + i * 0.37f) % 1f
-                val rx = cx + side * sideR * (0.78f + 0.15f * (i % 3))
-                val ry = size.height * (0.12f + p * 0.72f)
-                drawLine(
-                    color = primary.copy(alpha = (1f - p) * 0.55f),
-                    start = Offset(rx, ry),
-                    end = Offset(rx, ry + 11f * density),
-                    strokeWidth = 1.6f * density,
-                    cap = StrokeCap.Round,
-                )
-            }
-        }
-        AnimeEmotion.Surprised -> {
-            // Crisp radiating exclamation ticks around top-left and top-right.
-            listOf(-1f, 1f).forEach { side ->
-                val bx = cx + side * sideR * 0.84f
-                val by = size.height * 0.24f
-                val pulse = 1f + 0.18f * sin(clock * 11f)
-                repeat(3) { j ->
-                    val ang = (if (side > 0) -45f else -135f) + (j - 1) * 28f
-                    val rad = ang * (PI / 180f).toFloat()
-                    val r1 = 6f * density * pulse
-                    val r2 = 15f * density * pulse
-                    drawLine(
-                        color = secondary.copy(alpha = 0.85f),
-                        start = Offset(bx + cos(rad) * r1, by + sin(rad) * r1),
-                        end = Offset(bx + cos(rad) * r2, by + sin(rad) * r2),
-                        strokeWidth = 2.2f * density,
-                        cap = StrokeCap.Round,
-                    )
-                }
-            }
-        }
-        AnimeEmotion.Thinking -> {
-            // Soft floating thought dots rising gently from top-right.
-            repeat(3) { i ->
-                val bob = sin(clock * 2.8f + i * 0.9f) * 3.5f * density
-                drawCircle(
-                    color = primary.copy(alpha = 0.48f + 0.18f * i),
-                    radius = (2.6f + i * 1.4f) * density,
-                    center = Offset(cx + sideR * (0.70f + i * 0.12f), size.height * (0.28f - i * 0.06f) + bob),
-                )
-            }
-        }
-        AnimeEmotion.Neutral -> {
-            // Subtle drifting side sparkles so even standby glows delicately without clutter.
-            val activeBoost = if (phase == Phase.Speaking) 1.3f else 0.85f
-            repeat(4) { i ->
-                val side = if (i % 2 == 0) -1f else 1f
-                val ang = clock * 0.5f + i * 1.6f
-                val sx = cx + side * sideR * (0.82f + 0.12f * sin(ang))
-                val sy = size.height * (0.26f + 0.18f * i) + cos(ang) * 5f * density
-                val tw = (0.3f + 0.7f * (sin(clock * 2.8f + i * 1.9f) * 0.5f + 0.5f)) * activeBoost
-                drawCircle(
-                    color = (if (i % 2 == 0) Color.White else primary).copy(alpha = (0.55f * tw + 0.2f * voice).coerceAtMost(0.9f)),
-                    radius = (1.8f + (i % 2) * 0.9f) * density,
-                    center = Offset(sx, sy),
-                )
-            }
-        }
-    }
+    drawRectRegion(image, left, top, width, height, leftFrac, rightFrac, topFrac, bottomFrac, alpha)
 }
 
 private fun DrawScope.drawFourPointStar(center: Offset, radius: Float, color: Color) {

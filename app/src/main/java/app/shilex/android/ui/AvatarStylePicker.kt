@@ -5,8 +5,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,7 +16,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,11 +38,10 @@ import app.shilex.android.data.AvatarStyle
 import kotlinx.coroutines.delay
 
 /**
- * Picker allowing the user to replace the classic 4:4 animated orb with any of 4 Female or 4 Male
- * transparent glowing anime characters (Cyber, Classic, Street, Academy, Fantasy) featuring live
- * eye-blinking, lip-sync, hair sway, and mood reactions.
+ * Picker allowing the user to choose the classic 4:4 Orb or one of 4 Female / 4 Male
+ * realistic talking anime avatars. Expressions (Funny, Happy, Sad, Crying, Listening) are driven
+ * automatically by live chat conversation rather than manual toggles here.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AvatarStylePicker(
     selectedStyle: AvatarStyle,
@@ -56,18 +52,16 @@ internal fun AvatarStylePicker(
     modifier: Modifier = Modifier,
 ) {
     var previewTalking by remember { mutableStateOf(false) }
-    var previewEmotion by remember { mutableStateOf(AnimeEmotion.Neutral) }
     val previewPhase = if (previewTalking) Phase.Speaking else Phase.Off
     val characters = remember(category) { AnimeCharacterCatalog.forCategory(category) }
     val activeSpec = remember(category, selectedCharacterId) {
         AnimeCharacterCatalog.resolve(category, selectedCharacterId)
     }
 
-    LaunchedEffect(previewTalking, previewEmotion) {
-        if (previewTalking || previewEmotion != AnimeEmotion.Neutral) {
+    LaunchedEffect(previewTalking) {
+        if (previewTalking) {
             delay(5_000L)
             previewTalking = false
-            previewEmotion = AnimeEmotion.Neutral
         }
     }
 
@@ -82,7 +76,7 @@ internal fun AvatarStylePicker(
             Column(Modifier.weight(1f)) {
                 Text("Floating & chat animation", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Choose the 4:4 Orb or one of ${characters.size} ${category.label.lowercase()} glowing anime characters.",
+                    "Pick 4:4 Orb or one of ${characters.size} ${category.label.lowercase()} anime avatars. Expressions adapt automatically to your chat.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Muted,
                 )
@@ -120,7 +114,6 @@ internal fun AvatarStylePicker(
                     .testTag("avatar_style_orb")
                     .clickable {
                         previewTalking = false
-                        previewEmotion = AnimeEmotion.Neutral
                         onSelect(AvatarStyle.Orb)
                     }
                     .padding(12.dp),
@@ -174,9 +167,8 @@ internal fun AvatarStylePicker(
                     characterId = activeSpec.id,
                     phase = if (animeSelected) previewPhase else Phase.Off,
                     level = if (animeSelected && previewTalking) 0.58f else 0f,
-                    emotionOverride = if (animeSelected) previewEmotion else AnimeEmotion.Neutral,
                     contentDescription = "${activeSpec.name} anime avatar preview",
-                    modifier = Modifier.size(84.dp),
+                    modifier = Modifier.size(88.dp),
                 )
                 Spacer(Modifier.size(4.dp))
                 Text(
@@ -186,7 +178,7 @@ internal fun AvatarStylePicker(
                     color = if (animeSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    if (animeSelected && previewTalking) "Talking…" else "${activeSpec.styleTag} · Glow",
+                    if (animeSelected && previewTalking) "Talking…" else "${activeSpec.styleTag} · Auto mood",
                     style = MaterialTheme.typography.bodySmall,
                     color = if (animeSelected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else Muted,
                 )
@@ -210,8 +202,8 @@ internal fun AvatarStylePicker(
                     val tileShape = RoundedCornerShape(14.dp)
                     Column(
                         modifier = Modifier
-                            .width(98.dp)
-                            .heightIn(min = 128.dp)
+                            .width(102.dp)
+                            .heightIn(min = 132.dp)
                             .clip(tileShape)
                             .background(
                                 if (chosen) spec.glowPrimary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
@@ -237,9 +229,8 @@ internal fun AvatarStylePicker(
                             characterId = spec.id,
                             phase = if (chosen) previewPhase else Phase.Off,
                             level = if (chosen && previewTalking) 0.52f else 0f,
-                            emotionOverride = if (chosen) previewEmotion else AnimeEmotion.Neutral,
                             contentDescription = "${spec.name}, ${spec.styleTag} style",
-                            modifier = Modifier.size(72.dp),
+                            modifier = Modifier.size(76.dp),
                         )
                         Spacer(Modifier.size(4.dp))
                         Text(
@@ -258,30 +249,6 @@ internal fun AvatarStylePicker(
                             color = if (chosen) spec.glowPrimary else Muted,
                         )
                     }
-                }
-            }
-
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                listOf(
-                    AnimeEmotion.Neutral,
-                    AnimeEmotion.Funny,
-                    AnimeEmotion.Happy,
-                    AnimeEmotion.Sad,
-                    AnimeEmotion.Crying,
-                ).forEach { mood ->
-                    FilterChip(
-                        selected = previewEmotion == mood,
-                        onClick = {
-                            previewEmotion = mood
-                            previewTalking = mood == AnimeEmotion.Funny || mood == AnimeEmotion.Happy
-                        },
-                        label = { Text(mood.label) },
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("anime_mood_${mood.name.lowercase()}"),
-                    )
                 }
             }
         }

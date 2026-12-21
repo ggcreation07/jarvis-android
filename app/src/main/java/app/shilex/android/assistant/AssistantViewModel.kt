@@ -169,6 +169,37 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    fun avatarCharacterIdFor(category: AssistantCategory): String =
+        settings.activeAvatarCharacterId(category)
+
+    fun saveJarvisModifications(
+        category: AssistantCategory,
+        name: String,
+        voice: String,
+        avatarStyle: app.shilex.android.data.AvatarStyle,
+        characterId: String,
+    ) {
+        val oldVoice = settings.voice
+        val normalizedName = AssistantCatalog.normalizeName(name, category)
+        val validVoice = AssistantCatalog.validVoiceFor(category, voice)
+        settings.assistantCategory = category
+        settings.assistantName = normalizedName
+        settings.voice = validVoice
+        settings.avatarStyle = avatarStyle
+        settings.setActiveAvatarCharacterId(characterId, category)
+        _assistantCategory.value = category
+        _assistantName.value = settings.assistantName
+        _assistantVoice.value = settings.voice
+        _avatarStyle.value = avatarStyle
+        _avatarCharacterId.value = settings.activeAvatarCharacterId(category)
+        session.notifyPersonaChanged(
+            category = category,
+            name = settings.assistantName,
+            voice = settings.voice,
+            voiceChanged = !oldVoice.equals(settings.voice, ignoreCase = true),
+        )
+    }
+
     fun setAvatarStyle(style: app.shilex.android.data.AvatarStyle) {
         settings.avatarStyle = style
         _avatarStyle.value = style

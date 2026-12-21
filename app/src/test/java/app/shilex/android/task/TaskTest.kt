@@ -5,6 +5,7 @@ import app.shilex.android.tools.AppTools
 import app.shilex.android.tools.BookingRequest
 import app.shilex.android.tools.BookingTools
 import app.shilex.android.tools.CalendarTools
+import app.shilex.android.tools.CameraTools
 import app.shilex.android.tools.ClockTools
 import app.shilex.android.tools.CommsTools
 import app.shilex.android.tools.DeviceTools
@@ -32,7 +33,7 @@ class TaskTest {
     fun everyToolIsInTheRegistry() {
         val tools = (
             CommsTools.all() + ClockTools.all() + ReminderTools.all() + MediaTools.all() + InfoTools.all() +
-                ScreenTools.all() + AppTools.all() + BookingTools.all() + DeviceTools.all() + NotifyTools.all() + CalendarTools.all() + MailTools.all() + MemoryTools.all() + MapTools.all()
+                ScreenTools.all() + AppTools.all() + BookingTools.all() + DeviceTools.all() + NotifyTools.all() + CalendarTools.all() + MailTools.all() + MemoryTools.all() + MapTools.all() + CameraTools.all()
             ).map { it.name }
         assertEquals(tools.toSet(), Capabilities.tools)
         assertNull(Capabilities.of("pay_now"))

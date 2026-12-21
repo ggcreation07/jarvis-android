@@ -141,4 +141,54 @@ class BusyCallTest {
         assertTrue(speaker.contains("max speakerphone"))
         assertTrue(speaker.contains("Android blocks direct voice injection"))
     }
+
+    @Test
+    fun externalDeviceClassificationDetectsBluetoothAndWiredConflicts() {
+        assertEquals(
+            CallAudioBridge.ExternalAudioKind.Bluetooth,
+            CallAudioBridge.classifyExternalDeviceType(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO),
+        )
+        assertEquals(
+            CallAudioBridge.ExternalAudioKind.Bluetooth,
+            CallAudioBridge.classifyExternalDeviceType(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP),
+        )
+        assertEquals(
+            CallAudioBridge.ExternalAudioKind.Bluetooth,
+            CallAudioBridge.classifyExternalDeviceType(android.media.AudioDeviceInfo.TYPE_BLE_HEADSET),
+        )
+        assertEquals(
+            CallAudioBridge.ExternalAudioKind.WiredOrUsb,
+            CallAudioBridge.classifyExternalDeviceType(android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET),
+        )
+        assertEquals(
+            CallAudioBridge.ExternalAudioKind.WiredOrUsb,
+            CallAudioBridge.classifyExternalDeviceType(android.media.AudioDeviceInfo.TYPE_USB_HEADSET),
+        )
+        assertEquals(
+            CallAudioBridge.ExternalAudioKind.None,
+            CallAudioBridge.classifyExternalDeviceType(android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER),
+        )
+        assertEquals(
+            CallAudioBridge.ExternalAudioKind.None,
+            CallAudioBridge.classifyExternalDeviceType(android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE),
+        )
+    }
+
+    @Test
+    fun speakerCommunicationReassertsOnlyWhenDriftedFromBuiltInSpeaker() {
+        assertFalse(CallAudioBridge.shouldReassertSpeaker(null))
+        assertFalse(CallAudioBridge.shouldReassertSpeaker(android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER))
+        assertTrue(CallAudioBridge.shouldReassertSpeaker(android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE))
+        assertTrue(CallAudioBridge.shouldReassertSpeaker(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO))
+        assertTrue(CallAudioBridge.shouldReassertSpeaker(android.media.AudioDeviceInfo.TYPE_BLE_HEADSET))
+    }
+
+    @Test
+    fun callAudioDiagnosticLabelsCoverExpectedModesAndDevices() {
+        assertEquals("IN_CALL", CallAudioBridge.audioModeLabel(android.media.AudioManager.MODE_IN_CALL))
+        assertEquals("IN_COMMUNICATION", CallAudioBridge.audioModeLabel(android.media.AudioManager.MODE_IN_COMMUNICATION))
+        assertEquals("BUILTIN_SPEAKER", CallAudioBridge.deviceTypeLabel(android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER))
+        assertEquals("BT_SCO", CallAudioBridge.deviceTypeLabel(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO))
+        assertEquals("none", CallAudioBridge.deviceTypeLabel(null))
+    }
 }
