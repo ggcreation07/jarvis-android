@@ -56,11 +56,12 @@ class ControlService : AccessibilityService() {
     }
 
     override fun onTaskRemoved(rootIntent: android.content.Intent?) {
-        Diag.i("control: task removed")
+        Diag.w("control: task removed (service still enabled=${isEnabledInSettings(this)})")
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
+        Diag.w("control: unbound by system")
         cleanup()
         return super.onUnbind(intent)
     }
@@ -73,7 +74,7 @@ class ControlService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        runCatching { Diag.i("control: interrupt") }
+        runCatching { Diag.w("control: interrupted") }
     }
 
     override fun onDestroy() {
@@ -498,7 +499,10 @@ class ControlService : AccessibilityService() {
 
     /** Scrolls the biggest scrollable area; "down" shows what is further down. */
     fun scroll(down: Boolean): Boolean = runCatching {
-        if (ActionGate.navigate(foregroundPackage(), packageName, locked()).verdict != ActionGate.Verdict.Allow) return false
+        if (ActionGate.navigate(foregroundPackage(), guardPackage(), locked()).verdict != ActionGate.Verdict.Allow) {
+            Diag.w("control: scroll refused by ActionGate")
+            return false
+        }
         val root = appRoot() ?: return false
         var best: AccessibilityNodeInfo? = null
         var bestArea = 0
@@ -577,8 +581,9 @@ class ControlService : AccessibilityService() {
 
     /** Back / Home / Recents through [ActionGate.navigate]. */
     fun globalAction(action: Int): ActionGate.Decision {
-        val decision = ActionGate.navigate(foregroundPackage(), packageName, locked())
+        val decision = ActionGate.navigate(foregroundPackage(), guardPackage(), locked())
         if (decision.verdict == ActionGate.Verdict.Allow && !performGlobalAction(action)) {
+            Diag.w("control: globalAction($action) failed")
             return ActionGate.Decision(ActionGate.Verdict.Refuse, ActionGate.Reason.None)
         }
         return decision
@@ -624,8 +629,10 @@ class ControlService : AccessibilityService() {
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
             .build()
-        dispatchGesture(gesture, null, null)
-    }.getOrDefault(false)
+        val ok = dispatchGesture(gesture, null, null)
+        if (!ok) Diag.w("control: dispatchGesture rejected by system")
+        ok
+    }.onFailure { Diag.w("control: swipe error (${it.javaClass.simpleName})") }.getOrDefault(false)
 
     private fun ownLabel(node: AccessibilityNodeInfo): String =
         (node.text ?: node.contentDescription ?: node.hintText)?.toString()?.trim().orEmpty()
@@ -820,14 +827,19 @@ class ControlService : AccessibilityService() {
                 clickable = runCatching { clickable?.parent }.getOrNull()
                 steps++
             }
-            if (runCatching { clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false) == true) return true
+            if (runCatching { clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false) == true) {
+                Diag.i("control: tapCallButton(accept=$accept) clicked via node")
+                return true
+            }
             val bounds = Rect()
             if (runCatching { target.getBoundsInScreen(bounds) }.isSuccess && !bounds.isEmpty && tap(bounds.exactCenterX(), bounds.exactCenterY())) {
+                Diag.i("control: tapCallButton(accept=$accept) tapped via bounds")
                 return true
             }
         }
+        Diag.w("control: tapCallButton(accept=$accept) found no matching call UI control")
         false
-    }.getOrDefault(false)
+    }.onFailure { Diag.w("control: tapCallButton error (${it.javaClass.simpleName})") }.getOrDefault(false)
 
     private fun findCallControlNode(node: AccessibilityNodeInfo, accept: Boolean, depth: Int = 0): AccessibilityNodeInfo? {
         if (depth > MAX_TREE_DEPTH) return null
@@ -846,7 +858,8 @@ class ControlService : AccessibilityService() {
                 )
         } else {
             label == "decline" || label == "reject" || label == "dismiss" || label == "end" ||
-                "end call" in label || "hang up" in label || "decline call" in label || "reject call" in label ||
+                "end call" in label || "hang up" in label || "disconnect" in label ||
+                "decline call" in label || "reject call" in label ||
                 "काटें" in label || "अस्वीकार" in label ||
                 "decline" in viewId || "reject" in viewId || "end_call" in viewId || "hangup" in viewId
         }
@@ -876,5 +889,16 @@ class ControlService : AccessibilityService() {
         private const val LONG_PRESS_MS = 750L
         @Volatile var instance: ControlService? = null
             private set
+
+        fun isEnabledInSettings(context: android.content.Context): Boolean {
+            val wanted = android.content.ComponentName(context, ControlService::class.java).flattenToString()
+            val enabled = runCatching {
+                android.provider.Settings.Secure.getString(
+                    context.contentResolver,
+                    android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                )
+            }.getOrNull().orEmpty()
+            return enabled.split(':').any { it.equals(wanted, ignoreCase = true) }
+        }
     }
 }

@@ -286,4 +286,35 @@ class AnimeAvatarTest {
             assertTrue("${spec.id} mouthOverlay width valid", spec.mouthOverlay.right > spec.mouthOverlay.left)
         }
     }
+
+    @Test
+    fun splitNeckTorsoAndOvalOverlaysUseSoftFeatheringWithoutHardCutEdges() {
+        val neckY = 0.56f
+        // Head cutout stays solid above neck, fades softly across chin-to-collar skirt, hits 0 below collar.
+        assertEquals(1f, AnimeCutoutProcessor.headNeckFeatherAlpha(neckY - 0.05f, neckY), 0.001f)
+        val midChin = AnimeCutoutProcessor.headNeckFeatherAlpha(neckY + 0.055f, neckY)
+        assertTrue("Expected smooth mid-neck blend ($midChin)", midChin in 0.1f..0.95f)
+        assertEquals(0f, AnimeCutoutProcessor.headNeckFeatherAlpha(neckY + 0.10f, neckY), 0.001f)
+
+        // Torso cutout stays 0 well above neck and smoothly reaches 1 below neck overlap so pivot never splits.
+        assertEquals(0f, AnimeCutoutProcessor.torsoTopFeatherAlpha(neckY - 0.05f, neckY), 0.001f)
+        val midCollar = AnimeCutoutProcessor.torsoTopFeatherAlpha(neckY + 0.008f, neckY)
+        assertTrue("Expected overlapping collar blend ($midCollar)", midCollar in 0.15f..0.95f)
+        assertEquals(1f, AnimeCutoutProcessor.torsoTopFeatherAlpha(neckY + 0.06f, neckY), 0.001f)
+
+        // Oval feather mask is opaque at center and strictly 0 at box perimeter (eliminating rectangular mouth/eye edges).
+        assertEquals(1f, AnimeCutoutProcessor.ovalFeatherAlpha(0.5f, 0.5f), 0.001f)
+        assertEquals(0f, AnimeCutoutProcessor.ovalFeatherAlpha(0.0f, 0.5f), 0.001f)
+        assertEquals(0f, AnimeCutoutProcessor.ovalFeatherAlpha(1.0f, 0.5f), 0.001f)
+        assertEquals(0f, AnimeCutoutProcessor.ovalFeatherAlpha(0.5f, 0.0f), 0.001f)
+        assertEquals(0f, AnimeCutoutProcessor.ovalFeatherAlpha(0.5f, 1.0f), 0.001f)
+
+        AnimeCharacterCatalog.all.forEach { spec ->
+            val paddedMouth = AnimeCutoutProcessor.paddedMouthBounds(spec)
+            assertTrue("${spec.id} padded mouth must stay within [0..1]", paddedMouth.left >= 0f && paddedMouth.right <= 1f)
+            assertTrue("${spec.id} padded mouth must expand width for soft feather", paddedMouth.right - paddedMouth.left > spec.mouthOverlay.right - spec.mouthOverlay.left)
+            val paddedEyes = AnimeCutoutProcessor.paddedEyesBounds(spec)
+            assertTrue("${spec.id} padded eyes must stay within [0..1]", paddedEyes.top >= 0f && paddedEyes.bottom <= 1f)
+        }
+    }
 }

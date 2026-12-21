@@ -16,8 +16,9 @@ object ControlRules {
         "com.snapwork.hdfc", "com.axis.mobile", "com.msf.kbank.mobile", "com.bankofbaroda.mconnect",
         "com.x8bit.bitwarden", "com.onepassword.android", "com.lastpass.lpandroid",
         "com.google.android.apps.authenticator2", "com.azure.authenticator",
+        "com.bharatpe.merchant", "com.dreamplug.androidapp", "in.org.npci.upiapp",
     )
-    private val BLOCKED_WORDS = Regex("bank|upi|wallet|password|authenticator|vault", RegexOption.IGNORE_CASE)
+    private val BLOCKED_WORDS = Regex("bank|upi|wallet|password|authenticator|vault|paytm|phonepe|bharatpe|yono|imobile|bhim", RegexOption.IGNORE_CASE)
 
     fun blocked(packageName: String): Boolean =
         // JARVIS's own app is never operated, except its practice screen while it's in front.
@@ -28,7 +29,7 @@ object ControlRules {
     enum class Risk { Safe, Outgoing, Destructive, Money }
 
     private val MONEY = Regex(
-        """\b(buy|purchase|pay|payment|checkout|place order|order now|transfer|donate|subscribe)\b|भुगतान|खरीद""",
+        """\b(buy|purchase|pay|payment|checkout|place order|order now|transfer|donate|subscribe|upi|gpay|paytm|phonepe|bhim|neft|rtgs|imps|send money)\b|भुगतान|खरीद|यूपीआई|पैसे भेज""",
         RegexOption.IGNORE_CASE,
     )
     private val DESTRUCTIVE = Regex(

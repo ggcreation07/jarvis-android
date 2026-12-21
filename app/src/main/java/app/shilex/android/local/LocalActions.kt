@@ -48,12 +48,7 @@ class LocalActions(private val context: Context) {
 
     fun run(command: LocalCommand, heardFrom: Long = android.os.SystemClock.elapsedRealtime()): LocalResult = when (command) {
         is LocalCommand.SetVolume -> setVolume(command.percent)
-        is LocalCommand.StepVolume -> {
-            val direction = if (command.up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
-            repeat(2) { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0) }
-            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_SAME, AudioManager.FLAG_SHOW_UI)
-            LocalResult("Volume ${volumePercent()} percent.")
-        }
+        is LocalCommand.StepVolume -> stepVolume(command.up)
         is LocalCommand.SetBrightness -> brightnessSync(command.percent, null)
         is LocalCommand.StepBrightness -> brightnessSync(null, command.up)
         is LocalCommand.Mute -> mute(command.on)
@@ -91,13 +86,40 @@ class LocalActions(private val context: Context) {
     }
 
     private fun setVolume(percent: Int): LocalResult {
-        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        audio.setStreamVolume(AudioManager.STREAM_MUSIC, (percent * max / 100f).roundToInt(), AudioManager.FLAG_SHOW_UI)
-        return LocalResult("Volume ${volumePercent()} percent.")
+        val mgr = audio ?: return LocalResult("Audio control is unavailable on this device.")
+        val clamped = percent.coerceIn(0, 100)
+        return runCatching {
+            val max = mgr.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val target = (clamped * max / 100f).roundToInt().coerceIn(0, max)
+            mgr.setStreamVolume(AudioManager.STREAM_MUSIC, target, AudioManager.FLAG_SHOW_UI)
+            Diag.i("local: setVolume -> $clamped% ($target/$max)")
+            LocalResult("Volume ${volumePercent()} percent.")
+        }.getOrElse {
+            Diag.w("local: setVolume failed (${it.javaClass.simpleName})")
+            LocalResult("Phone restricted changing volume right now (check Do Not Disturb).")
+        }
     }
 
-    private fun volumePercent(): Int =
-        audio.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+    private fun stepVolume(up: Boolean): LocalResult {
+        val mgr = audio ?: return LocalResult("Audio control is unavailable on this device.")
+        val direction = if (up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+        return runCatching {
+            repeat(2) { mgr.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0) }
+            mgr.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_SAME, AudioManager.FLAG_SHOW_UI)
+            val pct = volumePercent()
+            Diag.i("local: stepVolume(up=$up) -> $pct%")
+            LocalResult("Volume $pct percent.")
+        }.getOrElse {
+            Diag.w("local: stepVolume failed (${it.javaClass.simpleName})")
+            LocalResult("Phone restricted changing volume right now.")
+        }
+    }
+
+    private fun volumePercent(): Int {
+        val mgr = audio ?: return 0
+        val max = mgr.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        return (mgr.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / max).coerceIn(0, 100)
+    }
 
     suspend fun setBrightnessSuspend(percent: Int?, up: Boolean?): LocalResult {
         applyBrightnessDirect(percent, up)?.let { pct ->
@@ -171,38 +193,61 @@ class LocalActions(private val context: Context) {
 
     /** Media muted, and calls set to vibrate (silent needs Do Not Disturb access). */
     private fun mute(on: Boolean): LocalResult {
+        val mgr = audio ?: return LocalResult("Audio control is unavailable on this device.")
         val direction = if (on) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE
-        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0)
+        val mediaChanged = runCatching {
+            mgr.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0)
+        }.onFailure { Diag.w("local: mute adjustStreamVolume failed (${it.javaClass.simpleName})") }.isSuccess
         val ringer = runCatching {
-            audio.ringerMode = if (on) AudioManager.RINGER_MODE_VIBRATE else AudioManager.RINGER_MODE_NORMAL
-        }.isSuccess
+            mgr.ringerMode = if (on) AudioManager.RINGER_MODE_VIBRATE else AudioManager.RINGER_MODE_NORMAL
+        }.onFailure { Diag.w("local: ringerMode change skipped (${it.javaClass.simpleName})") }.isSuccess
+        Diag.i("local: mute=$on (media=$mediaChanged, ringer=$ringer)")
         return when {
             on && ringer -> LocalResult("Muted. Calls will vibrate.")
-            on -> LocalResult("Media muted.")
-            else -> LocalResult("Sound is back on.")
+            on && mediaChanged -> LocalResult("Media muted.")
+            !on && (mediaChanged || ringer) -> LocalResult("Sound is back on.")
+            else -> LocalResult("Phone restricted audio mute changes right now.")
         }
     }
 
     private fun media(key: MediaKey): LocalResult {
+        val mgr = audio ?: return LocalResult("Media control is unavailable.")
         val code = when (key) {
             MediaKey.Play -> KeyEvent.KEYCODE_MEDIA_PLAY
             MediaKey.Pause -> KeyEvent.KEYCODE_MEDIA_PAUSE
             MediaKey.Next -> KeyEvent.KEYCODE_MEDIA_NEXT
             MediaKey.Previous -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
         }
-        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
-        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        runCatching {
+            mgr.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            mgr.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+            Diag.i("local: media key=${key.name}")
+        }.onFailure { Diag.w("local: media key failed (${it.javaClass.simpleName})") }
         return LocalResult("") // the music itself is the answer
     }
 
     private fun torch(on: Boolean): LocalResult {
         val camera = context.getSystemService(CameraManager::class.java)
-        val id = camera.cameraIdList.firstOrNull {
-            camera.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-        } ?: return LocalResult("This phone has no flashlight.")
-        return runCatching { camera.setTorchMode(id, on) }
-            .map { LocalResult(if (on) "Flashlight on." else "Flashlight off.") }
-            .getOrElse { LocalResult("The camera is busy, so the flashlight can't change.") }
+            ?: return LocalResult("Flashlight service is unavailable.")
+        val flashIds = runCatching {
+            camera.cameraIdList.filter {
+                camera.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+        }.getOrElse {
+            Diag.w("local: cameraIdList failed (${it.javaClass.simpleName})")
+            return LocalResult("The camera is unavailable, so the flashlight can't change.")
+        }
+        val id = flashIds.firstOrNull {
+            camera.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+        } ?: flashIds.firstOrNull() ?: return LocalResult("This phone has no flashlight.")
+        return runCatching {
+            camera.setTorchMode(id, on)
+            Diag.i("local: torch=$on (camera=$id)")
+            LocalResult(if (on) "Flashlight on." else "Flashlight off.")
+        }.getOrElse {
+            Diag.w("local: torch=$on failed (${it.javaClass.simpleName})")
+            LocalResult("The camera is busy, so the flashlight can't change.")
+        }
     }
 
     private fun battery(): LocalResult {
@@ -224,8 +269,23 @@ class LocalActions(private val context: Context) {
     }
 
     private fun clock(intent: Intent, done: String): LocalResult {
-        if (!canOpenApps()) return LocalResult("", handOff = true)
-        return if (start(intent.putExtra(AlarmClock.EXTRA_SKIP_UI, true))) LocalResult(done) else LocalResult("The Clock app didn't accept it.")
+        if (!canOpenApps()) {
+            Diag.i("local: clock handOff (background without overlay/accessibility)")
+            return LocalResult("", handOff = true)
+        }
+        val directIntent = Intent(intent).putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+        if (start(directIntent)) {
+            Diag.i("local: clock ${intent.action} started")
+            return LocalResult(done)
+        }
+        // Fallback: some OEM Clock apps reject EXTRA_SKIP_UI; retry with Clock UI open.
+        val uiIntent = Intent(intent).apply { removeExtra(AlarmClock.EXTRA_SKIP_UI) }
+        if (start(uiIntent)) {
+            Diag.i("local: clock ${intent.action} opened with UI fallback")
+            return LocalResult(done)
+        }
+        Diag.w("local: clock ${intent.action} rejected by Clock app")
+        return LocalResult("The Clock app didn't accept it.")
     }
 
     /**
@@ -248,13 +308,25 @@ class LocalActions(private val context: Context) {
     private fun openApp(name: String): LocalResult {
         val pm = context.packageManager
         val matches = apps(name)
-        // Several matches need a question, and opening from the background needs phone control.
+        // Several matches need a question, and opening from the background needs phone control or foreground screen.
         if (matches.size != 1 || !canOpenApps()) {
             return if (matches.isEmpty()) LocalResult("I couldn't find an app called $name.") else LocalResult("", handOff = true)
         }
         val app = matches.single()
-        val intent = pm.getLaunchIntentForPackage(app.packageName) ?: return LocalResult("${app.label} can't be opened from outside.")
-        return if (start(intent)) LocalResult("") else LocalResult("${app.label} didn't open.")
+        val intent = pm.getLaunchIntentForPackage(app.packageName) ?: run {
+            val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(app.packageName)
+            pm.queryIntentActivities(query, 0).firstOrNull()?.activityInfo?.let { info ->
+                Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_LAUNCHER)
+                    .setClassName(info.packageName, info.name)
+            }
+        } ?: return LocalResult("${app.label} can't be opened from outside.")
+        return if (start(intent)) {
+            Diag.i("local: opened app ${app.packageName}")
+            LocalResult("")
+        } else {
+            LocalResult("${app.label} didn't open.")
+        }
     }
 
     private fun developerInfo(field: DeveloperField): LocalResult = when (field) {
@@ -384,8 +456,11 @@ class LocalActions(private val context: Context) {
             is IncomingMonitor.CallOutcome.Failed -> LocalResult(outcome.message)
         }
 
-    // Android lets apps with a running Accessibility service open other apps from the background.
-    private fun canOpenApps() = ControlService.instance != null || Settings.canDrawOverlays(context)
+    // Android lets apps open other apps when visible on screen, OR via Accessibility / Overlay from background.
+    private fun canOpenApps() =
+        app.shilex.android.orb.FloatingOrb.appVisible ||
+            ControlService.instance != null ||
+            Settings.canDrawOverlays(context)
 
     private fun start(intent: Intent): Boolean = runCatching {
         context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

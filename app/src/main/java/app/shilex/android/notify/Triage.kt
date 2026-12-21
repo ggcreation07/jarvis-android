@@ -33,7 +33,11 @@ object Triage {
     )
     private val NO_REPLY = Regex("""\bno.?reply\b|\bnotifications?@|\bnewsletter""", RegexOption.IGNORE_CASE)
     private val CALL_APPS = setOf("com.android.phone", "com.google.android.dialer", "com.samsung.android.dialer", "com.android.server.telecom")
-    private val CODE = Regex("""\b(otp|one[- ]time|verification|passcode|security code|login code|code is)\b""", RegexOption.IGNORE_CASE)
+    private val CODE = Regex("""\b(otp|one[- ]time|verification|passcode|security code|login code|code is|mpin|tpin|cvv|atm\s*pin|upi\s*pin|pin is)\b""", RegexOption.IGNORE_CASE)
+    private val BANKING = Regex(
+        """\b(debited|credited|a/c|acct|account\s*(?:no|number|ending|xx|\*\*)|upi\s*(?:ref|txn|id)|ifsc|avl\.?\s*bal|available\s*balance|withdrawn|bank\s*alert)\b""",
+        RegexOption.IGNORE_CASE,
+    )
     private val DIGITS = Regex("""\b\d{4,8}\b""")
     private val LINK = Regex("""https?://|www\.|\b[a-z0-9-]+\.(ly|link|xyz|top|click|in|com)/""", RegexOption.IGNORE_CASE)
     private val PROMO = Regex(
@@ -54,7 +58,8 @@ object Triage {
         val who = n.title.ifBlank { n.app }
         val body = "${n.title} ${n.text}"
         return when {
-            CODE.containsMatchIn(body) && DIGITS.containsMatchIn(body) -> Item(Kind.Code, "A verification code from ${n.app} (digits hidden).")
+            (CODE.containsMatchIn(body) && DIGITS.containsMatchIn(body)) || BANKING.containsMatchIn(body) ->
+                Item(Kind.Code, "A security code or banking alert from ${n.app} (digits hidden).")
             LINK.containsMatchIn(n.text) && unknownSender(n) -> Item(Kind.Suspicious, "${who} (${n.app}, not a saved contact) sent a link.")
             n.group || n.category == "promo" || PROMO.containsMatchIn(body) -> Item(Kind.Quiet, n.app)
             n.packageName in MAIL_APPS || n.category == "email" ->

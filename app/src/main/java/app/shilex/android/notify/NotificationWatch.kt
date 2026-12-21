@@ -16,6 +16,7 @@ import app.shilex.android.Diag
  */
 class NotificationWatch : NotificationListenerService() {
     override fun onListenerConnected() {
+        connected = true
         Diag.i("notifications: access on")
         runCatching { activeNotifications?.forEach { keep(it); note(it) } }
     }
@@ -35,8 +36,15 @@ class NotificationWatch : NotificationListenerService() {
     }
 
     override fun onListenerDisconnected() {
-        Diag.i("notifications: access off")
+        connected = false
+        Diag.w("notifications: listener disconnected")
         synchronized(active) { active.clear() }
+        if (allowed(this)) {
+            runCatching {
+                requestRebind(ComponentName(this, NotificationWatch::class.java))
+                Diag.i("notifications: requested auto-rebind")
+            }.onFailure { Diag.w("notifications: auto-rebind failed (${it.javaClass.simpleName})") }
+        }
     }
 
     /** The notification as the briefing reads it ([Briefing]): its messages, in memory only. */
@@ -142,6 +150,9 @@ class NotificationWatch : NotificationListenerService() {
     }
 
     companion object {
+        @Volatile var connected: Boolean = false
+            private set
+
         private val recent = mutableListOf<Seen>()
         private val active = LinkedHashMap<String, Briefing.Note>()
         private val BACKGROUND = setOf(Notification.CATEGORY_SERVICE, Notification.CATEGORY_PROGRESS, Notification.CATEGORY_TRANSPORT, Notification.CATEGORY_SYSTEM)
@@ -160,6 +171,17 @@ class NotificationWatch : NotificationListenerService() {
         fun allowed(context: Context): Boolean {
             val me = ComponentName(context, NotificationWatch::class.java).flattenToString()
             return Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners").orEmpty().split(':').contains(me)
+        }
+
+        /** Requests OS rebind if notification listener permission is enabled but Android disconnected the service. */
+        fun ensureConnected(context: Context) {
+            if (connected || !allowed(context)) return
+            runCatching {
+                requestRebind(ComponentName(context, NotificationWatch::class.java))
+                Diag.i("notifications: ensureConnected triggered requestRebind")
+            }.onFailure {
+                Diag.w("notifications: ensureConnected failed (${it.javaClass.simpleName})")
+            }
         }
     }
 }

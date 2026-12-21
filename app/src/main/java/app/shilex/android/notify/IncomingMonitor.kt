@@ -70,10 +70,21 @@ object IncomingFormatter {
         }
     }
 
+    fun isSensitiveOtpOrBank(vararg parts: String): Boolean {
+        val combined = parts.joinToString(" ")
+        return SENSITIVE_BANK_OR_OTP.containsMatchIn(combined)
+    }
+
+    private val SENSITIVE_BANK_OR_OTP = Regex(
+        """\b(otp|one[- ]time|passcode|mpin|tpin|cvv|atm\s*pin|upi\s*pin|debited|credited|a/c|acct|ifsc|avl\.?\s*bal|available\s*balance|verification\s*code|security\s*code|login\s*code)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
     fun readMessageText(sender: String, app: String, text: String, isCode: Boolean = false): String {
         val who = sender.trim().ifEmpty { app }
-        return if (isCode) {
-            "$app par $who se ek security code aaya hai, safety ke liye digits nahi padh raha hoon."
+        val mask = isCode || isSensitiveOtpOrBank(sender, text)
+        return if (mask) {
+            "$app par $who se ek security code ya banking alert aaya hai, safety ke liye digits nahi padh raha hoon."
         } else {
             "$who ne $app par likha hai: $text"
         }
@@ -84,8 +95,9 @@ object IncomingFormatter {
         val cleanApp = resolveAppName("", app)
         val cleanTitle = title.trim()
         val cleanText = text.trim()
+        val mask = isCode || isSensitiveOtpOrBank(cleanTitle, cleanText)
         return when {
-            isCode -> "$cleanApp se ek security code aaya hai, safety ke liye digits nahi padh raha hoon."
+            mask -> "$cleanApp se ek security code ya banking alert aaya hai, safety ke liye digits nahi padh raha hoon."
             cleanTitle.isNotEmpty() && cleanText.isNotEmpty() && !cleanTitle.equals(cleanApp, ignoreCase = true) ->
                 "$cleanApp par $cleanTitle: $cleanText"
             cleanText.isNotEmpty() -> "$cleanApp notification: $cleanText"

@@ -32,9 +32,9 @@ object CommsTools {
         override fun declaration() = Schema.function(
             name,
             "Places a phone call directly to a normal contact or number (never emergency or sensitive services like police, ambulance, fire, or helplines). " +
-                "On a locked phone, only call with confirmed=true after the user said yes.",
+                "Always ask confirmation first and pass confirmed=true once the user clearly says yes.",
             *who,
-            Schema.boolean("confirmed", "Locked phone only: true once the user clearly said yes to \"Call <name>?\"."),
+            Schema.boolean("confirmed", "True once the user clearly said yes to \"Call <name>?\"."),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
@@ -53,16 +53,30 @@ object CommsTools {
                 return Results.failed("blocked_sensitive_call", EmergencyCallGuard.REFUSAL_MESSAGE)
             }
             if (LockedUse.locked(host.context)) return lockedCall(to, args.optBoolean("confirmed"), host)
+            val now = android.os.SystemClock.elapsedRealtime()
+            val asked = askedToCall?.let { (number, at) -> number == to.number && now - at < CONFIRM_MS } == true
+            if (!args.optBoolean("confirmed") || !asked) {
+                askedToCall = to.number to now
+                Diag.i("tool: call_contact awaiting confirmation for ${to.name}")
+                return Results.failed(
+                    "confirm_first",
+                    "Ask \"Call ${to.name}?\" and wait. Call call_contact again with confirmed=true only if the user clearly says yes.",
+                )
+            }
             if (!host.hasPermission(Manifest.permission.CALL_PHONE)) {
                 host.requestPermission(Manifest.permission.CALL_PHONE)
                 return Results.needsPermission("Phone")
             }
+            askedToCall = null
+            Diag.i("tool: call_contact confirmed -> dialing")
             val intent = Intent(Intent.ACTION_CALL, Uri.fromParts("tel", to.number, null))
             return host.openApp(intent, "Phone", "Calling ${to.name} now.")
         }
     }
 
     @Volatile private var askedToCall: Pair<String, Long>? = null
+    @Volatile private var askedToWhatsApp: Pair<String, Long>? = null
+    @Volatile private var askedToSms: Pair<String, Long>? = null
     private const val CONFIRM_MS = 60_000L
 
     /**
@@ -102,10 +116,12 @@ object CommsTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Opens WhatsApp or WhatsApp Business with the message typed in and sends it automatically when Phone control is on.",
+            "Opens WhatsApp or WhatsApp Business with the message typed in and sends it automatically when Phone control is on. " +
+                "Always read back and get confirmation first before calling with confirmed=true.",
             *who,
             Schema.string("message", "The message, in the user's words and language.", required = true),
             Schema.string("app", "Which app to use if both are installed: \"whatsapp\" or \"business\" (WhatsApp Business).", choices = listOf("whatsapp", "business")),
+            Schema.boolean("confirmed", "True once the user clearly confirmed sending this message."),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
@@ -145,6 +161,19 @@ object CommsTools {
             }
             val digits = internationalDigits(host.context, to.number)
                 ?: return Results.failed("bad_number", "That number doesn't look complete. Ask for it with the country code.")
+            val confirmKey = "$targetPackage|$digits|${message.take(60)}"
+            val now = android.os.SystemClock.elapsedRealtime()
+            val asked = askedToWhatsApp?.let { (key, at) -> key == confirmKey && now - at < CONFIRM_MS } == true
+            if (!args.optBoolean("confirmed") || !asked) {
+                askedToWhatsApp = confirmKey to now
+                Diag.i("tool: whatsapp_send awaiting confirmation for ${to.name}")
+                return Results.failed(
+                    "confirm_first",
+                    "Ask \"Send \\\"$message\\\" to ${to.name} on $appLabel?\" and wait. Call whatsapp_send again with confirmed=true only if the user clearly says yes.",
+                )
+            }
+            askedToWhatsApp = null
+            Diag.i("tool: whatsapp_send confirmed -> launching $targetPackage")
             val link = Uri.parse("https://api.whatsapp.com/send?phone=$digits&text=${Uri.encode(message)}")
             val intent = Intent(Intent.ACTION_VIEW, link).setPackage(targetPackage)
             val autoActive = app.shilex.android.control.ControlService.instance?.let { !it.overlay.stopped } == true
@@ -173,9 +202,10 @@ object CommsTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Opens the Messages app with an SMS typed in; the user taps Send.",
+            "Opens the Messages app with an SMS typed in; the user taps Send. Always read back and get confirmation first before calling with confirmed=true.",
             *who,
             Schema.string("message", "The message, in the user's words and language.", required = true),
+            Schema.boolean("confirmed", "True once the user clearly confirmed sending this SMS."),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
@@ -186,6 +216,19 @@ object CommsTools {
                 is Recipients.Result.Found -> r
                 is Recipients.Result.Answer -> return r.json
             }
+            val confirmKey = "${to.number}|${message.take(60)}"
+            val now = android.os.SystemClock.elapsedRealtime()
+            val asked = askedToSms?.let { (key, at) -> key == confirmKey && now - at < CONFIRM_MS } == true
+            if (!args.optBoolean("confirmed") || !asked) {
+                askedToSms = confirmKey to now
+                Diag.i("tool: sms_send awaiting confirmation for ${to.name}")
+                return Results.failed(
+                    "confirm_first",
+                    "Ask \"Send SMS \\\"$message\\\" to ${to.name}?\" and wait. Call sms_send again with confirmed=true only if the user clearly says yes.",
+                )
+            }
+            askedToSms = null
+            Diag.i("tool: sms_send confirmed -> opening Messages")
             val intent = Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", to.number, null))
                 .putExtra("sms_body", message)
             return host.openApp(intent, "Messages", "Messages will open with the SMS to ${to.name} after you speak; the user taps Send.")

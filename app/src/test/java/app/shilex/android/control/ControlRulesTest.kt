@@ -27,6 +27,8 @@ class ControlRulesTest {
         assertEquals(Risk.Money, ControlRules.clickRisk("Place order", ""))
         assertEquals(Risk.Money, ControlRules.clickRisk("Proceed to Pay ₹499", ""))
         assertEquals(Risk.Money, ControlRules.clickRisk("Pay Now", ""))
+        assertEquals(Risk.Money, ControlRules.clickRisk("Pay with UPI", ""))
+        assertEquals(Risk.Money, ControlRules.clickRisk("Send money via PhonePe", ""))
         assertEquals(Risk.Outgoing, ControlRules.clickRisk("Book tickets", ""))
         assertEquals(Risk.Safe, ControlRules.clickRisk("Select Seats", ""))
     }

@@ -184,10 +184,16 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
         onPauseOrDispose { }
     }
 
-    val askCallAlerts = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+    val askCallAlerts = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        (context as? android.app.Activity)?.let {
+            app.shilex.android.permissions.PermissionManager.recordPromptResult(it, results, abandoned = results.isEmpty())
+        }
         refreshLiveStates()
     }
-    val askMissingRuntime = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+    val askMissingRuntime = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        (context as? android.app.Activity)?.let {
+            app.shilex.android.permissions.PermissionManager.recordPromptResult(it, results, abandoned = results.isEmpty())
+        }
         refreshLiveStates()
     }
     val openAction = { action: String ->
@@ -720,9 +726,9 @@ private fun NotificationsAndAlertsContent(
         ) { Text(if (callAlertsGranted) "Open" else "Allow") }
     }
     InfoRow(
-        "Calendar, Audio, SMS, Location & Alerts",
+        "Calendar, Media, SMS, Location & Alerts",
         if (missingRuntimeCount == 0) {
-            "Allowed. Core system runtime permissions are granted."
+            "Allowed. Core system runtime permissions (including Media access) are granted."
         } else {
             "Grant remaining system permissions ($missingRuntimeCount) via system popup without opening App info."
         },

@@ -43,7 +43,13 @@ object ClockTools {
                     if (days.isNotEmpty()) putExtra(AlarmClock.EXTRA_DAYS, ArrayList(days))
                 }
             val time = "%02d:%02d".format(hour, minute)
-            return host.startNow(intent, "Clock", "Alarm set for $time" + if (days.isEmpty()) "." else ", repeating.")
+            val doneMsg = "Alarm set for $time" + if (days.isEmpty()) "." else ", repeating."
+            val res = host.startNow(intent, "Clock", doneMsg)
+            if (res.optString("status") == "failed" && res.optString("code") == "no_app") {
+                val fallback = Intent(intent).apply { removeExtra(AlarmClock.EXTRA_SKIP_UI) }
+                return host.startNow(fallback, "Clock", doneMsg)
+            }
+            return res
         }
     }
 
@@ -64,7 +70,13 @@ object ClockTools {
                 .putExtra(AlarmClock.EXTRA_LENGTH, seconds)
                 .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
                 .apply { args.text("label").takeIf { it.isNotEmpty() }?.let { putExtra(AlarmClock.EXTRA_MESSAGE, it) } }
-            return host.startNow(intent, "Clock", "Timer started for ${seconds / 60} min ${seconds % 60} s.")
+            val doneMsg = "Timer started for ${seconds / 60} min ${seconds % 60} s."
+            val res = host.startNow(intent, "Clock", doneMsg)
+            if (res.optString("status") == "failed" && res.optString("code") == "no_app") {
+                val fallback = Intent(intent).apply { removeExtra(AlarmClock.EXTRA_SKIP_UI) }
+                return host.startNow(fallback, "Clock", doneMsg)
+            }
+            return res
         }
     }
 }

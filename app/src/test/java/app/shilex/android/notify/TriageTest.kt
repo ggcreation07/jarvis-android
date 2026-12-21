@@ -19,12 +19,17 @@ class TriageTest {
     }
 
     @Test
-    fun codesAreNamedButDigitsHidden() {
+    fun codesAndBankingAlertsAreNamedButDigitsHidden() {
         val otp = Triage.classify(seen("com.google.android.apps.messaging", "Messages", "AX-HDFCBK", "Your OTP is 482913. Do not share."))
         assertEquals(Kind.Code, otp.kind)
         assertFalse(otp.line.contains("482913"))
         val summary = Triage.summary(listOf(otp))
         assertFalse(summary.contains("482913"))
+
+        val debit = Triage.classify(seen("com.google.android.apps.messaging", "Messages", "SBIUPI", "Rs 2500 debited from a/c XX4321 via UPI Ref 987654321"))
+        assertEquals(Kind.Code, debit.kind)
+        assertFalse(debit.line.contains("2500"))
+        assertFalse(debit.line.contains("4321"))
     }
 
     @Test

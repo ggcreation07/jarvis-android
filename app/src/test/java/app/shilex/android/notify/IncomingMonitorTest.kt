@@ -32,6 +32,10 @@ class IncomingMonitorTest {
             IncomingFormatter.readMessageText("Priya", "WhatsApp", "Ghar aa jao"),
         )
         assertFalse(IncomingFormatter.readMessageText("Bank", "Messages", "123456", isCode = true).contains("123456"))
+        assertFalse(
+            IncomingFormatter.readMessageText("HDFC", "Messages", "Rs 4999 debited from a/c XX1234").contains("4999"),
+        )
+        assertTrue(IncomingFormatter.isSensitiveOtpOrBank("HDFC Bank", "Avl bal Rs 10500, MPIN 4321"))
     }
 
     @Test

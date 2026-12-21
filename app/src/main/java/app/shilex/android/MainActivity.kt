@@ -28,11 +28,18 @@ import app.shilex.android.ui.ShilexApp
 class MainActivity : ComponentActivity() {
     private val assistant: AssistantViewModel by viewModels()
 
+    private var permissionPromptInFlight = false
+    private var leftActivityDuringPermissionPrompt = false
+    private var promptedThisForegroundVisit = false
+
     private val runtimePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) {
-        PermissionManager.markAskedRuntime(this)
-        PermissionManager.refreshPermanentlyDenied(this)
+    ) { results ->
+        val abandoned = leftActivityDuringPermissionPrompt || results.isEmpty()
+        permissionPromptInFlight = false
+        leftActivityDuringPermissionPrompt = false
+        Diag.i("permissions: launcher result count=${results.size} abandoned=$abandoned")
+        PermissionManager.recordPromptResult(this, results, abandoned = abandoned)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -40,7 +47,6 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent { ShilexApp(assistant) }
         if (savedInstanceState == null) {
-            requestRuntimePermissionsOnLaunch()
             listenIfAsked(intent)
         }
         if (app.shilex.android.store.Store.ADS) {
@@ -100,12 +106,24 @@ class MainActivity : ComponentActivity() {
         VoiceSession.get(this).screenVisible = true
         FloatingOrb.appVisible = true
         FloatingOrb.dismiss(this)
-        // After a reboot or a kill, the wake-word listener comes back when the app is opened.
+        // Re-attach NotificationListenerService and wake-word service when JARVIS returns to the foreground.
+        app.shilex.android.notify.NotificationWatch.ensureConnected(this)
         if (VoiceService.wakeWordWanted(this)) VoiceService.start(this)
+        if (!permissionPromptInFlight && !promptedThisForegroundVisit) {
+            requestRuntimePermissionsOnLaunch()
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        // If Android cancelled/dropped the OS permission controller when user pressed Home, recover cleanly.
+        if (permissionPromptInFlight && leftActivityDuringPermissionPrompt) {
+            permissionPromptInFlight = false
+            leftActivityDuringPermissionPrompt = false
+            if (!promptedThisForegroundVisit) {
+                requestRuntimePermissionsOnLaunch()
+            }
+        }
         PermissionManager.refreshPermanentlyDenied(this)
     }
 
@@ -113,7 +131,14 @@ class MainActivity : ComponentActivity() {
     private fun requestRuntimePermissionsOnLaunch() {
         val toRequest = PermissionManager.requestableRuntimePermissions(this)
         if (toRequest.isNotEmpty()) {
-            runtimePermissionLauncher.launch(toRequest.toTypedArray())
+            permissionPromptInFlight = true
+            promptedThisForegroundVisit = true
+            leftActivityDuringPermissionPrompt = false
+            runCatching { runtimePermissionLauncher.launch(toRequest.toTypedArray()) }
+                .onFailure { e ->
+                    permissionPromptInFlight = false
+                    Diag.w("permissions: failed launching prompt: ${e.message}")
+                }
         } else {
             PermissionManager.refreshPermanentlyDenied(this)
         }
@@ -122,6 +147,10 @@ class MainActivity : ComponentActivity() {
     // Leaving the screen no longer stops listening: VoiceService keeps the session going.
     override fun onStop() {
         super.onStop()
+        if (permissionPromptInFlight) {
+            leftActivityDuringPermissionPrompt = true
+        }
+        promptedThisForegroundVisit = false
         VoiceSession.get(this).screenVisible = false
         FloatingOrb.appVisible = false
         FloatingOrb.sync(this)

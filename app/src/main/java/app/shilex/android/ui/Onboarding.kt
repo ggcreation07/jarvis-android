@@ -54,13 +54,15 @@ internal object OnboardingPermissions {
     fun allPermissions(
         sdkInt: Int = Build.VERSION.SDK_INT,
         includeSms: Boolean = PermissionManager.smsAllowedInBuild(),
-    ): List<String> = PermissionManager.runtimePermissions(sdkInt, includeSms)
+        includeMedia: Boolean = PermissionManager.mediaAllowedInBuild(),
+    ): List<String> = PermissionManager.runtimePermissions(sdkInt, includeSms, includeMedia)
 
     fun missingPermissions(
         grantedSet: Set<String>,
         sdkInt: Int = Build.VERSION.SDK_INT,
         includeSms: Boolean = PermissionManager.smsAllowedInBuild(),
-    ): List<String> = PermissionManager.missingRuntimePermissions(grantedSet, sdkInt, includeSms)
+        includeMedia: Boolean = PermissionManager.mediaAllowedInBuild(),
+    ): List<String> = PermissionManager.missingRuntimePermissions(grantedSet, sdkInt, includeSms, includeMedia)
 
     fun grantedPermissions(context: Context): Set<String> =
         PermissionManager.grantedRuntimePermissions(context)
