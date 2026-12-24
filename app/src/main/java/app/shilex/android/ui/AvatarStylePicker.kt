@@ -38,7 +38,7 @@ import app.shilex.android.data.AvatarStyle
 import kotlinx.coroutines.delay
 
 /**
- * Picker allowing the user to choose the classic 4:4 Orb or one of 4 Female / 4 Male
+ * Picker allowing the user to choose the classic 4:4 Orb or one of the available Female / Male
  * realistic talking anime avatars. Expressions (Funny, Happy, Sad, Crying, Listening) are driven
  * automatically by live chat conversation rather than manual toggles here.
  */

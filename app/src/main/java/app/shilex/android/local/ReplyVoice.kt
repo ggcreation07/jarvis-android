@@ -66,6 +66,7 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
     }
 
     private fun restoreAssistantAttributes() {
+        tts?.language = Locale("en", "IN")
         tts?.setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ASSISTANT)
@@ -120,33 +121,48 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
         }, if (ready) 0 else WARMUP_MS)
     }
 
-    /** Says [text] at maximum loudspeaker volume via USAGE_MEDIA (for busy-call speakerphone greeting). */
-    fun noticeLoud(text: String) {
+    /** Says [text] at [volumeFraction] via USAGE_MEDIA (for busy-call speakerphone greeting and safe test mode). */
+    fun noticeLoud(text: String, volumeFraction: Float = 1.0f, preferMarathi: Boolean = false) {
+        val clampedVol = volumeFraction.coerceIn(0.1f, 1.0f)
         warmUp()
         main.postDelayed({
             val voice = tts?.takeIf { ready }
             if (voice != null) {
                 val audio = context.getSystemService(AudioManager::class.java)
                 val ext = CallAudioBridge.isExternalOutputActive(context)
-                Diag.i("local: loud notice TTS (mode=${audio?.mode}, extOut=$ext, ready=$ready)")
-                applyCategoryVoice(voice)
+                val modeLabel = audio?.let { CallAudioBridge.audioModeLabel(it.mode) } ?: "unknown"
+                Diag.i(
+                    "local: loud notice TTS (mode=$modeLabel, focus=${CallAudioBridge.currentFocusLabel()}, " +
+                        "extOut=$ext, vol=$clampedVol, marathi=$preferMarathi, ready=$ready)",
+                )
+                applyCategoryVoice(voice, preferMarathi = preferMarathi)
                 voice.setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build(),
                 )
-                val maxParams = android.os.Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f) }
-                voice.speak(text, TextToSpeech.QUEUE_FLUSH, maxParams, LOUD_NOTICE)
+                val params = android.os.Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, clampedVol) }
+                voice.speak(text, TextToSpeech.QUEUE_FLUSH, params, LOUD_NOTICE)
             } else {
                 Diag.w("local: no voice for loud notice")
             }
         }, if (ready) 0 else WARMUP_MS)
     }
 
-    private fun applyCategoryVoice(engine: TextToSpeech) {
+    private fun applyCategoryVoice(engine: TextToSpeech, preferMarathi: Boolean = false) {
         val category = Settings(context).assistantCategory
-        val matched = runCatching { pickVoice(engine.voices, category) }.getOrNull()
+        if (preferMarathi) {
+            val mr = Locale("mr", "IN")
+            val hi = Locale("hi", "IN")
+            val mrAvail = runCatching { engine.isLanguageAvailable(mr) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+            val hiAvail = runCatching { engine.isLanguageAvailable(hi) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+            when {
+                mrAvail >= TextToSpeech.LANG_AVAILABLE -> runCatching { engine.language = mr }
+                hiAvail >= TextToSpeech.LANG_AVAILABLE -> runCatching { engine.language = hi }
+            }
+        }
+        val matched = runCatching { pickVoice(engine.voices, category, preferMarathi) }.getOrNull()
         if (matched != null) {
             runCatching { engine.voice = matched }
             engine.setPitch(if (category == AssistantCategory.Female) 1.04f else 0.96f)
@@ -155,8 +171,8 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
         }
     }
 
-    private fun pickVoice(voices: Set<Voice>?, category: AssistantCategory): Voice? =
-        pickVoiceForCategory(voices, category)
+    private fun pickVoice(voices: Set<Voice>?, category: AssistantCategory, preferMarathi: Boolean = false): Voice? =
+        pickVoiceForCategory(voices, category, preferMarathi)
 
     fun shutDown() {
         tts?.shutdown()
@@ -170,15 +186,27 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
         private const val LOUD_NOTICE = "loud_notice"
         private const val PART = "part:"
 
-        internal fun pickVoiceForCategory(voices: Set<Voice>?, category: AssistantCategory): Voice? {
+        internal fun pickVoiceForCategory(
+            voices: Set<Voice>?,
+            category: AssistantCategory,
+            preferMarathi: Boolean = false,
+        ): Voice? {
             if (voices.isNullOrEmpty()) return null
-            val candidates = voices.filter { v ->
-                !v.isNetworkConnectionRequired && (v.locale.language == "en" || v.locale.language == "hi")
-            }.ifEmpty { voices.filter { it.locale.language == "en" || it.locale.language == "hi" } }
+            val allowedLangs = if (preferMarathi) listOf("mr", "hi", "en") else listOf("en", "hi")
+            val baseCandidates = voices.filter { v ->
+                !v.isNetworkConnectionRequired && v.locale.language in allowedLangs
+            }.ifEmpty { voices.filter { it.locale.language in allowedLangs } }
+            val candidates = if (preferMarathi) {
+                baseCandidates.filter { it.locale.language == "mr" }
+                    .ifEmpty { baseCandidates.filter { it.locale.language == "hi" } }
+                    .ifEmpty { baseCandidates }
+            } else {
+                baseCandidates
+            }
             val inIndia = candidates.filter { it.locale.country.equals("IN", ignoreCase = true) }.ifEmpty { candidates }
             val keywords = when (category) {
-                AssistantCategory.Male -> listOf("male", "-end-", "-ind-", "-enc-", "-ene-", "man", "guy", "rishi", "prabhat")
-                AssistantCategory.Female -> listOf("female", "-ena-", "-enb-", "-inc-", "-hia-", "woman", "girl", "veena", "neerja", "lekha")
+                AssistantCategory.Male -> listOf("male", "-end-", "-ind-", "-enc-", "-ene-", "-mrd-", "man", "guy", "rishi", "prabhat")
+                AssistantCategory.Female -> listOf("female", "-ena-", "-enb-", "-inc-", "-hia-", "-mra-", "-mrb-", "woman", "girl", "veena", "neerja", "lekha")
             }
             val opposite = when (category) {
                 AssistantCategory.Male -> listOf("female", "woman", "girl", "veena", "neerja", "lekha")
@@ -187,7 +215,7 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
             return inIndia.firstOrNull { v ->
                 val n = v.name.lowercase()
                 keywords.any { it in n } && opposite.none { it in n }
-            }
+            } ?: if (preferMarathi) inIndia.firstOrNull() else null
         }
     }
 }

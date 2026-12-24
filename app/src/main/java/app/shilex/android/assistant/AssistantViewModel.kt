@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.Intent
 import android.os.PowerManager
 import androidx.lifecycle.AndroidViewModel
+import app.shilex.android.audio.VoicePreviewPlayer
+import app.shilex.android.audio.VoicePreviewState
 import app.shilex.android.data.AssistantCatalog
 import app.shilex.android.data.AssistantCategory
 import app.shilex.android.data.DeveloperAuth
@@ -39,8 +41,10 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     val task: StateFlow<Task?> = TaskTracker.current
     private val settings = Settings(app)
     private val local = LocalTurn.get(app)
+    private val voicePreview = VoicePreviewPlayer(app)
 
     val localPhase: StateFlow<LocalPhase> = local.phase
+    val voicePreviewState: StateFlow<VoicePreviewState> = voicePreview.state
 
     private val _wakeWord = MutableStateFlow(settings.wakeWord)
 
@@ -91,6 +95,9 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     private val _busyCallReason = MutableStateFlow(settings.busyCallReason)
     val busyCallReason: StateFlow<String> = _busyCallReason.asStateFlow()
 
+    private val _busyAecSafeMode = MutableStateFlow(settings.busyAecSafeMode)
+    val busyAecSafeMode: StateFlow<Boolean> = _busyAecSafeMode.asStateFlow()
+
     val busyCallState: StateFlow<BusyCallState> = BusyCallManager.state
 
     // Android holds preference listeners weakly, so keep this one referenced.
@@ -106,10 +113,32 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         _busyCallMode.value = settings.busyCallMode
         _busyAutoAnswer.value = settings.busyAutoAnswer
         _busyCallReason.value = settings.busyCallReason
+        _busyAecSafeMode.value = settings.busyAecSafeMode
     }
 
     override fun onCleared() {
+        voicePreview.release()
         settings.unwatch(watcher)
+    }
+
+    fun previewVoice(
+        voiceId: String,
+        category: AssistantCategory,
+        assistantName: String,
+        toggleIfActive: Boolean = true,
+    ) {
+        if (session.active) session.stop("voice preview")
+        if (local.active) local.stop()
+        voicePreview.preview(
+            voiceId = voiceId,
+            category = category,
+            assistantName = assistantName,
+            toggleIfActive = toggleIfActive,
+        )
+    }
+
+    fun stopVoicePreview() {
+        voicePreview.stop()
     }
     val activity: StateFlow<List<ActivityLog.Entry>> = ActivityLog.entries
 
@@ -249,6 +278,13 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         _busyCallReason.value = settings.busyCallReason
     }
 
+    fun setBusyAecSafeMode(on: Boolean) {
+        settings.busyAecSafeMode = on
+        _busyAecSafeMode.value = on
+    }
+
+    fun runBusyAcousticTest(): String = BusyCallManager.runAcousticTest(getApplication())
+
     fun takeOverBusyCall() = BusyCallManager.takeOverByUser(getApplication())
 
     fun endBusyCall() {
@@ -292,6 +328,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The mic button: Gemini with a key; without one, a phone-only command turn. */
     fun start() {
+        voicePreview.stop()
         if (!state.value.hasKey && local.start()) return
         if (local.active) local.stop()
         session.start()
@@ -345,6 +382,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Voice setup: one sample. Pauses the wake listener and any conversation meanwhile. */
     suspend fun recordVoiceSample(speakNow: () -> Unit): VoiceSetup.Sample {
+        voicePreview.stop()
         session.stop("voice setup")
         VoiceService.voiceSetup(true)
         delay(MIC_HANDOVER_MS) // let the other mic users close first

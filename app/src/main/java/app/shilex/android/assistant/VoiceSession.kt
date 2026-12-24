@@ -77,8 +77,8 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     private val client = LiveClient(http)
     private val speaker = Speaker()
     private val mic = MicRecorder(app, ::onMicChunk) { silenced ->
-        if (busyCallActive && silenced) {
-            BusyCallManager.onAudioCaptureSilenced()
+        if (busyCallActive) {
+            BusyCallManager.onAudioCaptureSilenced(app, silenced)
         }
     }
     private val wave = WaveStop(app) { interrupt("a wave") }
@@ -112,6 +112,11 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     init {
+        speaker.onRoutedDeviceChanged = { devType ->
+            if (busyCallActive) {
+                BusyCallManager.onSpeakerTrackRouted(app, devType)
+            }
+        }
         BusyCallManager.hydrate(app)
         val savedLines = runCatching { memory.recentTranscript() }.getOrDefault(emptyList())
         if (savedLines.isNotEmpty()) {
@@ -268,6 +273,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         busyReason: String,
         assistantName: String,
         assistantCategory: AssistantCategory,
+        aecSafeMode: Boolean = false,
     ) {
         if (LocalTurn.get(app).active) LocalTurn.get(app).stop()
         busyCallInstruction = Instructions.buildBusyCall(
@@ -281,10 +287,13 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         )
         busyCallActive = true
         speaker.preferredCallDevice = CallAudioBridge.findBuiltInSpeaker(app)
+        speaker.aecSafeVolume = aecSafeMode
         speaker.callOutputBoost = true
-        val owner = userName.trim().ifEmpty { "your user" }
-        val cleanReason = busyReason.trim().ifEmpty { "abhi busy hain" }
-        pendingText = "[Call connected on speakerphone. Greet $callerName right now, tell them $owner $cleanReason, and ask who is calling or what message to pass on.]"
+        val owner = userName.trim().ifEmpty { "माझे मालक / युझर" }
+        val cleanReason = busyReason.trim().let {
+            if (it.isEmpty() || it.equals("abhi busy hain", ignoreCase = true)) "सध्या जरा कामात आहेत" else it
+        }
+        pendingText = "[Call connected on speakerphone. Greet $callerName right now in natural, warm, respectful Deshi/Gavthi Marathi (ग्रामीण/देशी मराठी बोली). Tell them $owner $cleanReason, and ask who is calling or what message to pass on. If the caller replies in any other language (Hindi, Hinglish, English, Gujarati, etc.), automatically switch to match their language.]"
         if (wanted) {
             Diag.i("session: switching to busy-call mode ($callerName)")
             micWanted = true
@@ -325,6 +334,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         busyCallActive = false
         busyCallInstruction = null
         speaker.callOutputBoost = false
+        speaker.aecSafeVolume = false
         speaker.preferredCallDevice = null
         if (stopSession && wasBusy && wanted) {
             stop("busy call ended")
@@ -345,6 +355,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         busyCallActive = false
         busyCallInstruction = null
         speaker.callOutputBoost = false
+        speaker.aecSafeVolume = false
         speaker.preferredCallDevice = null
         clearPreRoll()
         reconnectJob?.cancel()
@@ -802,10 +813,11 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     }
 
     private fun logTurnEnd() {
+        val modePrefix = if (busyCallActive) "busy-call: " else ""
         Diag.i(
-            "turn: done, mic muted ${mutedChunks * 100} ms for echo (peak ${talkOver.rawPeak}, after canceller " +
+            "${modePrefix}turn: done, mic muted ${mutedChunks * 100} ms for echo-guard (peak ${talkOver.rawPeak}, after canceller " +
                 "${talkOver.cleanPeak}, talk-over from ${talkOver.readyAfterMs} ms), speaker gaps ${speaker.takeGaps()}, " +
-                "loudest mic level $loudest",
+                "loudest mic level $loudest, focus=${CallAudioBridge.currentFocusLabel()}",
         )
         resetTurnLog()
     }

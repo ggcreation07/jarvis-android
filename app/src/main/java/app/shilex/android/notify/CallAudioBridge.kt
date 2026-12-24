@@ -1,7 +1,9 @@
 package app.shilex.android.notify
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.SystemClock
@@ -20,19 +22,39 @@ object CallAudioBridge {
 
     private const val REASSERT_COOLDOWN_MS = 350L
     private const val MAX_REASSERTS_PER_ENGAGEMENT = 12
+    const val STANDARD_STREAM_FRACTION = 1.0f
+    const val AEC_SAFE_STREAM_FRACTION = 0.72f
 
     private var saved = false
     private var engaged = false
+    private var activeAecSafe = false
     private var prevSpeaker = false
     private var prevMicMute = false
     private var prevCallVol = -1
     private var prevMediaVol = -1
     private var reassertCount = 0
     private var lastReassertAtMs = 0L
+    private var lastFocusState = "NONE"
     private var commListener: Any? = null
+    private var modeListener: Any? = null
+    private var focusRequest: Any? = null
+    private var legacyFocusListener: AudioManager.OnAudioFocusChangeListener? = null
+    @Volatile var onRoutingReasserted: ((speakerRouted: Boolean) -> Unit)? = null
+
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { change ->
+        val label = audioFocusLabel(change)
+        lastFocusState = label
+        if (change == AudioManager.AUDIOFOCUS_LOSS ||
+            change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+        ) {
+            Diag.w("call-audio: focus changed to $label (another call/VoIP/media app may be overriding audio)")
+        } else {
+            Diag.i("call-audio: focus changed to $label")
+        }
+    }
 
     @Synchronized
-    fun engageSpeakerphone(context: Context): Boolean {
+    fun engageSpeakerphone(context: Context, aecSafeMode: Boolean = false): Boolean {
         val appCtx = context.applicationContext
         val audio = appCtx.getSystemService(AudioManager::class.java) ?: return false
         if (!saved) {
@@ -45,14 +67,18 @@ object CallAudioBridge {
             reassertCount = 0
         }
         engaged = true
+        activeAecSafe = aecSafeMode
+        requestCallFocus(audio)
         runCatching { audio.isMicrophoneMute = false }
         clearLegacyBluetoothSco(audio)
         val routedSpeaker = applySpeakerCommunicationDevice(audio)
         @Suppress("DEPRECATION")
         runCatching { audio.isSpeakerphoneOn = true }
         registerCommunicationListener(appCtx, audio)
-        boostStream(audio, AudioManager.STREAM_VOICE_CALL, 1.0f)
-        boostStream(audio, AudioManager.STREAM_MUSIC, 1.0f)
+        registerModeListener(appCtx, audio)
+        val mediaFraction = targetStreamFraction(aecSafeMode)
+        boostStream(audio, AudioManager.STREAM_VOICE_CALL, STANDARD_STREAM_FRACTION, clampDown = false)
+        boostStream(audio, AudioManager.STREAM_MUSIC, mediaFraction, clampDown = aecSafeMode)
 
         val externalDevices = externalOutputLabels(audio)
         val headset = externalDevices.isNotEmpty()
@@ -62,15 +88,19 @@ object CallAudioBridge {
         } else {
             Diag.i("call-audio: speakerphone engaged ($diagSummary)")
         }
-        return !headset
+        return !headset && isSpeakerRouted(audio)
     }
 
     @Synchronized
     fun restore(context: Context) {
         engaged = false
+        activeAecSafe = false
+        onRoutingReasserted = null
         val audio = context.applicationContext.getSystemService(AudioManager::class.java)
         if (audio != null) {
             unregisterCommunicationListener(audio)
+            unregisterModeListener(audio)
+            abandonCallFocus(audio)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 runCatching { audio.clearCommunicationDevice() }
             }
@@ -84,6 +114,7 @@ object CallAudioBridge {
                 runCatching { audio.setStreamVolume(AudioManager.STREAM_MUSIC, prevMediaVol, 0) }
             }
         }
+        lastFocusState = "NONE"
         if (!saved) return
         saved = false
         prevMicMute = false
@@ -91,6 +122,30 @@ object CallAudioBridge {
         prevMediaVol = -1
         reassertCount = 0
         Diag.i("call-audio: audio routing restored")
+    }
+
+    fun isSpeakerRouted(context: Context): Boolean {
+        val audio = context.getSystemService(AudioManager::class.java) ?: return false
+        return isSpeakerRouted(audio)
+    }
+
+    fun currentFocusLabel(): String = lastFocusState
+
+    fun logSnapshot(context: Context, reason: String) {
+        val audio = context.applicationContext.getSystemService(AudioManager::class.java) ?: return
+        val externalDevices = externalOutputLabels(audio)
+        val routed = isSpeakerRouted(audio)
+        Diag.i("call-audio[$reason]: ${buildDiagSummary(audio, routed, externalDevices)}")
+    }
+
+    private fun isSpeakerRouted(audio: AudioManager): Boolean {
+        if (isExternalOutputActive(audio)) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val commType = runCatching { audio.communicationDevice?.type }.getOrNull()
+            if (commType != null) return commType == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+        }
+        @Suppress("DEPRECATION")
+        return runCatching { audio.isSpeakerphoneOn }.getOrDefault(false)
     }
 
     fun isExternalOutputActive(context: Context): Boolean {
@@ -175,23 +230,125 @@ object CallAudioBridge {
         }
     }
 
+    private fun requestCallFocus(audio: AudioManager) {
+        // Politely duck rather than hijacking cellular call focus with AUDIOFOCUS_GAIN.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (focusRequest != null) return
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                .setAcceptsDelayedFocusGain(false)
+                .setWillPauseWhenDucked(false)
+                .setOnAudioFocusChangeListener(focusChangeListener)
+                .build()
+            val result = runCatching { audio.requestAudioFocus(req) }.getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+            lastFocusState = audioFocusRequestLabel(result)
+            if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                focusRequest = req
+            }
+            Diag.i("call-audio: AudioFocus request -> $lastFocusState")
+        } else {
+            if (legacyFocusListener != null) return
+            @Suppress("DEPRECATION")
+            val result = runCatching {
+                audio.requestAudioFocus(
+                    focusChangeListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+                )
+            }.getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+            lastFocusState = audioFocusRequestLabel(result)
+            if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                legacyFocusListener = focusChangeListener
+            }
+            Diag.i("call-audio: AudioFocus request (legacy) -> $lastFocusState")
+        }
+    }
+
+    private fun abandonCallFocus(audio: AudioManager) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val existing = focusRequest as? AudioFocusRequest ?: return
+            focusRequest = null
+            runCatching { audio.abandonAudioFocusRequest(existing) }
+        } else {
+            val existing = legacyFocusListener ?: return
+            legacyFocusListener = null
+            @Suppress("DEPRECATION")
+            runCatching { audio.abandonAudioFocus(existing) }
+        }
+    }
+
+    private fun registerModeListener(appCtx: Context, audio: AudioManager) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || modeListener != null) return
+        registerModeListenerApi31(appCtx, audio)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun registerModeListenerApi31(appCtx: Context, audio: AudioManager) {
+        val executor = Executor { runnable -> appCtx.mainExecutor.execute(runnable) }
+        val listener = AudioManager.OnModeChangedListener { mode ->
+            onAudioModeChanged(audio, mode)
+        }
+        runCatching {
+            audio.addOnModeChangedListener(executor, listener)
+            modeListener = listener
+        }.onFailure {
+            Diag.w("call-audio: mode listener registration failed (${it.javaClass.simpleName})")
+        }
+    }
+
+    private fun unregisterModeListener(audio: AudioManager) {
+        val existing = modeListener ?: return
+        modeListener = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                audio.removeOnModeChangedListener(existing as AudioManager.OnModeChangedListener)
+            }
+        }
+    }
+
+    @Synchronized
+    private fun onAudioModeChanged(audio: AudioManager, mode: Int) {
+        if (!engaged) return
+        val routedBefore = isSpeakerRouted(audio)
+        Diag.i("call-audio: audioMode changed to ${audioModeLabel(mode)} (focus=$lastFocusState, speakerRouted=$routedBefore)")
+        if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION) {
+            if (!routedBefore) {
+                reassertSpeakerLocked(audio, "mode->${audioModeLabel(mode)}")
+            }
+        }
+    }
+
     @Synchronized
     private fun onCommunicationDeviceChanged(audio: AudioManager, device: AudioDeviceInfo?) {
         if (!engaged) return
         val devType = device?.type
-        if (!shouldReassertSpeaker(devType)) return
+        if (!shouldReassertSpeaker(devType)) {
+            onRoutingReasserted?.invoke(devType == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+            return
+        }
+        reassertSpeakerLocked(audio, "comm->${deviceTypeLabel(devType)}")
+    }
+
+    private fun reassertSpeakerLocked(audio: AudioManager, cause: String) {
         val now = SystemClock.elapsedRealtime()
         if (now - lastReassertAtMs < REASSERT_COOLDOWN_MS || reassertCount >= MAX_REASSERTS_PER_ENGAGEMENT) {
-            Diag.w("call-audio: communication device switched to ${deviceTypeLabel(devType)} (reassert limit reached)")
+            Diag.w("call-audio: override detected ($cause), reassert limit reached")
+            onRoutingReasserted?.invoke(isSpeakerRouted(audio))
             return
         }
         lastReassertAtMs = now
         reassertCount++
-        Diag.w("call-audio: communication device drifted to ${deviceTypeLabel(devType)}, reasserting speaker (#$reassertCount)")
+        Diag.w("call-audio: override detected ($cause), reasserting speaker (#$reassertCount)")
         clearLegacyBluetoothSco(audio)
         applySpeakerCommunicationDevice(audio)
         @Suppress("DEPRECATION")
         runCatching { audio.isSpeakerphoneOn = true }
+        onRoutingReasserted?.invoke(isSpeakerRouted(audio))
     }
 
     private fun buildDiagSummary(
@@ -206,33 +363,79 @@ object CallAudioBridge {
         }
         @Suppress("DEPRECATION")
         val speakerOn = runCatching { audio.isSpeakerphoneOn }.getOrDefault(false)
+        @Suppress("DEPRECATION")
+        val btSco = runCatching { audio.isBluetoothScoOn }.getOrDefault(false)
+        @Suppress("DEPRECATION")
+        val btA2dp = runCatching { audio.isBluetoothA2dpOn }.getOrDefault(false)
+        @Suppress("DEPRECATION")
+        val wired = runCatching { audio.isWiredHeadsetOn }.getOrDefault(false)
         val callVol = runCatching { audio.getStreamVolume(AudioManager.STREAM_VOICE_CALL) }.getOrDefault(-1)
         val callMax = runCatching { audio.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL) }.getOrDefault(-1)
         val mediaVol = runCatching { audio.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrDefault(-1)
         val mediaMax = runCatching { audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }.getOrDefault(-1)
         val ext = if (externalDevices.isEmpty()) "none" else externalDevices.joinToString("+")
         return "routed=$routedSpeaker, mode=${audioModeLabel(audio.mode)}, comm=${deviceTypeLabel(commType)}, " +
-            "spkOn=$speakerOn, micMute=${audio.isMicrophoneMute}, callVol=$callVol/$callMax, mediaVol=$mediaVol/$mediaMax, ext=$ext"
+            "spkOn=$speakerOn, focus=$lastFocusState, micMute=${audio.isMicrophoneMute}, " +
+            "btSco=$btSco, btA2dp=$btA2dp, wired=$wired, aecSafe=$activeAecSafe, " +
+            "callVol=$callVol/$callMax, mediaVol=$mediaVol/$mediaMax, ext=$ext"
     }
 
-    fun buildStatusText(caller: String, useLiveAi: Boolean, externalHeadset: Boolean): String = when {
+    fun buildStatusText(
+        caller: String,
+        useLiveAi: Boolean,
+        externalHeadset: Boolean,
+        uplinkSilenced: Boolean = false,
+        speakerRouted: Boolean = true,
+        aecSafeMode: Boolean = false,
+    ): String = when {
+        uplinkSilenced && externalHeadset ->
+            "Speaker active, uplink silenced (Headset/Bluetooth connected) — disconnect headset; OS blocked mic capture."
+        uplinkSilenced ->
+            "Speaker active, uplink silenced — OS blocked app mic capture during the call."
         externalHeadset ->
             "Headset/Bluetooth connected — disconnect it so $caller can hear speakerphone audio."
+        !speakerRouted ->
+            "Speaker route unconfirmed (earpiece/VoIP override?) — $caller may not hear audio."
+        useLiveAi && aecSafeMode ->
+            "Speaking to $caller on AEC-safe speakerphone (72%). Note: Android blocks direct voice injection into cellular calls."
         useLiveAi ->
             "Speaking to $caller on max speakerphone. Note: Android blocks direct voice injection into cellular calls."
+        aecSafeMode ->
+            "Speaking busy message to $caller on AEC-safe speakerphone (72%)."
         else ->
             "Speaking busy message to $caller on max speakerphone."
     }
 
-    private fun boostStream(audio: AudioManager, stream: Int, targetFraction: Float) {
+    private fun boostStream(audio: AudioManager, stream: Int, targetFraction: Float, clampDown: Boolean) {
         runCatching {
             val max = audio.getStreamMaxVolume(stream)
             val current = audio.getStreamVolume(stream)
             val target = (max * targetFraction).roundToInt().coerceIn(1, max)
-            if (current < target) {
+            if (current < target || (clampDown && current > target)) {
                 audio.setStreamVolume(stream, target, 0)
             }
         }
+    }
+
+    internal fun targetStreamFraction(aecSafeMode: Boolean): Float =
+        if (aecSafeMode) AEC_SAFE_STREAM_FRACTION else STANDARD_STREAM_FRACTION
+
+    internal fun audioFocusRequestLabel(result: Int): String = when (result) {
+        AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> "GRANTED"
+        AudioManager.AUDIOFOCUS_REQUEST_FAILED -> "FAILED"
+        AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> "DELAYED"
+        else -> "REQ($result)"
+    }
+
+    internal fun audioFocusLabel(change: Int): String = when (change) {
+        AudioManager.AUDIOFOCUS_GAIN -> "GAIN"
+        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT -> "GAIN_TRANSIENT"
+        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK -> "GAIN_MAY_DUCK"
+        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE -> "GAIN_EXCLUSIVE"
+        AudioManager.AUDIOFOCUS_LOSS -> "LOSS"
+        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> "LOSS_TRANSIENT"
+        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> "LOSS_CAN_DUCK"
+        else -> "FOCUS($change)"
     }
 
     internal fun classifyExternalDeviceType(type: Int): ExternalAudioKind = when (type) {
@@ -281,19 +484,28 @@ object CallAudioBridge {
         else -> "DEV($type)"
     }
 
-    /** Offline/no-key spoken busy greeting over speakerphone. */
+    /** Offline/no-key spoken busy greeting over speakerphone (default: natural Deshi/Gavthi Marathi). */
     fun busyGreetingText(
         assistantName: String,
         category: AssistantCategory,
         userName: String,
         reason: String,
     ): String {
-        val owner = userName.trim().ifEmpty { "mere user" }
-        val cleanReason = reason.trim().ifEmpty { "abhi busy hain" }
-        val verb = if (category == AssistantCategory.Female) "bol rahi hoon" else "bol raha hoon"
-        val endVerb = if (category == AssistantCategory.Female) "pahuncha dungi" else "pahuncha dunga"
-        return "Namaste, main $assistantName $verb, $owner ki assistant. " +
-            "$owner $cleanReason aur abhi call nahi le sakte. " +
-            "Kripya apna message WhatsApp ya SMS kar dein, main unhe turant $endVerb. Dhanyavaad."
+        val rawOwner = userName.trim()
+        val rawReason = reason.trim()
+        val cleanReason = when {
+            rawReason.isEmpty() || rawReason.equals("abhi busy hain", ignoreCase = true) ->
+                "सध्या जरा कामात आहेत"
+            else -> rawReason
+        }
+        val speakVerb = if (category == AssistantCategory.Female) "बोलतेय" else "बोलतोय"
+        val endVerb = if (category == AssistantCategory.Female) "सांगून टाकते" else "सांगून टाकतो"
+        val possessive = if (category == AssistantCategory.Female) "यांची" else "यांचा"
+        val intro = if (rawOwner.isEmpty()) {
+            "राम राम, मी $assistantName $speakVerb. ते $cleanReason आणि सध्या फोन घेऊ शकत नाहीत."
+        } else {
+            "राम राम, मी $assistantName $speakVerb, $rawOwner $possessive असिस्टंट. $rawOwner $cleanReason आणि सध्या फोन घेऊ शकत नाहीत."
+        }
+        return "$intro काय काम होतं किंवा काही निरोप द्यायचा का? व्हॉट्सॲप किंवा मेसेज करून ठेवा, मी त्यांना लगेच $endVerb. धन्यवाद."
     }
 }

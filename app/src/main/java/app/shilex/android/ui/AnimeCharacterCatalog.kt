@@ -57,16 +57,16 @@ data class AnimeCharacterSpec(
 )
 
 /**
- * Curated roster of 4 Female and 4 Male youthful (~19-20yo) glowing transparent anime characters
- * spanning diverse styles (Cyber, Classic, Street, Academy, Fantasy) — all pixel-locked with
- * matching idle, talking, and blinking frames plus exact head/neck/eyes/mouth rig coordinates.
+ * Curated roster of 6 Female and 6 Male youthful (~19-20yo) glowing transparent anime characters
+ * spanning diverse styles (Cyber, Classic, Street, Fantasy, Desi Fusion, Hoodie, Academy, Desi Casual, Varsity) —
+ * all pixel-locked with matching idle, talking, and blinking frames plus exact head/neck/eyes/mouth rig coordinates.
  */
 object AnimeCharacterCatalog {
     const val DEFAULT_FEMALE_ID = "f_cyber"
     const val DEFAULT_MALE_ID = "m_cyber"
 
     val all: List<AnimeCharacterSpec> = listOf(
-        // ── Female (4 distinct styles) ──
+        // ── Female (6 distinct styles) ──
         AnimeCharacterSpec(
             id = "f_cyber",
             category = AssistantCategory.Female,
@@ -143,8 +143,46 @@ object AnimeCharacterCatalog {
             mouthOverlay = MouthOverlayRect(0.42f, 0.58f, 0.45f, 0.55f),
             hairLayout = HairLayout.SymmetricLongHair,
         ),
+        AnimeCharacterSpec(
+            id = "f_diya",
+            category = AssistantCategory.Female,
+            name = "Diya",
+            styleTag = "Desi Fusion",
+            idleRes = R.drawable.f_diya_idle_1798125869602,
+            talkRes = R.drawable.f_diya_talk_1798125895928,
+            blinkRes = R.drawable.f_diya_blink_1798125895987,
+            glowPrimary = Color(0xFF2DD4BF),
+            glowSecondary = Color(0xFFA78BFA),
+            eyeY = 0.395f,
+            leftEyeX = 0.42f,
+            rightEyeX = 0.58f,
+            neckJointY = 0.60f,
+            neckPivotX = 0.50f,
+            eyesOverlay = EyesOverlayRect(0.32f, 0.68f, 0.33f, 0.45f),
+            mouthOverlay = MouthOverlayRect(0.42f, 0.58f, 0.49f, 0.57f),
+            hairLayout = HairLayout.SymmetricLongHair,
+        ),
+        AnimeCharacterSpec(
+            id = "f_yuki",
+            category = AssistantCategory.Female,
+            name = "Yuki",
+            styleTag = "Hoodie",
+            idleRes = R.drawable.f_yuki_idle_1798125920868,
+            talkRes = R.drawable.f_yuki_talk_1798126037194,
+            blinkRes = R.drawable.f_yuki_blink_1798126036305,
+            glowPrimary = Color(0xFF38BDF8),
+            glowSecondary = Color(0xFFE0F2FE),
+            eyeY = 0.385f,
+            leftEyeX = 0.41f,
+            rightEyeX = 0.59f,
+            neckJointY = 0.59f,
+            neckPivotX = 0.50f,
+            eyesOverlay = EyesOverlayRect(0.31f, 0.69f, 0.32f, 0.44f),
+            mouthOverlay = MouthOverlayRect(0.42f, 0.58f, 0.47f, 0.55f),
+            hairLayout = HairLayout.SymmetricLongHair,
+        ),
 
-        // ── Male (4 distinct styles) ──
+        // ── Male (6 distinct styles) ──
         AnimeCharacterSpec(
             id = "m_cyber",
             category = AssistantCategory.Male,
@@ -219,6 +257,44 @@ object AnimeCharacterCatalog {
             neckPivotX = 0.50f,
             eyesOverlay = EyesOverlayRect(0.34f, 0.66f, 0.31f, 0.44f),
             mouthOverlay = MouthOverlayRect(0.42f, 0.58f, 0.45f, 0.55f),
+            hairLayout = HairLayout.UpperHairTufts,
+        ),
+        AnimeCharacterSpec(
+            id = "m_aarav",
+            category = AssistantCategory.Male,
+            name = "Aarav",
+            styleTag = "Desi Casual",
+            idleRes = R.drawable.m_aarav_idle_1798125870859,
+            talkRes = R.drawable.m_aarav_talk_1798125898541,
+            blinkRes = R.drawable.m_aarav_blink_1798125895019,
+            glowPrimary = Color(0xFFF59E0B),
+            glowSecondary = Color(0xFF38BDF8),
+            eyeY = 0.375f,
+            leftEyeX = 0.42f,
+            rightEyeX = 0.58f,
+            neckJointY = 0.60f,
+            neckPivotX = 0.50f,
+            eyesOverlay = EyesOverlayRect(0.32f, 0.68f, 0.31f, 0.43f),
+            mouthOverlay = MouthOverlayRect(0.41f, 0.59f, 0.48f, 0.57f),
+            hairLayout = HairLayout.UpperHairTufts,
+        ),
+        AnimeCharacterSpec(
+            id = "m_dev",
+            category = AssistantCategory.Male,
+            name = "Dev",
+            styleTag = "Varsity",
+            idleRes = R.drawable.m_dev_idle_1798125927081,
+            talkRes = R.drawable.m_dev_talk_1798126039309,
+            blinkRes = R.drawable.m_dev_blink_1798126038415,
+            glowPrimary = Color(0xFF34D399),
+            glowSecondary = Color(0xFFFDE68A),
+            eyeY = 0.395f,
+            leftEyeX = 0.41f,
+            rightEyeX = 0.59f,
+            neckJointY = 0.60f,
+            neckPivotX = 0.50f,
+            eyesOverlay = EyesOverlayRect(0.31f, 0.69f, 0.33f, 0.45f),
+            mouthOverlay = MouthOverlayRect(0.41f, 0.59f, 0.49f, 0.57f),
             hairLayout = HairLayout.UpperHairTufts,
         ),
     )

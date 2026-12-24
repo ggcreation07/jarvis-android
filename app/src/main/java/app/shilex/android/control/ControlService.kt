@@ -21,8 +21,19 @@ import kotlin.coroutines.resume
  * stored or logged.
  */
 class ControlService : AccessibilityService() {
+    private val pointerLazy = lazy { AnimePointerOverlay(this, onStopJarvis = ::stopAllByUser) }
+    val pointer: AnimePointerOverlay by pointerLazy
     // Lazy: Android can destroy the service before it ever connects.
-    private val overlayLazy = lazy { ControlOverlay(this) }
+    private val overlayLazy = lazy {
+        ControlOverlay(
+            service = this,
+            onShowPointer = { pointer.showIdle() },
+            onRevealPointer = { pointer.revealFromHidden() },
+            isPointerHidden = { pointer.isHiddenByOpacity },
+            onStopAll = ::stopAllByUser,
+            onHideAll = { if (pointerLazy.isInitialized()) pointer.hide() },
+        )
+    }
     val overlay: ControlOverlay by overlayLazy
     private val numbersLazy = lazy { NumberOverlay(this) }
 
@@ -94,8 +105,23 @@ class ControlService : AccessibilityService() {
             }
             if (indicatorLazy.isInitialized()) indicator.hide()
             if (overlayLazy.isInitialized()) overlay.hideAll()
+            if (pointerLazy.isInitialized()) pointer.hide()
             if (numbersLazy.isInitialized()) numbers.hide()
         }
+    }
+
+    /** Stops ongoing voice + local control immediately when the user presses Stop on the overlay or Anime popup. */
+    fun stopAllByUser() {
+        Diag.i("control: stopped all by user")
+        if (overlayLazy.isInitialized()) {
+            overlay.stopped = true
+            overlay.cancelPending()
+        }
+        runCatching { app.shilex.android.assistant.VoiceSession.get(this).stop("stopped by user") }
+        runCatching { app.shilex.android.local.LocalTurn.get(this).stop() }
+        ControlSession.end("stopped by user")
+        if (overlayLazy.isInitialized()) overlay.hideAll()
+        if (pointerLazy.isInitialized()) pointer.hide()
     }
 
     class Snapshot(val packageName: String, val appLabel: String, val elements: List<ScreenElement>, val more: Boolean) {
@@ -293,8 +319,14 @@ class ControlService : AccessibilityService() {
         }
         var target: AccessibilityNodeInfo? = node
         while (target != null && !target.isClickable) target = target.parent
-        if (target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) return true
-        val bounds = Rect().also(node::getBoundsInScreen)
+        val bounds = Rect().also((target ?: node)::getBoundsInScreen)
+        if (target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
+            if (!bounds.isEmpty) {
+                pointer.showTap(bounds.exactCenterX(), bounds.exactCenterY())
+            }
+            overlay.showActive()
+            return true
+        }
         return tap(bounds.exactCenterX(), bounds.exactCenterY())
     }
 
@@ -307,10 +339,14 @@ class ControlService : AccessibilityService() {
         }
         var target: AccessibilityNodeInfo? = node
         while (target != null && !target.isLongClickable && !target.isClickable) target = target.parent
+        val bounds = Rect().also((target ?: node)::getBoundsInScreen)
         if (target?.isLongClickable == true && target.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
+            if (!bounds.isEmpty) {
+                pointer.showLongPress(bounds.exactCenterX(), bounds.exactCenterY(), LONG_PRESS_MS)
+            }
+            overlay.showActive()
             return true
         }
-        val bounds = Rect().also((target ?: node)::getBoundsInScreen)
         if (bounds.isEmpty) return false
         return swipe(bounds.exactCenterX(), bounds.exactCenterY(), bounds.exactCenterX(), bounds.exactCenterY(), durationMs = LONG_PRESS_MS)
     }
@@ -365,15 +401,7 @@ class ControlService : AccessibilityService() {
         if (ActionGate.navigate(pkg, guardPackage(), locked()).verdict != ActionGate.Verdict.Allow) return false
         val p = percent.coerceIn(0, 100)
         val range = node.rangeInfo
-        if (range != null && range.max > range.min && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            val target = range.min + (range.max - range.min) * (p / 100f)
-            val args = Bundle().apply {
-                putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, target)
-            }
-            if (node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, args)) return true
-        }
         val bounds = Rect().also(node::getBoundsInScreen)
-        if (bounds.isEmpty || bounds.width() < 8) return false
         val pad = (bounds.width() * 0.04f).coerceAtMost(12f)
         val left = bounds.left + pad
         val right = bounds.right - pad
@@ -385,6 +413,18 @@ class ControlService : AccessibilityService() {
         val startX = left + (right - left) * currentRatio
         val endX = left + (right - left) * (p / 100f)
         val cy = bounds.exactCenterY()
+        if (range != null && range.max > range.min && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val target = range.min + (range.max - range.min) * (p / 100f)
+            val args = Bundle().apply {
+                putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, target)
+            }
+            if (node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, args)) {
+                if (!bounds.isEmpty) pointer.showSwipe(startX, cy, endX, cy, 360L)
+                overlay.showActive()
+                return true
+            }
+        }
+        if (bounds.isEmpty || bounds.width() < 8) return false
         return swipe(startX, cy, endX, cy, durationMs = 360L)
     }
 
@@ -472,8 +512,12 @@ class ControlService : AccessibilityService() {
         if (pkg != "com.whatsapp" && pkg != "com.whatsapp.w4b") return false
         var target: AccessibilityNodeInfo? = node
         while (target != null && !target.isClickable) target = target.parent
-        if (target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) return true
-        val bounds = Rect().also(node::getBoundsInScreen)
+        val bounds = Rect().also((target ?: node)::getBoundsInScreen)
+        if (target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
+            if (!bounds.isEmpty) pointer.showTap(bounds.exactCenterX(), bounds.exactCenterY())
+            overlay.showActive()
+            return true
+        }
         return tap(bounds.exactCenterX(), bounds.exactCenterY())
     }
 
@@ -486,6 +530,9 @@ class ControlService : AccessibilityService() {
             Diag.i("control: typing refused (${decision.reason})")
             return false
         }
+        val bounds = Rect().also(node::getBoundsInScreen)
+        if (!bounds.isEmpty) pointer.showTap(bounds.exactCenterX(), bounds.exactCenterY())
+        overlay.showActive()
         node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
@@ -522,12 +569,19 @@ class ControlService : AccessibilityService() {
             }
         }
         visit(root, 0)
-        val action = if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-        if (best?.performAction(action) == true) return true
         val metrics = resources.displayMetrics
-        val x = metrics.widthPixels / 2f
-        val (from, to) = if (down) metrics.heightPixels * 0.7f to metrics.heightPixels * 0.3f else metrics.heightPixels * 0.3f to metrics.heightPixels * 0.7f
-        swipe(x, from, x, to)
+        val scrollBox = best?.let { Rect().also(it::getBoundsInScreen) }?.takeUnless { it.isEmpty }
+        val sx = scrollBox?.exactCenterX() ?: (metrics.widthPixels / 2f)
+        val topY = scrollBox?.let { it.top + it.height() * 0.25f } ?: (metrics.heightPixels * 0.3f)
+        val botY = scrollBox?.let { it.top + it.height() * 0.75f } ?: (metrics.heightPixels * 0.7f)
+        val (from, to) = if (down) botY to topY else topY to botY
+        val action = if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        if (best?.performAction(action) == true) {
+            pointer.showSwipe(sx, from, sx, to, 360L)
+            overlay.showActive()
+            return true
+        }
+        swipe(sx, from, sx, to)
     }.getOrDefault(false)
 
     /**
@@ -622,6 +676,16 @@ class ControlService : AccessibilityService() {
     private fun tap(x: Float, y: Float) = swipe(x, y, x, y, durationMs = 60)
 
     private fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 300): Boolean = runCatching {
+        if (AnimePointerMath.isStationaryGesture(x1, y1, x2, y2)) {
+            if (durationMs >= 450L) {
+                pointer.showLongPress(x1, y1, durationMs)
+            } else {
+                pointer.showTap(x1, y1)
+            }
+        } else {
+            pointer.showSwipe(x1, y1, x2, y2, durationMs)
+        }
+        overlay.showActive()
         val path = Path().apply {
             moveTo(x1, y1)
             lineTo(x2, y2)

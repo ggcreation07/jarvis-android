@@ -65,6 +65,11 @@ class Settings(context: Context) {
         if (category == AssistantCategory.Female) femaleAvatarId = id else maleAvatarId = id
     }
 
+    /** Opacity (0f..1f) of the floating Anime tap pointer shown while JARVIS controls the phone; 0f hides it. */
+    var animePointerOpacity: Float
+        get() = prefs.getFloat("anime_pointer_opacity", 1f).coerceIn(0f, 1f)
+        set(value) = prefs.edit().putFloat("anime_pointer_opacity", value.coerceIn(0f, 1f)).apply()
+
     /** "auto", "hinglish" or a language code (assistant/Languages), as on desktop. Old values
      *  "english"/"hindi" read as "en"/"hi"; unknown ones as "auto". */
     var replyLanguage: String
@@ -215,6 +220,11 @@ class Settings(context: Context) {
                 if (cleaned.isEmpty()) remove("busy_call_reason") else putString("busy_call_reason", cleaned)
             }.apply()
         }
+
+    /** Guarded AEC-safe speakerphone volume (72%) to avoid speaker clipping & modem AEC/NS suppression. */
+    var busyAecSafeMode: Boolean
+        get() = prefs.getBoolean("busy_aec_safe_mode", false)
+        set(value) = prefs.edit().putBoolean("busy_aec_safe_mode", value).apply()
 
     /** Calls [onChange] after any setting changes, from any screen or the notification. */
     fun watch(onChange: () -> Unit): SharedPreferences.OnSharedPreferenceChangeListener =

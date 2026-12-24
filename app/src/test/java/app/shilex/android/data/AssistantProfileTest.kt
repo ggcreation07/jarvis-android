@@ -34,4 +34,14 @@ class AssistantProfileTest {
         val longName = "A".repeat(80)
         assertEquals(AssistantCatalog.MAX_NAME_LENGTH, AssistantCatalog.normalizeName(longName, AssistantCategory.Male).length)
     }
+
+    @Test
+    fun expandedVoiceCatalogContainsYouthfulOptions() {
+        val maleIds = AssistantCatalog.voicesFor(AssistantCategory.Male).map { it.id }
+        val femaleIds = AssistantCatalog.voicesFor(AssistantCategory.Female).map { it.id }
+        assertEquals(8, maleIds.size)
+        assertEquals(8, femaleIds.size)
+        assertTrue(maleIds.containsAll(listOf("Puck", "Achird", "Sadachbia", "Zubenelgenubi", "Enceladus")))
+        assertTrue(femaleIds.containsAll(listOf("Leda", "Zephyr", "Autonoe", "Callirrhoe", "Laomedeia", "Achernar")))
+    }
 }

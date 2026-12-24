@@ -4,25 +4,31 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,12 +38,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.shilex.android.assistant.AssistantViewModel
+import app.shilex.android.audio.PreviewStatus
 import app.shilex.android.data.AssistantCatalog
 import app.shilex.android.data.AssistantCategory
 
@@ -65,7 +75,12 @@ internal fun JarvisModificationContent(assistant: AssistantViewModel) {
     val savedVoice by assistant.assistantVoice.collectAsStateWithLifecycle()
     val savedAvatarStyle by assistant.avatarStyle.collectAsStateWithLifecycle()
     val savedCharacterId by assistant.avatarCharacterId.collectAsStateWithLifecycle()
+    val previewState by assistant.voicePreviewState.collectAsStateWithLifecycle()
     val keyboard = LocalSoftwareKeyboardController.current
+
+    DisposableEffect(Unit) {
+        onDispose { assistant.stopVoicePreview() }
+    }
 
     var draftCategory by remember(savedCategory) { mutableStateOf(savedCategory) }
     var draftName by remember(savedName) { mutableStateOf(savedName) }
@@ -104,6 +119,7 @@ internal fun JarvisModificationContent(assistant: AssistantViewModel) {
             draftName = if (isUsingDefaultName) target.defaultName else trimmed
             draftVoice = target.defaultVoice
             justSaved = false
+            assistant.stopVoicePreview()
         }
     }
 
@@ -226,10 +242,41 @@ internal fun JarvisModificationContent(assistant: AssistantViewModel) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Voice (${draftCategory.label})", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Pick a ${draftCategory.label.lowercase()} voice for replies.",
+                "Tap a voice to select and hear a live preview, or tap play to replay/stop.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Muted,
             )
+            when (previewState.status) {
+                PreviewStatus.Loading -> {
+                    val label = previewState.voiceId ?: "voice"
+                    Text(
+                        "Loading $label preview…",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Muted,
+                        modifier = Modifier.testTag("voice_preview_status"),
+                    )
+                }
+                PreviewStatus.Playing -> {
+                    val label = previewState.voiceId ?: "voice"
+                    Text(
+                        "Playing $label preview…",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Accent,
+                        modifier = Modifier.testTag("voice_preview_status"),
+                    )
+                }
+                PreviewStatus.Error -> {
+                    previewState.message?.takeIf { it.isNotBlank() }?.let { msg ->
+                        Text(
+                            msg,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("voice_preview_status"),
+                        )
+                    }
+                }
+                PreviewStatus.Idle -> Unit
+            }
             voices.chunked(2).forEach { rowVoices ->
                 Row(
                     Modifier.fillMaxWidth(),
@@ -237,39 +284,104 @@ internal fun JarvisModificationContent(assistant: AssistantViewModel) {
                 ) {
                     rowVoices.forEach { option ->
                         val selected = option.id.equals(draftVoice, ignoreCase = true)
+                        val isLoading = previewState.isLoading(option.id)
+                        val isPlaying = previewState.isPlaying(option.id)
                         val shape = RoundedCornerShape(12.dp)
-                        Column(
+                        val fgColor = if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
+                        val subColor = if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                        } else {
+                            Muted
+                        }
+                        val iconTint = if (isPlaying || isLoading || selected) Accent else fgColor.copy(alpha = 0.78f)
+                        val previewDesc = if (isPlaying || isLoading) {
+                            "Stop ${option.label} preview"
+                        } else {
+                            "Preview ${option.label} voice"
+                        }
+                        Row(
                             Modifier
                                 .weight(1f)
-                                .heightIn(min = 52.dp)
+                                .heightIn(min = 56.dp)
                                 .clip(shape)
                                 .background(
                                     color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
                                     shape = shape,
                                 )
                                 .border(
-                                    width = if (selected) 1.5.dp else 1.dp,
-                                    color = if (selected) Accent else MaterialTheme.colorScheme.outlineVariant,
+                                    width = if (selected || isPlaying) 1.5.dp else 1.dp,
+                                    color = if (selected || isPlaying) Accent else MaterialTheme.colorScheme.outlineVariant,
                                     shape = shape,
                                 )
                                 .testTag("voice_option_${option.id.lowercase()}")
                                 .clickable {
                                     draftVoice = option.id
                                     justSaved = false
+                                    assistant.previewVoice(
+                                        voiceId = option.id,
+                                        category = draftCategory,
+                                        assistantName = draftName,
+                                        toggleIfActive = false,
+                                    )
                                 }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.Center,
+                                .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                option.label,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                option.style,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else Muted,
-                            )
+                            Column(
+                                Modifier.weight(1f).padding(vertical = 4.dp),
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Text(
+                                    option.label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = fgColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    option.style,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = subColor,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    assistant.previewVoice(
+                                        voiceId = option.id,
+                                        category = draftCategory,
+                                        assistantName = draftName,
+                                        toggleIfActive = true,
+                                    )
+                                },
+                                modifier = Modifier
+                                    .testTag("voice_preview_${option.id.lowercase()}")
+                                    .semantics { contentDescription = previewDesc },
+                            ) {
+                                when {
+                                    isLoading -> CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = iconTint,
+                                    )
+                                    isPlaying -> Box(
+                                        modifier = Modifier
+                                            .size(12.dp)
+                                            .background(iconTint, RoundedCornerShape(3.dp)),
+                                    )
+                                    else -> Icon(
+                                        imageVector = Icons.Filled.PlayArrow,
+                                        contentDescription = null,
+                                        tint = iconTint,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }

@@ -24,24 +24,24 @@ enum class AnimeEmotion(val label: String) {
  */
 internal object AnimeEmotionDetector {
     private val cryingWords = listOf(
-        "crying", "cry", "ro rahi", "ro raha", "rona", "aansu", "tears", "sobbing", "😭", "😿",
+        "crying", "cry", "ro rahi", "ro raha", "rona", "aansu", "tears", "sobbing", "रडू", "रडायला", "अश्रू", "😭", "😿",
     )
     private val sadWords = listOf(
         "sorry", "maaf", "sad", "dukhi", "upset", "hurt", "bura laga", "afsos", "unfortunate",
-        "couldn't", "could not", "miss you", "yaad aa", "alone", "akela", "akeli", "😔", "😢", "😞", "💔", "🥺",
+        "couldn't", "could not", "miss you", "yaad aa", "alone", "akela", "akeli", "वाईट", "दुःख", "माफ करा", "😔", "😢", "😞", "💔", "🥺",
     )
     private val funnyWords = listOf(
         "haha", "hehe", "hihi", "lol", "lmao", "joke", "mazak", "funny", "hasna", "hasi",
-        "comedy", "pagal", "chutkula", "😂", "🤣", "😆", "😜",
+        "comedy", "pagal", "chutkula", "हसू", "गमती", "मस्करी", "😂", "🤣", "😆", "😜",
     )
     private val surprisedWords = listOf(
         "wow", "omg", "oh!", "arrey", "arre ", "sach me", "really?", "kya baat", "amazing",
-        "unbelievable", "😮", "😲", "🤩", "😱", "🔥",
+        "unbelievable", "अरे बापरे", "खरंच", "भारी", "😮", "😲", "🤩", "😱", "🔥",
     )
     private val happyWords = listOf(
         "happy", "khush", "awesome", "great", "yay", "congrats", "badhai", "shabash",
         "love", "welcome", "shukriya", "thank", "maza", "nice", "perfect", "good morning",
-        "namaste", "hello", "hi ", "😊", "😄", "😁", "🎉", "❤️",
+        "namaste", "hello", "hi ", "राम राम", "मस्त", "छान", "खूप छान", "धन्यवाद", "😊", "😄", "😁", "🎉", "❤️",
     )
 
     fun detect(
@@ -79,9 +79,10 @@ internal object AnimeEmotionDetector {
 /** Pure pose, blink, hair-wind, facial expression, and lightweight side-glow engine. */
 internal object AnimeMotionEngine {
     /**
-     * Split-rig pose:
-     * - [torsoBreathScale], [torsoShiftY]: tiny realistic chest breathing on anchored shoulders (never tilts or sways sideways!)
-     * - [headTiltDegrees], [headNodY], [headShiftX]: independent head + neck + hair articulation around the collar pivot
+     * Partitioned split-rig pose (ZERO duplicate overlapping body copies):
+     * - [torsoShiftY], [torsoBreathScale]: subtle chest breathing anchored at the collar/bottom
+     * - [leftShoulderShiftY], [rightShoulderShiftY]: independent subtle left/right shoulder breathing & reaction
+     * - [headTiltDegrees], [headNodY], [headShiftX]: independent head articulation around the neck joint
      * - [browLift], [blushAlpha], [eyeSquint]: realistic facial expression drivers
      */
     data class Pose(
@@ -94,6 +95,9 @@ internal object AnimeMotionEngine {
         val blushAlpha: Float,
         val eyeSquint: Float,
         val hairWindStrength: Float,
+        val leftShoulderShiftY: Float = torsoShiftY,
+        val rightShoulderShiftY: Float = torsoShiftY,
+        val shoulderTiltDeg: Float = 0f,
         // Kept for backwards-compatible Pose consumers & tests (represents primary head/idle animation metrics).
         val shiftX: Float = headShiftX,
         val shiftY: Float = headNodY,
@@ -219,8 +223,15 @@ internal object AnimeMotionEngine {
         val safeVoice = voice.coerceIn(0f, 1f)
 
         // Anchored torso & shoulders: tiny lifelike chest breathing ONLY, zero horizontal slide or body rock!
-        val torsoShiftY = breathe * (if (category == AssistantCategory.Female) 0.55f else 0.40f)
-        val torsoBreathScale = 1f + (breathe * 0.5f + 0.5f) * 0.014f
+        val torsoShiftY = breathe * (if (category == AssistantCategory.Female) 0.50f else 0.36f)
+        val torsoBreathScale = 1f + (breathe * 0.5f + 0.5f) * 0.012f
+
+        // Independent left & right shoulder articulation (subtle phase-offset breathing + reaction lift/drop).
+        val leftBreath = sin(clockSeconds * (if (category == AssistantCategory.Female) 1.85f else 1.45f) + 0.35f)
+        val rightBreath = sin(clockSeconds * (if (category == AssistantCategory.Female) 1.85f else 1.45f) - 0.35f)
+        var leftShoulderShiftY = leftBreath * (if (category == AssistantCategory.Female) 0.85f else 0.65f)
+        var rightShoulderShiftY = rightBreath * (if (category == AssistantCategory.Female) 0.85f else 0.65f)
+        var shoulderTiltDeg = slowSway * 0.35f
 
         // Independent head + neck articulation.
         var headShiftX = 0f
@@ -241,17 +252,25 @@ internal object AnimeMotionEngine {
             val subtleNods = if (safeVoice > 0.10f) voiceNod else sin(clockSeconds * 1.4f) * 0.6f
             headTilt += attentiveSideTilt + sin(clockSeconds * 1.3f) * 0.6f
             headNodY += subtleNods + 0.8f
+            leftShoulderShiftY -= 0.45f * safeVoice
+            rightShoulderShiftY += 0.25f * safeVoice
+            shoulderTiltDeg += 0.35f
             browLift += 0.35f + safeVoice * 0.45f
             blushAlpha += 0.06f
         } else if (isSpeaking) {
             if (category == AssistantCategory.Female) {
                 headNodY += sin(clockSeconds * 4.9f) * (0.9f + 1.5f * safeVoice + 0.6f * mouthOpen)
                 headTilt += sin(clockSeconds * 3.1f) * (1.4f + 1.3f * safeVoice)
+                leftShoulderShiftY += sin(clockSeconds * 3.3f) * (0.45f + 0.55f * safeVoice)
+                rightShoulderShiftY += sin(clockSeconds * 3.3f + 1.1f) * (0.45f + 0.55f * safeVoice)
             } else {
                 val nod = (sin(clockSeconds * 4.2f) * 0.5f + 0.5f)
                 headNodY += nod * (1.5f + 1.6f * safeVoice)
                 headTilt += sin(clockSeconds * 2.1f) * (0.85f + 0.75f * safeVoice)
+                leftShoulderShiftY += sin(clockSeconds * 2.6f) * (0.35f + 0.45f * safeVoice)
+                rightShoulderShiftY += sin(clockSeconds * 2.6f + 0.9f) * (0.35f + 0.45f * safeVoice)
             }
+            shoulderTiltDeg += sin(clockSeconds * 2.2f) * (0.30f + 0.30f * safeVoice)
             browLift += 0.12f + mouthOpen * 0.25f
         }
 
@@ -259,6 +278,9 @@ internal object AnimeMotionEngine {
             AnimeEmotion.Funny -> {
                 headNodY += -abs(sin(clockSeconds * 7.6f)) * 2.3f
                 headTilt += sin(clockSeconds * 5.8f) * (if (category == AssistantCategory.Female) 3.1f else 2.0f)
+                leftShoulderShiftY += -abs(sin(clockSeconds * 6.8f)) * 1.1f
+                rightShoulderShiftY += -abs(sin(clockSeconds * 6.8f + 0.8f)) * 1.1f
+                shoulderTiltDeg += sin(clockSeconds * 4.4f) * 0.65f
                 browLift += 0.55f
                 blushAlpha = 0.26f
                 eyeSquint = 0.42f
@@ -266,6 +288,9 @@ internal object AnimeMotionEngine {
             AnimeEmotion.Happy -> {
                 headNodY += -abs(sin(clockSeconds * 4.1f)) * 1.6f
                 headTilt += sin(clockSeconds * 2.9f) * (if (category == AssistantCategory.Female) 2.0f else 1.3f)
+                leftShoulderShiftY -= 0.75f
+                rightShoulderShiftY -= 0.55f
+                shoulderTiltDeg += sin(clockSeconds * 2.2f) * 0.45f
                 browLift += 0.35f
                 blushAlpha = 0.22f
                 eyeSquint = 0.22f
@@ -273,23 +298,34 @@ internal object AnimeMotionEngine {
             AnimeEmotion.Sad -> {
                 headNodY += 2.6f + sin(clockSeconds * 0.9f) * 0.6f
                 headTilt += (if (category == AssistantCategory.Female) -3.2f else -2.1f) + sin(clockSeconds * 0.9f) * 0.8f
+                leftShoulderShiftY += 1.2f
+                rightShoulderShiftY += 1.2f
+                shoulderTiltDeg -= 0.4f
                 browLift = -0.75f
             }
             AnimeEmotion.Crying -> {
                 headShiftX += sin(clockSeconds * 20f) * 0.65f
                 headNodY += 3.2f + sin(clockSeconds * 5.8f) * 1.0f
                 headTilt += (if (category == AssistantCategory.Female) -3.6f else -2.4f) + sin(clockSeconds * 2.5f) * 0.9f
+                leftShoulderShiftY += 1.5f + sin(clockSeconds * 11f) * 0.4f
+                rightShoulderShiftY += 1.5f + sin(clockSeconds * 11f + 0.5f) * 0.4f
+                shoulderTiltDeg -= 0.45f
                 browLift = -0.95f
                 blushAlpha = 0.14f
             }
             AnimeEmotion.Surprised -> {
                 headNodY += -1.9f + sin(clockSeconds * 8.5f) * 0.8f
                 headTilt += sin(clockSeconds * 4.4f) * 1.3f
+                leftShoulderShiftY -= 1.35f
+                rightShoulderShiftY -= 1.35f
                 browLift = 0.95f
             }
             AnimeEmotion.Thinking -> {
                 headNodY += -0.6f
                 headTilt += if (category == AssistantCategory.Female) 3.6f else 2.4f
+                leftShoulderShiftY -= 0.7f
+                rightShoulderShiftY += 0.35f
+                shoulderTiltDeg += 0.5f
                 browLift = 0.25f
             }
             AnimeEmotion.Listening, AnimeEmotion.Neutral -> Unit
@@ -306,6 +342,9 @@ internal object AnimeMotionEngine {
             blushAlpha = blushAlpha.coerceIn(0f, 0.35f),
             eyeSquint = eyeSquint.coerceIn(0f, 0.6f),
             hairWindStrength = windStrength,
+            leftShoulderShiftY = leftShoulderShiftY.coerceIn(-2.2f, 2.2f),
+            rightShoulderShiftY = rightShoulderShiftY.coerceIn(-2.2f, 2.2f),
+            shoulderTiltDeg = shoulderTiltDeg.coerceIn(-1.2f, 1.2f),
         )
     }
 }

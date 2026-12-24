@@ -39,6 +39,10 @@ data class BusyCallState(
     val statusText: String = "",
     val callerMessages: List<String> = emptyList(),
     val lastRecord: BusyCallRecord? = null,
+    val uplinkSilenced: Boolean = false,
+    val speakerRouted: Boolean = false,
+    val routedDeviceLabel: String = "",
+    val aecSafeMode: Boolean = false,
 )
 
 /**
@@ -47,17 +51,24 @@ data class BusyCallState(
  */
 object BusyCallManager {
     private const val AUTO_ANSWER_DELAY_MS = 2_500L
-    private val SPEAKER_REENGAGE_DELAYS_MS = longArrayOf(600L, 1_600L, 2_800L)
+    private val SPEAKER_REENGAGE_DELAYS_MS = longArrayOf(600L, 1_600L, 2_800L, 4_500L)
     private const val OFFLINE_SPEAK_DELAY_MS = 1_100L
+    private const val ACOUSTIC_TEST_RESTORE_MS = 5_000L
 
     private val main = Handler(Looper.getMainLooper())
     private val lock = Any()
     private var pendingAutoHandle: Runnable? = null
     private var pendingSpeakGreeting: Runnable? = null
+    private var pendingTestRestore: Runnable? = null
     private val pendingSpeakerReengages = mutableListOf<Runnable>()
     private var currentCallerLines = mutableListOf<String>()
     private var currentAssistantLines = mutableListOf<String>()
     private var handledOnlineAi = false
+    private var currentAecSafe = false
+    private var currentExternalHeadset = false
+    private var currentSpeakerRouted = false
+    private var currentUplinkSilenced = false
+    private var currentRoutedDeviceLabel = ""
 
     private val _state = MutableStateFlow(BusyCallState())
     val state: StateFlow<BusyCallState> = _state.asStateFlow()
@@ -72,12 +83,15 @@ object BusyCallManager {
         }
     }
 
-    private fun scheduleSpeakerReengage(appCtx: Context) {
+    private fun scheduleSpeakerReengage(appCtx: Context, aecSafeMode: Boolean) {
         cancelSpeakerReengages()
         synchronized(lock) {
             SPEAKER_REENGAGE_DELAYS_MS.forEach { delayMs ->
                 val task = Runnable {
-                    if (isHandlingCall) CallAudioBridge.engageSpeakerphone(appCtx)
+                    if (isHandlingCall) {
+                        val routed = CallAudioBridge.engageSpeakerphone(appCtx, aecSafeMode = aecSafeMode)
+                        syncRoutingStatus(appCtx, routedHint = routed)
+                    }
                 }
                 pendingSpeakerReengages.add(task)
                 main.postDelayed(task, delayMs)
@@ -146,20 +160,41 @@ object BusyCallManager {
         }
 
         val settings = Settings(appCtx)
+        val aecSafe = settings.busyAecSafeMode
         val hasKey = KeyVault(appCtx).read(KeyVault.GEMINI_KEY) != null
         val hasMic = ContextCompat.checkSelfPermission(appCtx, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         val online = Network.online(appCtx)
         val useLiveAi = hasKey && hasMic && online
 
+        cancelPendingTestRestore()
+        val routedOk = CallAudioBridge.engageSpeakerphone(appCtx, aecSafeMode = aecSafe)
+        val externalHeadset = CallAudioBridge.isExternalOutputActive(appCtx)
+        val speakerRouted = routedOk || CallAudioBridge.isSpeakerRouted(appCtx)
+        val statusText = CallAudioBridge.buildStatusText(
+            caller = caller,
+            useLiveAi = useLiveAi,
+            externalHeadset = externalHeadset,
+            uplinkSilenced = false,
+            speakerRouted = speakerRouted,
+            aecSafeMode = aecSafe,
+        )
+
         synchronized(lock) {
             currentCallerLines.clear()
             currentAssistantLines.clear()
             handledOnlineAi = useLiveAi
+            currentAecSafe = aecSafe
+            currentExternalHeadset = externalHeadset
+            currentSpeakerRouted = speakerRouted
+            currentUplinkSilenced = false
+            currentRoutedDeviceLabel = if (speakerRouted) "BUILTIN_SPEAKER" else ""
         }
 
-        val externalHeadset = CallAudioBridge.isExternalOutputActive(appCtx)
-        val statusText = CallAudioBridge.buildStatusText(caller, useLiveAi, externalHeadset)
+        CallAudioBridge.onRoutingReasserted = { routed ->
+            if (isHandlingCall) syncRoutingStatus(appCtx, routedHint = routed)
+        }
+        CallAudioBridge.logSnapshot(appCtx, "handle-call")
 
         _state.update {
             it.copy(
@@ -167,11 +202,14 @@ object BusyCallManager {
                 callerName = caller,
                 statusText = statusText,
                 callerMessages = emptyList(),
+                uplinkSilenced = false,
+                speakerRouted = speakerRouted,
+                routedDeviceLabel = if (speakerRouted) "BUILTIN_SPEAKER" else "",
+                aecSafeMode = aecSafe,
             )
         }
 
-        CallAudioBridge.engageSpeakerphone(appCtx)
-        scheduleSpeakerReengage(appCtx)
+        scheduleSpeakerReengage(appCtx, aecSafe)
 
         return if (useLiveAi) {
             main.post {
@@ -181,11 +219,16 @@ object BusyCallManager {
                     busyReason = settings.busyCallReason,
                     assistantName = settings.assistantName,
                     assistantCategory = settings.assistantCategory,
+                    aecSafeMode = aecSafe,
                 )
             }
             val verb = if (settings.assistantCategory == AssistantCategory.Female) "rahi" else "raha"
-            val note = if (externalHeadset) " Headset disconnect kar dein taaki caller ko speaker ki awaaz jaye." else ""
-            IncomingMonitor.CallOutcome.Done("Call utha liya hai, main $caller se speakerphone par baat kar $verb hoon.$note")
+            val note = when {
+                externalHeadset -> " Headset disconnect kar dein taaki speakerphone active ho sake."
+                !speakerRouted -> " Warning: speaker route confirm nahi hua; phone speaker check karein."
+                else -> ""
+            }
+            IncomingMonitor.CallOutcome.Done("Call utha liya hai; Deshi Marathi mein $caller se connect kar $verb hoon (caller ki language ke hisab se auto-switch hoga).$note")
         } else {
             val greeting = CallAudioBridge.busyGreetingText(
                 assistantName = settings.assistantName,
@@ -198,15 +241,25 @@ object BusyCallManager {
                 pendingSpeakGreeting?.let(main::removeCallbacks)
                 val task = Runnable {
                     if (isHandlingCall) {
-                        CallAudioBridge.engageSpeakerphone(appCtx)
-                        LocalTurn.get(appCtx).speakLoud(greeting)
+                        val routed = CallAudioBridge.engageSpeakerphone(appCtx, aecSafeMode = aecSafe)
+                        syncRoutingStatus(appCtx, routedHint = routed)
+                        LocalTurn.get(appCtx).speakLoud(
+                            greeting,
+                            CallAudioBridge.targetStreamFraction(aecSafe),
+                            preferMarathi = true,
+                        )
                     }
                 }
                 pendingSpeakGreeting = task
                 main.postDelayed(task, OFFLINE_SPEAK_DELAY_MS)
             }
             val verb = if (settings.assistantCategory == AssistantCategory.Female) "rahi" else "raha"
-            IncomingMonitor.CallOutcome.Done("Call utha liya hai aur speakerphone par busy message bol $verb hoon.")
+            val note = when {
+                externalHeadset -> " Headset disconnect kar dein taaki speakerphone active ho sake."
+                !speakerRouted -> " Warning: speaker route confirm nahi hua."
+                else -> ""
+            }
+            IncomingMonitor.CallOutcome.Done("Call utha liya hai; speakerphone par Deshi Marathi busy message chala $verb hoon.$note")
         }
     }
 
@@ -214,8 +267,11 @@ object BusyCallManager {
         cancelAutoHandle()
         if (!isHandlingCall) return
         val appCtx = context.applicationContext
-        CallAudioBridge.engageSpeakerphone(appCtx)
-        scheduleSpeakerReengage(appCtx)
+        val aecSafe = synchronized(lock) { currentAecSafe }
+        val routed = CallAudioBridge.engageSpeakerphone(appCtx, aecSafeMode = aecSafe)
+        syncRoutingStatus(appCtx, routedHint = routed)
+        CallAudioBridge.logSnapshot(appCtx, "offhook")
+        scheduleSpeakerReengage(appCtx, aecSafe)
     }
 
     fun recordSpokenLine(fromCaller: Boolean, text: String) {
@@ -249,12 +305,129 @@ object BusyCallManager {
         finishInternal(appCtx, reasonLabel = null, announceSummary = true)
     }
 
-    fun onAudioCaptureSilenced() {
+    fun onAudioCaptureSilenced(context: Context, silenced: Boolean) {
+        val appCtx = context.applicationContext
+        if (!isHandlingCall) return
+        val caller: String
+        val usedAi: Boolean
+        val ext: Boolean
+        val speakerRouted: Boolean
+        val aecSafe: Boolean
+        synchronized(lock) {
+            currentUplinkSilenced = silenced
+            usedAi = handledOnlineAi
+            ext = currentExternalHeadset
+            speakerRouted = currentSpeakerRouted
+            aecSafe = currentAecSafe
+        }
+        caller = _state.value.callerName.ifBlank { "Caller" }
+        CallAudioBridge.logSnapshot(appCtx, if (silenced) "capture-silenced" else "capture-unsilenced")
+        val updatedStatus = CallAudioBridge.buildStatusText(
+            caller = caller,
+            useLiveAi = usedAi,
+            externalHeadset = ext,
+            uplinkSilenced = silenced,
+            speakerRouted = speakerRouted,
+            aecSafeMode = aecSafe,
+        )
+        if (silenced) {
+            Diag.w("busy-call: Speaker active, uplink silenced — OS blocked app mic capture")
+        } else {
+            Diag.i("busy-call: mic capture unsilenced")
+        }
+        _state.update {
+            if (!it.active) it
+            else it.copy(uplinkSilenced = silenced, statusText = updatedStatus)
+        }
+    }
+
+    fun onSpeakerTrackRouted(context: Context, deviceType: Int?) {
+        if (!isHandlingCall) return
+        val appCtx = context.applicationContext
+        val label = CallAudioBridge.deviceTypeLabel(deviceType)
+        val routed = if (deviceType != null) {
+            deviceType == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+        } else {
+            CallAudioBridge.isSpeakerRouted(appCtx)
+        }
+        synchronized(lock) {
+            currentRoutedDeviceLabel = label
+        }
+        syncRoutingStatus(appCtx, routedHint = routed, trackLabel = label)
+    }
+
+    /** Plays a short guarded AEC-safe speaker test without opening the mic (zero echo-loop risk). */
+    fun runAcousticTest(context: Context): String {
+        val appCtx = context.applicationContext
+        if (isHandlingCall) {
+            CallAudioBridge.logSnapshot(appCtx, "acoustic-test-during-call")
+            return "Busy call is active — routing snapshot logged under tag Shilex."
+        }
+        val settings = Settings(appCtx)
+        val aecSafe = true
+        val routed = CallAudioBridge.engageSpeakerphone(appCtx, aecSafeMode = aecSafe)
+        val ext = CallAudioBridge.isExternalOutputActive(appCtx)
+        CallAudioBridge.logSnapshot(appCtx, "acoustic-test")
+        LocalTurn.get(appCtx).speakLoud(
+            "Speaker bridge test. Keep phone 20 centimeters away or use AEC-safe volume to reduce echo suppression.",
+            volumeFraction = CallAudioBridge.targetStreamFraction(aecSafe),
+        )
+        cancelPendingTestRestore()
+        val restoreTask = Runnable {
+            synchronized(lock) { pendingTestRestore = null }
+            if (!isHandlingCall) CallAudioBridge.restore(appCtx)
+        }
+        synchronized(lock) { pendingTestRestore = restoreTask }
+        main.postDelayed(restoreTask, ACOUSTIC_TEST_RESTORE_MS)
+        return when {
+            ext -> "Headset/Bluetooth detected — disconnect it and retry test. Logs: tag Shilex."
+            !routed -> "Test played at 72%, but speaker route not confirmed. Check logs (tag Shilex)."
+            else -> "Test playing at AEC-safe 72% (keep phone ~20 cm from mic). Check logs (tag Shilex)."
+        }
+    }
+
+    private fun syncRoutingStatus(appCtx: Context, routedHint: Boolean, trackLabel: String? = null) {
+        if (!isHandlingCall) return
+        val ext = CallAudioBridge.isExternalOutputActive(appCtx)
+        val speakerRouted = !ext && (routedHint || CallAudioBridge.isSpeakerRouted(appCtx))
+        val caller = _state.value.callerName.ifBlank { "Caller" }
+        val usedAi: Boolean
+        val silenced: Boolean
+        val aecSafe: Boolean
+        val devLabel: String
+        synchronized(lock) {
+            currentExternalHeadset = ext
+            currentSpeakerRouted = speakerRouted
+            usedAi = handledOnlineAi
+            silenced = currentUplinkSilenced
+            aecSafe = currentAecSafe
+            devLabel = trackLabel ?: currentRoutedDeviceLabel.ifEmpty {
+                if (speakerRouted) "BUILTIN_SPEAKER" else ""
+            }
+            currentRoutedDeviceLabel = devLabel
+        }
+        val status = CallAudioBridge.buildStatusText(
+            caller = caller,
+            useLiveAi = usedAi,
+            externalHeadset = ext,
+            uplinkSilenced = silenced,
+            speakerRouted = speakerRouted,
+            aecSafeMode = aecSafe,
+        )
         _state.update {
             if (!it.active) it
             else it.copy(
-                statusText = "Android muted app mic capture during the active call — caller can still hear speakerphone, but live transcription may be blocked by OS.",
+                speakerRouted = speakerRouted,
+                routedDeviceLabel = devLabel,
+                statusText = status,
             )
+        }
+    }
+
+    private fun cancelPendingTestRestore() {
+        synchronized(lock) {
+            pendingTestRestore?.let(main::removeCallbacks)
+            pendingTestRestore = null
         }
     }
 
@@ -268,6 +441,7 @@ object BusyCallManager {
         val assistantLines: List<String>
         val usedAi: Boolean
         cancelSpeakerReengages()
+        cancelPendingTestRestore()
         synchronized(lock) {
             pendingSpeakGreeting?.let(main::removeCallbacks)
             pendingSpeakGreeting = null
@@ -277,6 +451,11 @@ object BusyCallManager {
             currentCallerLines.clear()
             currentAssistantLines.clear()
             handledOnlineAi = false
+            currentAecSafe = false
+            currentExternalHeadset = false
+            currentSpeakerRouted = false
+            currentUplinkSilenced = false
+            currentRoutedDeviceLabel = ""
         }
 
         main.post {
@@ -311,6 +490,10 @@ object BusyCallManager {
                 statusText = "",
                 callerMessages = emptyList(),
                 lastRecord = record,
+                uplinkSilenced = false,
+                speakerRouted = false,
+                routedDeviceLabel = "",
+                aecSafeMode = false,
             )
         }
         ActivityLog.add(ActivityLog.Entry("Busy call: $caller", summary, local = !usedAi))

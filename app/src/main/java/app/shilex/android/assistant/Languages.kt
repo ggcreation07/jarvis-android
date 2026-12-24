@@ -13,7 +13,8 @@ object Languages {
 
     const val AUTO = "auto"
     const val HINGLISH = "hinglish"
-    private val LEGACY = mapOf("english" to "en", "hindi" to "hi")
+    const val GAVTHI_MARATHI = "mr-gavthi"
+    private val LEGACY = mapOf("english" to "en", "hindi" to "hi", "gavthi" to GAVTHI_MARATHI, "deshi marathi" to GAVTHI_MARATHI)
 
     val ALL: List<Language> = listOf(
         Language("en", "English", "English"),
@@ -118,11 +119,12 @@ object Languages {
     )
     private val BY_CODE = ALL.associateBy { it.code }
 
-    /** A saved value as today's setting: auto, hinglish or a code. Unknown → auto. */
+    /** A saved value as today's setting: auto, hinglish, mr-gavthi or a code. Unknown → auto. */
     fun normalize(value: String?): String {
         val text = value?.trim().orEmpty()
         val mapped = LEGACY[text.lowercase()] ?: text
-        if (mapped.lowercase() == AUTO || mapped.lowercase() == HINGLISH) return mapped.lowercase()
+        val lower = mapped.lowercase()
+        if (lower == AUTO || lower == HINGLISH || lower == GAVTHI_MARATHI) return lower
         BY_CODE[mapped]?.let { return it.code }
         return ALL.firstOrNull { it.code.equals(mapped, ignoreCase = true) }?.code ?: AUTO
     }
@@ -133,6 +135,9 @@ object Languages {
         if (wanted.isEmpty()) return null
         if (wanted == AUTO || wanted == "automatic") return AUTO
         if (wanted == HINGLISH) return HINGLISH
+        if (wanted in listOf(GAVTHI_MARATHI, "gavthi marathi", "deshi marathi", "desi marathi", "gavthi", "गावरान मराठी", "देशी मराठी", "गावठी मराठी")) {
+            return GAVTHI_MARATHI
+        }
         ALL.firstOrNull {
             wanted == it.code.lowercase() || wanted == it.english.lowercase() ||
                 wanted == it.native.lowercase() || wanted == it.english.substringBefore(" (").lowercase()
@@ -143,16 +148,20 @@ object Languages {
     fun label(value: String): String = when (value) {
         AUTO -> "Auto (same as you speak)"
         HINGLISH -> "Hinglish"
+        GAVTHI_MARATHI -> "Deshi Marathi (Gavthi / गावठी मराठी)"
         else -> BY_CODE[value]?.label ?: "Auto (same as you speak)"
     }
 
-    /** Choices for Settings, Auto and Hinglish first. */
-    val choices: List<String> = listOf(AUTO, HINGLISH) + ALL.map { it.code }
+    /** Choices for Settings, Auto, Hinglish and Deshi Marathi (Gavthi) first. */
+    val choices: List<String> = listOf(AUTO, HINGLISH, GAVTHI_MARATHI) + ALL.map { it.code }
 
     fun replyInstruction(value: String): String {
         if (value == HINGLISH) return "Reply in natural Hinglish (Hindi-English mix, Roman script in text)."
+        if (value == GAVTHI_MARATHI) {
+            return "Reply by default in natural, warm, respectful Deshi Marathi / Gavthi Marathi (ग्रामीण/देशी मराठी बोली भाषा, e.g. \"राम राम\", \"काय चाललंय\", \"हो, सांगतो/सांगते\", \"मी करून टाकतो/टाकते\", \"काही काळजी नको\"). Keep it respectful and friendly, never rude. If the user speaks in Hindi, Hinglish, English, or any other language, switch naturally to match them and follow them back to Deshi/Gavthi Marathi whenever they speak Marathi."
+        }
         val lang = BY_CODE[value]
-            ?: return "Reply in the language the user is speaking, and follow them when they switch or mix languages (Hinglish, Gujarati with English, and so on)."
+            ?: return "Reply in the language the user is speaking, and follow them when they switch or mix languages (Hinglish, Deshi/Gavthi Marathi, Gujarati with English, and so on)."
         return "Reply in ${lang.english} (${lang.native}) unless the user asks for another language."
     }
 }

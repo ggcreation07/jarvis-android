@@ -3,9 +3,6 @@ package app.shilex.android.ui
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
 import android.util.LruCache
 import androidx.annotation.DrawableRes
 import androidx.compose.ui.graphics.ImageBitmap
@@ -18,25 +15,17 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-/** Soft-feathered transparent cropped hair strip with zero sharp inner vertical seams. */
-internal data class FeatheredHairStrip(
-    val bitmap: ImageBitmap,
-    val xStartFrac: Float,
-    val xEndFrac: Float,
-)
-
-/** Transparent anime cutout frame + soft-feathered layers for seamless split-rig animation and side rim glow. */
+/** Transparent anime cutout layers for clean zero-doubling articulated body-part animation. */
 internal data class AnimeCutoutAssets(
     val idle: ImageBitmap,
     val headFeathered: ImageBitmap,
-    val torsoFeathered: ImageBitmap,
+    val torsoCenter: ImageBitmap,
+    val leftShoulder: ImageBitmap,
+    val rightShoulder: ImageBitmap,
     val talkMouthFeathered: ImageBitmap,
     val talkMouthRect: MouthOverlayRect,
     val blinkEyesFeathered: ImageBitmap,
     val blinkEyesRect: EyesOverlayRect,
-    val leftHair: FeatheredHairStrip,
-    val rightHair: FeatheredHairStrip?,
-    val glowMask: ImageBitmap,
 )
 
 /**
@@ -47,7 +36,7 @@ internal data class AnimeCutoutAssets(
  */
 internal object AnimeCutoutProcessor {
     private const val MAX_CUTOUT_PX = 480
-    private val cache = LruCache<String, AnimeCutoutAssets>(8)
+    private val cache = LruCache<String, AnimeCutoutAssets>(12)
 
     fun getOrProcess(
         context: Context,
@@ -61,6 +50,8 @@ internal object AnimeCutoutProcessor {
         val headBmp = buildHeadFeathered(idleBmp, spec.neckJointY)
         val torsoBmp = buildTorsoFeathered(idleBmp, spec.neckJointY)
 
+        val (torsoCenterBmp, leftShoulderBmp, rightShoulderBmp) = buildArticulatedTorsoParts(torsoBmp)
+
         val mouthRect = paddedMouthBounds(spec)
         val mouthBmp = buildOvalFeatheredCrop(
             source = talkBmp,
@@ -68,7 +59,7 @@ internal object AnimeCutoutProcessor {
             rightFrac = mouthRect.right,
             topFrac = mouthRect.top,
             bottomFrac = mouthRect.bottom,
-            solidRadius = 0.46f,
+            solidRadius = 0.44f,
         )
 
         val eyesRect = paddedEyesBounds(spec)
@@ -78,26 +69,23 @@ internal object AnimeCutoutProcessor {
             rightFrac = eyesRect.right,
             topFrac = eyesRect.top,
             bottomFrac = eyesRect.bottom,
-            solidRadius = 0.56f,
+            solidRadius = 0.54f,
         )
 
-        val (leftHair, rightHair) = buildHairStrips(idleBmp, spec.hairLayout)
-        val glowBmp = buildSoftGlowMask(idleBmp)
-
+        torsoBmp.recycle()
         talkBmp.recycle()
         blinkBmp.recycle()
 
         return AnimeCutoutAssets(
             idle = idleBmp.asImageBitmap(),
             headFeathered = headBmp.asImageBitmap(),
-            torsoFeathered = torsoBmp.asImageBitmap(),
+            torsoCenter = torsoCenterBmp.asImageBitmap(),
+            leftShoulder = leftShoulderBmp.asImageBitmap(),
+            rightShoulder = rightShoulderBmp.asImageBitmap(),
             talkMouthFeathered = mouthBmp.asImageBitmap(),
             talkMouthRect = mouthRect,
             blinkEyesFeathered = eyesBmp.asImageBitmap(),
             blinkEyesRect = eyesRect,
-            leftHair = leftHair,
-            rightHair = rightHair,
-            glowMask = glowBmp.asImageBitmap(),
         ).also { cache.put(spec.id, it) }
     }
 
@@ -148,12 +136,12 @@ internal object AnimeCutoutProcessor {
     }
 
     /**
-     * Smooth head/neck bottom feather (`1f` across entire face, chin, jaw & upper neck -> `0f` into collar).
-     * Eliminates hard horizontal neck/jaw seams when the head tilts or nods independently.
+     * Smooth head/neck bottom feather (`1f` across entire face, chin & jaw -> `0f` just below neck joint).
+     * Tight feather band eliminates double-neck / double-collar ghosting when the head tilts independently.
      */
     internal fun headNeckFeatherAlpha(yNorm: Float, neckJointY: Float): Float {
-        val fadeStart = (neckJointY + 0.020f).coerceIn(0.30f, 0.85f)
-        val fadeEnd = (neckJointY + 0.095f).coerceIn(fadeStart + 0.02f, 0.96f)
+        val fadeStart = (neckJointY - 0.005f).coerceIn(0.30f, 0.85f)
+        val fadeEnd = (neckJointY + 0.048f).coerceIn(fadeStart + 0.02f, 0.94f)
         if (yNorm <= fadeStart) return 1f
         if (yNorm >= fadeEnd) return 0f
         val t = ((yNorm - fadeStart) / (fadeEnd - fadeStart)).coerceIn(0f, 1f)
@@ -161,16 +149,41 @@ internal object AnimeCutoutProcessor {
     }
 
     /**
-     * Smooth torso top feather (`0f` above collar -> `1f` below neck base) so anchored torso sits
-     * seamlessly beneath the rotating feathered neck without ever clipping the jaw/chin.
+     * Smooth torso top feather (`0f` above collar -> `1f` right beneath the neck base) so anchored chest
+     * & shoulders blend invisibly beneath the rotating head with minimal overlap.
      */
     internal fun torsoTopFeatherAlpha(yNorm: Float, neckJointY: Float): Float {
-        val fadeStart = (neckJointY - 0.015f).coerceIn(0.20f, 0.80f)
-        val fadeEnd = (neckJointY + 0.030f).coerceIn(fadeStart + 0.01f, 0.90f)
+        val fadeStart = (neckJointY - 0.008f).coerceIn(0.20f, 0.80f)
+        val fadeEnd = (neckJointY + 0.032f).coerceIn(fadeStart + 0.01f, 0.90f)
         if (yNorm <= fadeStart) return 0f
         if (yNorm >= fadeEnd) return 1f
         val t = ((yNorm - fadeStart) / (fadeEnd - fadeStart)).coerceIn(0f, 1f)
         return smoothstep(t)
+    }
+
+    /** Left shoulder/arm horizontal partition mask (pairs with [chestCenterMask] and [shoulderRightMask] to sum to 1.0f). */
+    internal fun shoulderLeftMask(xNorm: Float): Float {
+        if (xNorm <= 0.28f) return 1f
+        if (xNorm >= 0.36f) return 0f
+        return 1f - smoothstep(((xNorm - 0.28f) / 0.08f).coerceIn(0f, 1f))
+    }
+
+    /** Right shoulder/arm horizontal partition mask (pairs with [shoulderLeftMask] and [chestCenterMask] to sum to 1.0f). */
+    internal fun shoulderRightMask(xNorm: Float): Float {
+        if (xNorm >= 0.72f) return 1f
+        if (xNorm <= 0.64f) return 0f
+        return smoothstep(((xNorm - 0.64f) / 0.08f).coerceIn(0f, 1f))
+    }
+
+    /** Center chest/collar partition mask (strictly `1 - left - right` for zero-doubling verification). */
+    internal fun chestCenterMask(xNorm: Float): Float =
+        (1f - shoulderLeftMask(xNorm) - shoulderRightMask(xNorm)).coerceIn(0f, 1f)
+
+    /** Slightly wider opaque core mask for drawn torsoCenter so moving shoulders never open a transparent crack. */
+    internal fun torsoCoreBackdropMask(xNorm: Float): Float {
+        val left = if (xNorm <= 0.24f) 0f else if (xNorm >= 0.29f) 1f else smoothstep((xNorm - 0.24f) / 0.05f)
+        val right = if (xNorm >= 0.76f) 0f else if (xNorm <= 0.71f) 1f else 1f - smoothstep((xNorm - 0.71f) / 0.05f)
+        return min(left, right)
     }
 
     /**
@@ -386,100 +399,46 @@ internal object AnimeCutoutProcessor {
         }
     }
 
-    private fun buildHairStrips(source: Bitmap, layout: HairLayout): Pair<FeatheredHairStrip, FeatheredHairStrip?> {
-        return when (layout) {
-            HairLayout.CyberLeftFlow -> {
-                val left = buildFeatheredHairStrip(source, xStartFrac = 0f, xEndFrac = 0.34f, featherLeft = false, featherRight = true)
-                left to null
-            }
-            HairLayout.SymmetricLongHair -> {
-                val left = buildFeatheredHairStrip(source, xStartFrac = 0f, xEndFrac = 0.30f, featherLeft = false, featherRight = true)
-                val right = buildFeatheredHairStrip(source, xStartFrac = 0.70f, xEndFrac = 1f, featherLeft = true, featherRight = false)
-                left to right
-            }
-            HairLayout.UpperHairTufts -> {
-                val left = buildFeatheredHairStrip(source, xStartFrac = 0f, xEndFrac = 0.33f, featherLeft = false, featherRight = true)
-                val right = buildFeatheredHairStrip(source, xStartFrac = 0.67f, xEndFrac = 1f, featherLeft = true, featherRight = false)
-                left to right
-            }
-        }
-    }
+    /** Splits [torsoSource] into center chest + independent left/right shoulders with zero ghosted duplicate outer strips. */
+    private fun buildArticulatedTorsoParts(torsoSource: Bitmap): Triple<Bitmap, Bitmap, Bitmap> {
+        val w = torsoSource.width
+        val h = torsoSource.height
+        val src = IntArray(w * h)
+        torsoSource.getPixels(src, 0, w, 0, 0, w, h)
+        val centerPx = IntArray(w * h)
+        val leftPx = IntArray(w * h)
+        val rightPx = IntArray(w * h)
+        val invW = 1f / (w - 1).coerceAtLeast(1)
 
-    private fun buildFeatheredHairStrip(
-        source: Bitmap,
-        xStartFrac: Float,
-        xEndFrac: Float,
-        featherLeft: Boolean,
-        featherRight: Boolean,
-    ): FeatheredHairStrip {
-        val sx = (source.width * xStartFrac).roundToInt().coerceIn(0, source.width - 1)
-        val sxEnd = (source.width * xEndFrac).roundToInt().coerceIn(sx + 1, source.width)
-        val cw = (sxEnd - sx).coerceAtLeast(1)
-        val ch = source.height
-        val pixels = IntArray(cw * ch)
-        source.getPixels(pixels, 0, cw, sx, 0, cw, ch)
-        val featherZone = 0.28f
-        val invW = 1f / (cw - 1).coerceAtLeast(1)
-        for (x in 0 until cw) {
-            val u = x * invW
-            val mask = when {
-                featherRight && u > (1f - featherZone) -> {
-                    1f - smoothstep(((u - (1f - featherZone)) / featherZone).coerceIn(0f, 1f))
-                }
-                featherLeft && u < featherZone -> {
-                    smoothstep((u / featherZone).coerceIn(0f, 1f))
-                }
-                else -> 1f
-            }
-            if (mask >= 0.999f) continue
-            for (y in 0 until ch) {
-                val idx = y * cw + x
-                val p = pixels[idx]
+        for (x in 0 until w) {
+            val xNorm = x * invW
+            val cMask = torsoCoreBackdropMask(xNorm)
+            val lMask = shoulderLeftMask(xNorm)
+            val rMask = shoulderRightMask(xNorm)
+            for (y in 0 until h) {
+                val idx = y * w + x
+                val p = src[idx]
                 val a = (p ushr 24) and 0xFF
                 if (a == 0) continue
-                val outA = (a * mask).roundToInt().coerceIn(0, 255)
-                pixels[idx] = (outA shl 24) or (p and 0x00FFFFFF)
+                val rgb = p and 0x00FFFFFF
+                if (cMask > 0.004f) {
+                    val ca = (a * cMask).roundToInt().coerceIn(0, 255)
+                    centerPx[idx] = (ca shl 24) or rgb
+                }
+                if (lMask > 0.004f) {
+                    val la = (a * lMask).roundToInt().coerceIn(0, 255)
+                    leftPx[idx] = (la shl 24) or rgb
+                }
+                if (rMask > 0.004f) {
+                    val ra = (a * rMask).roundToInt().coerceIn(0, 255)
+                    rightPx[idx] = (ra shl 24) or rgb
+                }
             }
         }
-        val bmp = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888).apply {
-            setPixels(pixels, 0, cw, 0, 0, cw, ch)
-        }
-        return FeatheredHairStrip(bitmap = bmp.asImageBitmap(), xStartFrac = xStartFrac, xEndFrac = xEndFrac)
-    }
 
-    /** Builds a soft low-res blurred white silhouette mask for cheap GPU-tinted side rim glow. */
-    private fun buildSoftGlowMask(source: Bitmap): Bitmap {
-        val tinySize = 96
-        val tiny = Bitmap.createScaledBitmap(source, tinySize, tinySize, true)
-        val pixels = IntArray(tinySize * tinySize)
-        tiny.getPixels(pixels, 0, tinySize, 0, 0, tinySize, tinySize)
-        for (i in pixels.indices) {
-            val a = (pixels[i] ushr 24) and 0xFF
-            pixels[i] = if (a > 8) (a shl 24) or 0x00FFFFFF else 0
-        }
-        tiny.setPixels(pixels, 0, tinySize, 0, 0, tinySize, tinySize)
-
-        val passTight = Bitmap.createScaledBitmap(tiny, 64, 64, true)
-        val passMid = Bitmap.createScaledBitmap(passTight, 36, 36, true)
-        val passWide = Bitmap.createScaledBitmap(passMid, 128, 128, true)
-        val passMidUp = Bitmap.createScaledBitmap(passMid, 128, 128, true)
-        val passTightUp = Bitmap.createScaledBitmap(passTight, 128, 128, true)
-
-        val result = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(result)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        paint.alpha = 155
-        canvas.drawBitmap(passWide, 0f, 0f, paint)
-        paint.alpha = 145
-        canvas.drawBitmap(passMidUp, 0f, 0f, paint)
-        paint.alpha = 200
-        canvas.drawBitmap(passTightUp, 0f, 0f, paint)
-        passTight.recycle()
-        passMid.recycle()
-        passWide.recycle()
-        passMidUp.recycle()
-        passTightUp.recycle()
-        tiny.recycle()
-        return result
+        val centerBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { setPixels(centerPx, 0, w, 0, 0, w, h) }
+        val leftBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { setPixels(leftPx, 0, w, 0, 0, w, h) }
+        val rightBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { setPixels(rightPx, 0, w, 0, 0, w, h) }
+        return Triple(centerBmp, leftBmp, rightBmp)
     }
 }

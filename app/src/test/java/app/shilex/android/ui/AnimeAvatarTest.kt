@@ -121,6 +121,11 @@ class AnimeAvatarTest {
         assertEquals(AnimeEmotion.Surprised, AnimeEmotionDetector.detect("Wow sach me?! Kya baat hai", Phase.Speaking))
         assertEquals(AnimeEmotion.Thinking, AnimeEmotionDetector.detect("", Phase.Connecting))
         assertEquals(AnimeEmotion.Neutral, AnimeEmotionDetector.detect("Battery 75 percent hai.", Phase.Speaking))
+        assertEquals(AnimeEmotion.Happy, AnimeEmotionDetector.detect("राम राम! काय मस्त चाललंय", Phase.Speaking))
+        assertEquals(AnimeEmotion.Funny, AnimeEmotionDetector.detect("अरे काय मस्करी करताय", Phase.Speaking))
+        assertEquals(AnimeEmotion.Sad, AnimeEmotionDetector.detect("खूप वाईट वाटलं", Phase.Speaking))
+        assertEquals(AnimeEmotion.Crying, AnimeEmotionDetector.detect("मला रडू येत आहे", Phase.Speaking))
+        assertEquals(AnimeEmotion.Surprised, AnimeEmotionDetector.detect("अरे बापरे भारी!", Phase.Speaking))
     }
 
     @Test
@@ -169,22 +174,26 @@ class AnimeAvatarTest {
     }
 
     @Test
-    fun characterCatalogHasFourUniqueCharactersPerGender() {
+    fun characterCatalogHasSixUniqueCharactersPerGender() {
         val females = AnimeCharacterCatalog.forCategory(AssistantCategory.Female)
         val males = AnimeCharacterCatalog.forCategory(AssistantCategory.Male)
 
-        assertEquals(4, females.size)
-        assertEquals(4, males.size)
+        assertEquals(6, females.size)
+        assertEquals(6, males.size)
 
         val allIds = AnimeCharacterCatalog.all.map { it.id }.toSet()
-        assertEquals(8, allIds.size)
+        assertEquals(12, allIds.size)
 
         val allDrawables = AnimeCharacterCatalog.all.flatMap { listOf(it.idleRes, it.talkRes, it.blinkRes) }.toSet()
-        assertEquals("Expected all 24 frames (8 characters x 3) to be distinct", 24, allDrawables.size)
+        assertEquals("Expected all 36 frames (12 characters x 3) to be distinct", 36, allDrawables.size)
 
         // Confirm diverse non-cyber styles exist for both genders.
-        assertTrue(females.count { it.styleTag != "Cyber" } >= 3)
-        assertTrue(males.count { it.styleTag != "Cyber" } >= 3)
+        assertTrue(females.count { it.styleTag != "Cyber" } >= 5)
+        assertTrue(males.count { it.styleTag != "Cyber" } >= 5)
+
+        // Verify newly added ~20yo characters are present.
+        assertTrue(females.any { it.id == "f_diya" } && females.any { it.id == "f_yuki" })
+        assertTrue(males.any { it.id == "m_aarav" } && males.any { it.id == "m_dev" })
 
         // Unknown character IDs fall back gracefully to gender default.
         assertEquals("f_cyber", AnimeCharacterCatalog.resolve(AssistantCategory.Female, "missing").id)
@@ -255,6 +264,9 @@ class AnimeAvatarTest {
             assertTrue("Torso must stay softly anchored ($maxTorsoShift dp)", maxTorsoShift <= 0.6f)
             assertTrue("Head should articulate independently with tilt ($headTiltSpan deg)", headTiltSpan > 2.2f)
             assertTrue("Head should nod independently while speaking ($headNodSpan dp)", headNodSpan > 1.8f)
+
+            val shoulderDiffs = speakingFrames.map { kotlin.math.abs(it.leftShoulderShiftY - it.rightShoulderShiftY) }
+            assertTrue("Left and right shoulders should articulate slightly independently", shoulderDiffs.max() > 0.1f)
         }
     }
 
@@ -290,17 +302,31 @@ class AnimeAvatarTest {
     @Test
     fun splitNeckTorsoAndOvalOverlaysUseSoftFeatheringWithoutHardCutEdges() {
         val neckY = 0.56f
-        // Head cutout stays solid above neck, fades softly across chin-to-collar skirt, hits 0 below collar.
+        // Head cutout stays solid across face/jaw, fades tightly across neck joint, hits 0 right below collar.
         assertEquals(1f, AnimeCutoutProcessor.headNeckFeatherAlpha(neckY - 0.05f, neckY), 0.001f)
-        val midChin = AnimeCutoutProcessor.headNeckFeatherAlpha(neckY + 0.055f, neckY)
-        assertTrue("Expected smooth mid-neck blend ($midChin)", midChin in 0.1f..0.95f)
-        assertEquals(0f, AnimeCutoutProcessor.headNeckFeatherAlpha(neckY + 0.10f, neckY), 0.001f)
+        val midNeck = AnimeCutoutProcessor.headNeckFeatherAlpha(neckY + 0.022f, neckY)
+        assertTrue("Expected smooth tight neck blend ($midNeck)", midNeck in 0.1f..0.95f)
+        assertEquals(0f, AnimeCutoutProcessor.headNeckFeatherAlpha(neckY + 0.055f, neckY), 0.001f)
 
-        // Torso cutout stays 0 well above neck and smoothly reaches 1 below neck overlap so pivot never splits.
+        // Torso cutout stays 0 well above neck and smoothly reaches 1 right below neck overlap (no double collar).
         assertEquals(0f, AnimeCutoutProcessor.torsoTopFeatherAlpha(neckY - 0.05f, neckY), 0.001f)
-        val midCollar = AnimeCutoutProcessor.torsoTopFeatherAlpha(neckY + 0.008f, neckY)
-        assertTrue("Expected overlapping collar blend ($midCollar)", midCollar in 0.15f..0.95f)
-        assertEquals(1f, AnimeCutoutProcessor.torsoTopFeatherAlpha(neckY + 0.06f, neckY), 0.001f)
+        val midCollar = AnimeCutoutProcessor.torsoTopFeatherAlpha(neckY + 0.012f, neckY)
+        assertTrue("Expected tight collar blend ($midCollar)", midCollar in 0.15f..0.95f)
+        assertEquals(1f, AnimeCutoutProcessor.torsoTopFeatherAlpha(neckY + 0.04f, neckY), 0.001f)
+
+        // Shoulder/chest partition masks sum cleanly to 1.0f everywhere across X (zero double-rendered shoulders).
+        (0..100).forEach { step ->
+            val x = step / 100f
+            val sum = AnimeCutoutProcessor.shoulderLeftMask(x) +
+                AnimeCutoutProcessor.chestCenterMask(x) +
+                AnimeCutoutProcessor.shoulderRightMask(x)
+            assertEquals("Partition of unity broken at x=$x", 1f, sum, 0.001f)
+        }
+        assertEquals(1f, AnimeCutoutProcessor.shoulderLeftMask(0.10f), 0.001f)
+        assertEquals(0f, AnimeCutoutProcessor.shoulderLeftMask(0.50f), 0.001f)
+        assertEquals(1f, AnimeCutoutProcessor.chestCenterMask(0.50f), 0.001f)
+        assertEquals(1f, AnimeCutoutProcessor.shoulderRightMask(0.90f), 0.001f)
+        assertEquals(0f, AnimeCutoutProcessor.shoulderRightMask(0.50f), 0.001f)
 
         // Oval feather mask is opaque at center and strictly 0 at box perimeter (eliminating rectangular mouth/eye edges).
         assertEquals(1f, AnimeCutoutProcessor.ovalFeatherAlpha(0.5f, 0.5f), 0.001f)

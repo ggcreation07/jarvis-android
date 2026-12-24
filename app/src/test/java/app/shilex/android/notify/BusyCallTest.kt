@@ -40,10 +40,12 @@ class BusyCallTest {
             userName = "Rohit",
             reason = "meeting me hain",
         )
-        assertTrue(female.contains("FRIDAY bol rahi hoon"))
-        assertTrue(female.contains("Rohit"))
+        assertTrue(female.contains("राम राम"))
+        assertTrue(female.contains("FRIDAY बोलतेय"))
+        assertTrue(female.contains("Rohit यांची असिस्टंट"))
         assertTrue(female.contains("meeting me hain"))
-        assertTrue(female.contains("pahuncha dungi"))
+        assertTrue(female.contains("सांगून टाकते"))
+        assertFalse(female.contains("सांगून टाकतो"))
 
         val male = CallAudioBridge.busyGreetingText(
             assistantName = "JARVIS",
@@ -51,9 +53,11 @@ class BusyCallTest {
             userName = "",
             reason = "",
         )
-        assertTrue(male.contains("JARVIS bol raha hoon"))
-        assertTrue(male.contains("abhi busy hain"))
-        assertTrue(male.contains("pahuncha dunga"))
+        assertTrue(male.contains("राम राम"))
+        assertTrue(male.contains("JARVIS बोलतोय"))
+        assertTrue(male.contains("सध्या जरा कामात आहेत"))
+        assertTrue(male.contains("सांगून टाकतो"))
+        assertFalse(male.contains("सांगून टाकते"))
     }
 
     @Test
@@ -68,11 +72,16 @@ class BusyCallTest {
             assistantCategory = AssistantCategory.Female,
         )
         assertTrue(prompt.contains("talking directly to the CALLER (Rahul)"))
+        assertTrue(prompt.contains("Deshi Marathi / Gavthi Marathi"))
+        assertTrue(prompt.contains("AUTO LANGUAGE SWITCH"))
         assertTrue(prompt.contains("driving kar rahe hain"))
+        assertTrue(prompt.contains("बोलतेय"))
+        assertTrue(prompt.contains("सांगून टाकते"))
         assertTrue(prompt.contains("kar rahi hoon"))
         assertTrue(prompt.contains("bata dungi"))
         assertTrue(prompt.contains("call_control"))
         assertFalse(prompt.contains("bata dunga"))
+        assertFalse(prompt.contains("सांगून टाकतो"))
     }
 
     @Test
@@ -190,5 +199,65 @@ class BusyCallTest {
         assertEquals("BUILTIN_SPEAKER", CallAudioBridge.deviceTypeLabel(android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER))
         assertEquals("BT_SCO", CallAudioBridge.deviceTypeLabel(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO))
         assertEquals("none", CallAudioBridge.deviceTypeLabel(null))
+    }
+
+    @Test
+    fun uplinkSilencedStatusIsHonestAndNeverClaimsCallerHeard() {
+        val silenced = CallAudioBridge.buildStatusText(
+            caller = "Rahul",
+            useLiveAi = true,
+            externalHeadset = false,
+            uplinkSilenced = true,
+            speakerRouted = true,
+        )
+        assertTrue(silenced.contains("Speaker active, uplink silenced"))
+        assertFalse(silenced.contains("caller can still hear", ignoreCase = true))
+        assertFalse(silenced.contains("caller heard", ignoreCase = true))
+
+        val silencedWithHeadset = CallAudioBridge.buildStatusText(
+            caller = "Rahul",
+            useLiveAi = true,
+            externalHeadset = true,
+            uplinkSilenced = true,
+            speakerRouted = false,
+        )
+        assertTrue(silencedWithHeadset.contains("Speaker active, uplink silenced"))
+        assertTrue(silencedWithHeadset.contains("Headset/Bluetooth"))
+    }
+
+    @Test
+    fun unconfirmedSpeakerRouteAndAecSafeModeReflectInStatusAndVolume() {
+        val unconfirmed = CallAudioBridge.buildStatusText(
+            caller = "Priya",
+            useLiveAi = true,
+            externalHeadset = false,
+            uplinkSilenced = false,
+            speakerRouted = false,
+        )
+        assertTrue(unconfirmed.contains("Speaker route unconfirmed"))
+        assertTrue(unconfirmed.contains("Priya"))
+
+        val aecSafe = CallAudioBridge.buildStatusText(
+            caller = "Priya",
+            useLiveAi = true,
+            externalHeadset = false,
+            uplinkSilenced = false,
+            speakerRouted = true,
+            aecSafeMode = true,
+        )
+        assertTrue(aecSafe.contains("AEC-safe speakerphone (72%)"))
+
+        assertEquals(0.72f, CallAudioBridge.targetStreamFraction(aecSafeMode = true), 0.001f)
+        assertEquals(1.0f, CallAudioBridge.targetStreamFraction(aecSafeMode = false), 0.001f)
+    }
+
+    @Test
+    fun audioFocusLabelsCoverRequestResultsAndTransitions() {
+        assertEquals("GRANTED", CallAudioBridge.audioFocusRequestLabel(android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED))
+        assertEquals("FAILED", CallAudioBridge.audioFocusRequestLabel(android.media.AudioManager.AUDIOFOCUS_REQUEST_FAILED))
+        assertEquals("LOSS", CallAudioBridge.audioFocusLabel(android.media.AudioManager.AUDIOFOCUS_LOSS))
+        assertEquals("LOSS_TRANSIENT", CallAudioBridge.audioFocusLabel(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT))
+        assertEquals("LOSS_CAN_DUCK", CallAudioBridge.audioFocusLabel(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK))
+        assertEquals("GAIN", CallAudioBridge.audioFocusLabel(android.media.AudioManager.AUDIOFOCUS_GAIN))
     }
 }

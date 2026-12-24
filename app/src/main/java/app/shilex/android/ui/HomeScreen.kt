@@ -457,11 +457,28 @@ private fun BusyCallCard(
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
             }
+            val showWarningStatus = busyCallState.uplinkSilenced || !busyCallState.speakerRouted
             Text(
-                busyCallState.callerMessages.lastOrNull()?.let { "Caller: \"$it\"" } ?: busyCallState.statusText,
+                if (showWarningStatus) {
+                    busyCallState.statusText
+                } else {
+                    busyCallState.callerMessages.lastOrNull()?.let { "Caller: \"$it\"" } ?: busyCallState.statusText
+                },
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                color = if (showWarningStatus) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                },
             )
+            if (busyCallState.routedDeviceLabel.isNotBlank()) {
+                Text(
+                    "Route: ${busyCallState.routedDeviceLabel}" +
+                        if (busyCallState.aecSafeMode) " · AEC-safe 72%" else "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f),
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = onTakeOver,

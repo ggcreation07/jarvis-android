@@ -21,6 +21,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -43,10 +44,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.shilex.android.assistant.AssistantViewModel
 
 private val QUICK_BUSY_REASONS = listOf(
+    "सध्या जरा कामात आहेत",
+    "शेतात काम करत आहेत",
     "abhi busy hain",
     "meeting me hain",
     "driving kar rahe hain",
-    "class me hain",
 )
 
 /** Settings → Busy call assistant folder: speakerphone call answering & message-taking when user is busy. */
@@ -76,7 +78,9 @@ internal fun BusyCallContent(assistant: AssistantViewModel, assistantName: Strin
     val busyMode by assistant.busyCallMode.collectAsStateWithLifecycle()
     val autoAnswer by assistant.busyAutoAnswer.collectAsStateWithLifecycle()
     val savedReason by assistant.busyCallReason.collectAsStateWithLifecycle()
+    val aecSafeMode by assistant.busyAecSafeMode.collectAsStateWithLifecycle()
     val keyboard = LocalSoftwareKeyboardController.current
+    var testResult by remember { mutableStateOf<String?>(null) }
 
     val requiredAutoPermissions = remember {
         arrayOf(
@@ -128,6 +132,14 @@ internal fun BusyCallContent(assistant: AssistantViewModel, assistantName: Strin
                 enabled = busyMode,
             ) {
                 assistant.setBusyAutoAnswer(it)
+            }
+            SwitchRow(
+                "AEC-safe speaker volume (72%)",
+                "Caps speakerphone volume to reduce clipping & echo suppression during calls. Keep the phone ~20 cm away or on a desk.",
+                aecSafeMode,
+                enabled = busyMode,
+            ) {
+                assistant.setBusyAecSafeMode(it)
             }
             if (busyMode && autoAnswer && !autoPermsGranted) {
                 InfoRow(
@@ -199,10 +211,26 @@ internal fun BusyCallContent(assistant: AssistantViewModel, assistantName: Strin
                 }
             }
 
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(
+                    onClick = { testResult = assistant.runBusyAcousticTest() },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("busy_acoustic_test_button"),
+                ) {
+                    Text("Test speaker bridge")
+                }
+            }
+            testResult?.let { msg ->
+                Text(msg, style = MaterialTheme.typography.bodySmall, color = Muted)
+            }
+
             InfoRow(
                 "How it works",
-                "Say \"call utha ke baat karo\", \"main busy hoon tum baat kar lo\", or \"answer and talk\". " +
-                    "Speakerphone lets $assistantName hear and reply to callers; enable Phone & Microphone permissions for best results.",
+                "Default call language is Deshi Marathi (Gavthi), and $assistantName automatically switches to Hindi, English, or whatever language the caller speaks. " +
+                    "Say \"call utha ke baat karo\", \"main busy hoon tum baat kar lo\", or \"answer and talk\".",
             )
         }
 }

@@ -19,7 +19,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -128,12 +127,12 @@ internal object AnimeMouthSync {
 }
 
 /**
- * Transparent floating anime assistant avatar with realistic split-rig articulation:
- * - Anchored shoulders & outfit (never rocks the whole body together as a single rigid block)
- * - Independent neck-pivoted head & hair movement + flowing side hair wisps
- * - Very lightweight soft rim aura (zero heavy rings or cluttered neon glow)
+ * Transparent floating anime assistant avatar with zero-doubling articulated body parts:
+ * - Separate steady chest core + independent left & right shoulder breathing/reactions
+ * - Independent neck-pivoted head & face articulation with tight feathered neck blend (zero double image)
+ * - Soft ambient radial mist (no offset duplicated silhouette halo)
  * - Automatic chat-driven facial expressions (Funny, Happy, Sad, Crying, Wow, Thinking, Attentive Listening)
- * - Multi-viseme artifact-free lip-sync & expressive eyebrows/blush/tears
+ * - Pixel-locked 1:1 lip-sync mouth & crisp eye blink crossfades (zero ghosted double lips/lashes)
  */
 @Composable
 fun AnimeTalkingAvatar(
@@ -233,7 +232,6 @@ fun AnimeTalkingAvatar(
         if (loaded == null) return@Box
 
         val primaryColor = glowPalette.primary
-        val rimGlowFilter = remember(primaryColor) { ColorFilter.tint(primaryColor) }
 
         Canvas(Modifier.fillMaxSize()) {
             val sidePad = size.width * 0.04f
@@ -241,19 +239,30 @@ fun AnimeTalkingAvatar(
             val drawH = size.height * 0.96f
             val topY = (size.height - drawH) * 0.65f
 
-            // 1. Anchored torso & shoulders (ONLY tiny chest breathing, ZERO rotation or horizontal sway!).
+            // Subtle chest-only breathing anchored low so collar stays rock-steady.
             val bodyScale = pose.torsoBreathScale
             val bodyLeft = sidePad - drawW * (bodyScale - 1f) * 0.5f
-            val bodyTop = topY - drawH * (bodyScale - 1f) * 0.85f + pose.torsoShiftY * density
+            val bodyTop = topY - drawH * (bodyScale - 1f) * 0.90f + pose.torsoShiftY * density
             val bodyW = drawW * bodyScale
             val bodyH = drawH * bodyScale
-            // Pivot sits at base of the neck/collar so jaw & cheeks move smoothly with zero separation.
+            val dstOffset = IntOffset(bodyLeft.roundToInt(), bodyTop.roundToInt())
+            val dstSize = IntSize(bodyW.roundToInt().coerceAtLeast(1), bodyH.roundToInt().coerceAtLeast(1))
+
+            // Independent joint pivots: shoulders pivot near upper chest seams; head pivots cleanly at neck base.
+            val leftShoulderPivot = Offset(
+                x = bodyLeft + bodyW * 0.28f,
+                y = bodyTop + bodyH * (spec.neckJointY + 0.08f).coerceAtMost(0.78f),
+            )
+            val rightShoulderPivot = Offset(
+                x = bodyLeft + bodyW * 0.72f,
+                y = bodyTop + bodyH * (spec.neckJointY + 0.08f).coerceAtMost(0.78f),
+            )
             val neckPivot = Offset(
                 x = bodyLeft + bodyW * spec.neckPivotX,
-                y = bodyTop + bodyH * (spec.neckJointY + 0.024f).coerceAtMost(0.75f),
+                y = bodyTop + bodyH * (spec.neckJointY + 0.012f).coerceAtMost(0.75f),
             )
 
-            // Very lightweight ambient mist behind chest + smooth multi-stop falloff.
+            // Soft ambient radial mist behind avatar (zero duplicated rotating silhouette copy!).
             val rimAlpha = when (phase) {
                 Phase.Listening -> (0.20f + 0.14f * voice).coerceIn(0f, 0.34f)
                 Phase.Speaking -> (0.18f + 0.12f * voice).coerceIn(0f, 0.32f)
@@ -268,73 +277,47 @@ fun AnimeTalkingAvatar(
                 alpha = rimAlpha,
             )
 
-            // Subtle single lightweight contour rim glow rotating gently in harmony with head tilt.
-            val glowSize = IntSize((drawW * 1.03f).roundToInt().coerceAtLeast(1), (drawH * 1.01f).roundToInt().coerceAtLeast(1))
-            val glowLeft = sidePad - drawW * 0.015f
-            val glowTop = topY - drawH * 0.005f
-            translate(left = pose.headShiftX * 0.45f * density, top = (pose.torsoShiftY + pose.headNodY * 0.45f) * density) {
-                rotate(degrees = pose.headTiltDegrees * 0.45f, pivot = neckPivot) {
-                    drawImage(
-                        image = loaded.glowMask,
-                        dstOffset = IntOffset(glowLeft.roundToInt(), glowTop.roundToInt()),
-                        dstSize = glowSize,
-                        alpha = rimAlpha,
-                        colorFilter = rimGlowFilter,
-                    )
-                }
-            }
-
-            // Anchored torso & shoulders using softly feathered upper collar edge (no sharp cut!).
+            // 1. Steady chest & collar center core (single crisp layer).
             drawImage(
-                image = loaded.torsoFeathered,
-                dstOffset = IntOffset(bodyLeft.roundToInt(), bodyTop.roundToInt()),
-                dstSize = IntSize(bodyW.roundToInt().coerceAtLeast(1), bodyH.roundToInt().coerceAtLeast(1)),
+                image = loaded.torsoCenter,
+                dstOffset = dstOffset,
+                dstSize = dstSize,
             )
 
-            // Subtle feathered outer hair tip sway for long-hair silhouettes below the shoulders.
-            if (spec.hairLayout != HairLayout.UpperHairTufts) {
-                drawFeatheredHairTips(
-                    strip = loaded.leftHair,
-                    left = bodyLeft,
-                    top = bodyTop,
-                    width = bodyW,
-                    height = bodyH,
-                    yStartFrac = (spec.neckJointY + 0.02f).coerceAtMost(0.75f),
-                    yEndFrac = 0.80f,
-                    clock = clock + 0.25f,
-                    category = spec.category,
-                    emotion = emotion,
-                    voice = voice,
-                )
-                loaded.rightHair?.let { rightStrip ->
-                    drawFeatheredHairTips(
-                        strip = rightStrip,
-                        left = bodyLeft,
-                        top = bodyTop,
-                        width = bodyW,
-                        height = bodyH,
-                        yStartFrac = (spec.neckJointY + 0.02f).coerceAtMost(0.75f),
-                        yEndFrac = 0.80f,
-                        clock = clock + 0.70f,
-                        category = spec.category,
-                        emotion = emotion,
-                        voice = voice,
+            // 2. Independent left shoulder & sleeve (subtle breathing/reaction motion around left joint).
+            translate(top = (pose.leftShoulderShiftY - pose.torsoShiftY) * density) {
+                rotate(degrees = pose.shoulderTiltDeg * 0.55f, pivot = leftShoulderPivot) {
+                    drawImage(
+                        image = loaded.leftShoulder,
+                        dstOffset = dstOffset,
+                        dstSize = dstSize,
                     )
                 }
             }
 
-            // 2. Independent neck-pivoted head + softly feathered neck blend + oval-feathered eyes/mouth.
+            // 3. Independent right shoulder & sleeve (subtle phase-offset breathing/reaction motion around right joint).
+            translate(top = (pose.rightShoulderShiftY - pose.torsoShiftY) * density) {
+                rotate(degrees = -pose.shoulderTiltDeg * 0.55f, pivot = rightShoulderPivot) {
+                    drawImage(
+                        image = loaded.rightShoulder,
+                        dstOffset = dstOffset,
+                        dstSize = dstSize,
+                    )
+                }
+            }
+
+            // 4. Independent neck-pivoted head + pixel-locked 1:1 eye blink & lip-sync mouth (ZERO doubling!).
             translate(left = pose.headShiftX * density, top = pose.headNodY * density) {
                 rotate(degrees = pose.headTiltDegrees, pivot = neckPivot) {
-                    // Whole feathered head & upper neck drawn as one continuous layer (zero vertical/cheek seams!).
                     drawImage(
                         image = loaded.headFeathered,
-                        dstOffset = IntOffset(bodyLeft.roundToInt(), bodyTop.roundToInt()),
-                        dstSize = IntSize(bodyW.roundToInt().coerceAtLeast(1), bodyH.roundToInt().coerceAtLeast(1)),
+                        dstOffset = dstOffset,
+                        dstSize = dstSize,
                     )
 
-                    // Smooth oval-feathered blinking eyes (zero rectangular box cut!).
-                    if (blink > 0.04f && mouthOpen < 0.72f) {
+                    // Crisp 1:1 pixel-locked blinking eyes with snapped curve to avoid lingering double lashes.
+                    val blinkAlpha = ((blink - 0.10f) / 0.80f).coerceIn(0f, 1f)
+                    if (blinkAlpha > 0.02f && mouthOpen < 0.72f) {
                         val er = loaded.blinkEyesRect
                         drawImage(
                             image = loaded.blinkEyesFeathered,
@@ -346,12 +329,12 @@ fun AnimeTalkingAvatar(
                                 (bodyW * (er.right - er.left)).roundToInt().coerceAtLeast(1),
                                 (bodyH * (er.bottom - er.top)).roundToInt().coerceAtLeast(1),
                             ),
-                            alpha = blink.coerceIn(0f, 1f),
+                            alpha = blinkAlpha * blinkAlpha * (3f - 2f * blinkAlpha),
                         )
                     }
 
-                    // Smooth oval-feathered multi-viseme lip-synced mouth (zero jaw/cheek horizontal clipping!).
-                    if (mouthFrame.open > 0.03f) {
+                    // Crisp 1:1 pixel-locked lip-sync mouth (zero stretch shift = zero ghosted double lips/chin!).
+                    if (mouthFrame.open > 0.04f) {
                         drawCrispLipSyncMouth(
                             featheredMouth = loaded.talkMouthFeathered,
                             left = bodyLeft,
@@ -363,7 +346,7 @@ fun AnimeTalkingAvatar(
                         )
                     }
 
-                    // Realistic expressive brows, warm blush, happy squint & crying tears on head layer!
+                    // Expressive brows, warm blush, happy squint & crying tears locked to the head layer.
                     drawRealisticExpressionOverlay(
                         left = bodyLeft,
                         top = bodyTop,
@@ -378,7 +361,7 @@ fun AnimeTalkingAvatar(
                 }
             }
 
-            // 3. Soft glowing status accents (smooth circular pulse orbs & mist drops, zero tiny vertical lines!).
+            // 5. Soft glowing status accents (smooth circular pulse orbs & mist drops).
             drawLightweightStatusAccents(
                 phase = phase,
                 emotion = emotion,
@@ -418,55 +401,10 @@ private fun DrawScope.drawLightweightMist(
     )
 }
 
-/** Subtle breeze animation using pre-feathered outer hair strips so inner vertical seams never appear. */
-private fun DrawScope.drawFeatheredHairTips(
-    strip: FeatheredHairStrip,
-    left: Float,
-    top: Float,
-    width: Float,
-    height: Float,
-    yStartFrac: Float,
-    yEndFrac: Float,
-    clock: Float,
-    category: AssistantCategory,
-    emotion: AnimeEmotion,
-    voice: Float,
-) {
-    val bands = 8
-    val img = strip.bitmap
-    val stripLeft = left + width * strip.xStartFrac
-    val stripW = (width * (strip.xEndFrac - strip.xStartFrac)).roundToInt().coerceAtLeast(1)
-    val sizeScale = (width / (220f * density)).coerceIn(0.45f, 1.15f)
-    val maxSafeShift = width * 0.015f
-
-    val zoneSrcH = img.height * (yEndFrac - yStartFrac)
-    val zoneDstH = height * (yEndFrac - yStartFrac)
-    val syBase = img.height * yStartFrac
-    val dyBase = top + height * yStartFrac
-
-    for (i in 0 until bands) {
-        val localFrac = (i + 0.5f) / bands
-        val rowFrac = yStartFrac + localFrac * (yEndFrac - yStartFrac)
-        val rawWave = AnimeMotionEngine.hairWaveOffsetDp(rowFrac, clock, category, emotion, voice) * density * sizeScale
-        val wavePx = (rawWave * 0.65f).coerceIn(-maxSafeShift, maxSafeShift)
-        val sy = (syBase + i * (zoneSrcH / bands)).roundToInt().coerceIn(0, img.height - 1)
-        val syEnd = (syBase + (i + 1) * (zoneSrcH / bands)).roundToInt().coerceIn(sy + 1, img.height)
-        val dy = (dyBase + i * (zoneDstH / bands)).roundToInt()
-        val dyEnd = (dyBase + (i + 1) * (zoneDstH / bands)).roundToInt()
-        drawImage(
-            image = img,
-            srcOffset = IntOffset(0, sy),
-            srcSize = IntSize(img.width, (syEnd - sy).coerceAtLeast(1)),
-            dstOffset = IntOffset((stripLeft + wavePx).roundToInt(), dy),
-            dstSize = IntSize(stripW, (dyEnd - dy + 2).coerceAtLeast(1)),
-            alpha = 0.72f,
-        )
-    }
-}
-
 /**
- * Renders the open/talking mouth sprite using a pre-feathered elliptical overlay so lip viseme
- * stretch & jaw drop never reveal any rectangular border or horizontal clip line.
+ * Renders the open/talking mouth sprite 1:1 pixel-locked to the exact cropped coordinates inside
+ * [headFeathered], using a crisp smoothstep crossfade with zero scaling shift so lips and chin
+ * never double or ghost against the idle face.
  */
 private fun DrawScope.drawCrispLipSyncMouth(
     featheredMouth: ImageBitmap,
@@ -477,22 +415,18 @@ private fun DrawScope.drawCrispLipSyncMouth(
     rect: MouthOverlayRect,
     frame: AnimeMouthSync.MouthFrame,
 ) {
-    val crispAlpha = (frame.open * 1.45f).coerceIn(0f, 1f)
-    val boxW = width * (rect.right - rect.left)
-    val boxH = height * (rect.bottom - rect.top)
-    val centerX = left + width * ((rect.left + rect.right) * 0.5f)
-    val topAnchoredY = top + height * rect.top
-
-    // Modulate horizontal lip width ('oo' vs 'aa') and subtle vertical jaw stretch cleanly within feathered oval.
-    val scaledW = boxW * frame.widthMod
-    val scaledH = boxH * (0.95f + 0.12f * frame.jawDropNorm)
-    val dx = (centerX - scaledW * 0.5f).roundToInt()
-    val dy = topAnchoredY.roundToInt()
+    val raw = ((frame.open - 0.05f) / 0.65f).coerceIn(0f, 1f)
+    val crispAlpha = raw * raw * (3f - 2f * raw)
+    if (crispAlpha <= 0.01f) return
+    val dx = (left + width * rect.left).roundToInt()
+    val dy = (top + height * rect.top).roundToInt()
+    val boxW = (width * (rect.right - rect.left)).roundToInt().coerceAtLeast(1)
+    val boxH = (height * (rect.bottom - rect.top)).roundToInt().coerceAtLeast(1)
 
     drawImage(
         image = featheredMouth,
         dstOffset = IntOffset(dx, dy),
-        dstSize = IntSize(scaledW.roundToInt().coerceAtLeast(1), scaledH.roundToInt().coerceAtLeast(1)),
+        dstSize = IntSize(boxW, boxH),
         alpha = crispAlpha,
     )
 }

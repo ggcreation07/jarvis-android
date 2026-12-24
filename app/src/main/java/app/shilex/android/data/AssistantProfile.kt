@@ -41,7 +41,11 @@ data class AssistantVoice(
 
 object AssistantCatalog {
     val maleVoices: List<AssistantVoice> = listOf(
-        AssistantVoice("Puck", AssistantCategory.Male, "Puck", "Energetic & bright"),
+        AssistantVoice("Puck", AssistantCategory.Male, "Puck", "Boy (20) · Energetic & bright"),
+        AssistantVoice("Achird", AssistantCategory.Male, "Achird", "Boy (20) · Friendly & chill"),
+        AssistantVoice("Sadachbia", AssistantCategory.Male, "Sadachbia", "Boy (20) · Lively & upbeat"),
+        AssistantVoice("Zubenelgenubi", AssistantCategory.Male, "Zubenelgenubi", "Boy (20) · Casual & natural"),
+        AssistantVoice("Enceladus", AssistantCategory.Male, "Enceladus", "Boy (20) · Soft & relaxed"),
         AssistantVoice("Charon", AssistantCategory.Male, "Charon", "Calm & steady"),
         AssistantVoice("Fenrir", AssistantCategory.Male, "Fenrir", "Deep & confident"),
         AssistantVoice("Orus", AssistantCategory.Male, "Orus", "Crisp & clear"),
@@ -49,9 +53,13 @@ object AssistantCatalog {
 
     val femaleVoices: List<AssistantVoice> = listOf(
         AssistantVoice("Aoede", AssistantCategory.Female, "Aoede", "Warm & expressive"),
+        AssistantVoice("Leda", AssistantCategory.Female, "Leda", "Girl (20) · Soft & youthful"),
+        AssistantVoice("Zephyr", AssistantCategory.Female, "Zephyr", "Girl (20) · Bright & friendly"),
+        AssistantVoice("Autonoe", AssistantCategory.Female, "Autonoe", "Girl (20) · Bright & playful"),
+        AssistantVoice("Callirrhoe", AssistantCategory.Female, "Callirrhoe", "Girl (20) · Easy-going & sweet"),
+        AssistantVoice("Laomedeia", AssistantCategory.Female, "Laomedeia", "Girl (20) · Upbeat & bubbly"),
+        AssistantVoice("Achernar", AssistantCategory.Female, "Achernar", "Girl (20) · Soft & airy"),
         AssistantVoice("Kore", AssistantCategory.Female, "Kore", "Clear & composed"),
-        AssistantVoice("Leda", AssistantCategory.Female, "Leda", "Soft & natural"),
-        AssistantVoice("Zephyr", AssistantCategory.Female, "Zephyr", "Bright & friendly"),
     )
 
     fun voicesFor(category: AssistantCategory): List<AssistantVoice> = when (category) {

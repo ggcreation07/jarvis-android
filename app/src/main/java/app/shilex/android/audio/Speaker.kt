@@ -3,11 +3,15 @@ package app.shilex.android.audio
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioRouting
 import android.media.AudioTrack
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import app.shilex.android.Diag
+import app.shilex.android.notify.CallAudioBridge
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -139,13 +143,22 @@ class Speaker {
     private var trackRate = 0
     private var trackCallBoost = false
     private var trackPreferredDeviceId: Int? = null
+    private var trackVolume = -1f
+    private var routingListener: AudioRouting.OnRoutingChangedListener? = null
     private var underrunsSeen = 0
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     /** Set true while speaking into a speakerphone call so audio routes via USAGE_MEDIA at max clean volume. */
     @Volatile var callOutputBoost = false
 
+    /** Set true to clamp call-boost AudioTrack volume to 0.72f to prevent speaker clipping/modem AEC gating. */
+    @Volatile var aecSafeVolume = false
+
     /** Optional built-in speaker target on API 28+ so Bluetooth A2DP/wired headsets don't steal call audio. */
     @Volatile var preferredCallDevice: AudioDeviceInfo? = null
+
+    /** Called when AudioTrack resolves or switches its actual routed output device (device type or null). */
+    @Volatile var onRoutedDeviceChanged: ((Int?) -> Unit)? = null
 
     // A 16 kHz copy of everything written to the track, for the echo canceller (TalkOver).
     private val ring = ShortArray(RING)
@@ -300,12 +313,20 @@ class Speaker {
         clearRing()
     }
 
+    private fun detachRoutingListener(target: AudioTrack?) {
+        val listener = routingListener ?: return
+        routingListener = null
+        runCatching { target?.removeOnRoutingChangedListener(listener) }
+    }
+
     private fun releaseTrack() {
+        detachRoutingListener(track)
         runCatching { track?.release() }
         track = null
         trackRate = 0
         trackCallBoost = false
         trackPreferredDeviceId = null
+        trackVolume = -1f
         underrunsSeen = 0
         clearRing()
     }
@@ -313,14 +334,24 @@ class Speaker {
     private fun trackFor(rate: Int): AudioTrack {
         val boost = callOutputBoost
         val targetDevice = if (boost) preferredCallDevice else null
+        val targetVol = when {
+            boost && aecSafeVolume -> AEC_SAFE_CALL_VOLUME
+            boost -> CALL_BOOST_VOLUME
+            else -> VoiceVolume.LEVEL
+        }
         track?.let {
             if (trackRate == rate && trackCallBoost == boost) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && trackPreferredDeviceId != targetDevice?.id) {
                     runCatching { it.setPreferredDevice(targetDevice) }
                     trackPreferredDeviceId = targetDevice?.id
                 }
+                if (trackVolume != targetVol) {
+                    runCatching { it.setVolume(targetVol) }
+                    trackVolume = targetVol
+                }
                 return it
             } else {
+                detachRoutingListener(it)
                 runCatching { it.release() }
             }
         }
@@ -348,8 +379,25 @@ class Speaker {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && targetDevice != null) {
             runCatching { created.setPreferredDevice(targetDevice) }
         }
-        val vol = if (boost) CALL_BOOST_VOLUME else VoiceVolume.LEVEL
-        created.setVolume(vol)
+        created.setVolume(targetVol)
+        val listener = AudioRouting.OnRoutingChangedListener { router ->
+            val devType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                runCatching { (router as? AudioTrack)?.routedDevice?.type ?: router.routedDevice?.type }.getOrNull()
+            } else {
+                null
+            }
+            val label = CallAudioBridge.deviceTypeLabel(devType)
+            if (boost && devType != null && devType != AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                Diag.w("speaker: AudioTrack routed to $label (not BUILTIN_SPEAKER, session=${created.audioSessionId}, vol=$targetVol)")
+            } else {
+                Diag.i("speaker: AudioTrack routed to $label (session=${created.audioSessionId}, usage=${if (boost) "MEDIA" else "ASSISTANT"}, vol=$targetVol)")
+            }
+            onRoutedDeviceChanged?.invoke(devType)
+        }
+        runCatching {
+            created.addOnRoutingChangedListener(listener, mainHandler)
+            routingListener = listener
+        }
         created.play()
         val routedType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             runCatching { created.routedDevice?.type }.getOrNull()
@@ -357,15 +405,19 @@ class Speaker {
             null
         }
         Diag.i(
-            "speaker: track opened (rate=$rate, session=${created.audioSessionId}, boost=$boost, " +
-                "usage=${if (boost) "MEDIA" else "ASSISTANT"}, prefDev=${targetDevice?.type ?: "auto"}, " +
-                "routedDev=${routedType ?: "pending"}, vol=$vol, buf=$bufferSize)",
+            "speaker: track opened (rate=$rate, session=${created.audioSessionId}, boost=$boost, aecSafe=$aecSafeVolume, " +
+                "usage=${if (boost) "MEDIA" else "ASSISTANT"}, prefDev=${CallAudioBridge.deviceTypeLabel(targetDevice?.type)}, " +
+                "routedDev=${routedType?.let(CallAudioBridge::deviceTypeLabel) ?: "pending"}, vol=$targetVol, buf=$bufferSize)",
         )
+        if (routedType != null) {
+            onRoutedDeviceChanged?.invoke(routedType)
+        }
         clearRing()
         track = created
         trackRate = rate
         trackCallBoost = boost
         trackPreferredDeviceId = targetDevice?.id
+        trackVolume = targetVol
         underrunsSeen = 0
         return created
     }
@@ -424,5 +476,7 @@ class Speaker {
         const val BUFFER_SECONDS = 2
         // Slightly below 1.0f (-0.4 dB) prevents DAC/speaker clipping near the mic capsule that triggers modem NLP gating.
         const val CALL_BOOST_VOLUME = 0.95f
+        // Guarded AEC-safe volume reduces near-field acoustic overload so cellular uplink AEC/NS is less likely to gate TTS.
+        const val AEC_SAFE_CALL_VOLUME = 0.72f
     }
 }

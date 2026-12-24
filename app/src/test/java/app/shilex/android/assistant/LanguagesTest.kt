@@ -54,4 +54,18 @@ class LanguagesTest {
         val withoutName = Instructions.build("hinglish", now, userName = "   ")
         assertFalse(withoutName.contains("The user's name is"))
     }
+
+    @Test
+    fun gavthiMarathiIsSupportedInVoiceChat() {
+        assertEquals(Languages.GAVTHI_MARATHI, Languages.normalize("mr-gavthi"))
+        assertEquals(Languages.GAVTHI_MARATHI, Languages.normalize("gavthi"))
+        assertEquals(Languages.GAVTHI_MARATHI, Languages.find("Deshi Marathi"))
+        assertEquals(Languages.GAVTHI_MARATHI, Languages.find("गावठी मराठी"))
+        assertTrue(Languages.choices.take(3).contains(Languages.GAVTHI_MARATHI))
+        assertTrue(Languages.label(Languages.GAVTHI_MARATHI).contains("Deshi Marathi"))
+
+        val instruction = Languages.replyInstruction(Languages.GAVTHI_MARATHI)
+        assertTrue(instruction.contains("Deshi Marathi"))
+        assertTrue(instruction.contains("switch naturally"))
+    }
 }
