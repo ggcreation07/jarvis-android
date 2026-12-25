@@ -1,6 +1,7 @@
 package app.shilex.android.memory
 
 import android.content.Context
+import app.shilex.android.speaker.SpeakerMemoryScope
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -12,11 +13,16 @@ class MemoryStore(context: Context) {
     private val prefs = context.getSharedPreferences("memory", Context.MODE_PRIVATE)
 
     fun notes(): List<Note> = array(NOTES).let { a ->
-        (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { Note(it.optString("t"), it.optLong("at")) } }
+        (0 until a.length()).mapNotNull { i ->
+            a.optJSONObject(i)?.let { Note(it.optString("t"), it.optLong("at"), it.optString("sid", "")) }
+        }
     }
 
-    fun addNote(text: String) {
-        val kept = (notes() + Note(text, System.currentTimeMillis())).takeLast(MemoryRules.MAX_NOTES)
+    fun notesForSpeaker(speakerId: String?, scope: SpeakerMemoryScope): List<Note> =
+        MemoryRules.filterForSpeaker(notes(), speakerId, scope)
+
+    fun addNote(text: String, speakerId: String = "") {
+        val kept = (notes() + Note(text, System.currentTimeMillis(), speakerId)).takeLast(MemoryRules.MAX_NOTES)
         saveNotes(kept)
     }
 
@@ -26,6 +32,27 @@ class MemoryStore(context: Context) {
         val gone = if (query.trim().equals("all", ignoreCase = true)) all else MemoryRules.find(query, all, limit = 1)
         if (gone.isNotEmpty()) saveNotes(all - gone.toSet())
         return gone.size
+    }
+
+    /** Removes notes matching [query] strictly within [speakerId]'s permitted [scope]. */
+    fun forgetForSpeaker(query: String, speakerId: String?, scope: SpeakerMemoryScope): Int {
+        if (scope == SpeakerMemoryScope.NONE) return 0
+        val all = notes()
+        val visible = MemoryRules.filterForSpeaker(all, speakerId, scope)
+        val gone = if (query.trim().equals("all", ignoreCase = true)) {
+            if (speakerId.isNullOrBlank()) visible else visible.filter { it.speakerId == speakerId }
+        } else {
+            MemoryRules.find(query, visible, limit = 1)
+        }
+        if (gone.isNotEmpty()) saveNotes(all - gone.toSet())
+        return gone.size
+    }
+
+    /** Deletes all personal notes and chat highlights tagged exclusively to [speakerId]. */
+    fun deleteSpeakerMemory(speakerId: String) {
+        if (speakerId.isBlank()) return
+        saveNotes(notes().filterNot { it.speakerId == speakerId })
+        saveChatMemoryList(CHAT_HIGHLIGHTS, chatHighlights().filterNot { it.speakerId == speakerId })
     }
 
     fun routines(): List<Routine> {
@@ -89,18 +116,26 @@ class MemoryStore(context: Context) {
         (0 until a.length()).mapNotNull { i ->
             a.optJSONObject(i)?.let { o ->
                 val text = o.optString("t")
-                if (text.isBlank()) null else ChatMemory(text, o.optBoolean("u", true), o.optLong("at"))
+                if (text.isBlank()) null else ChatMemory(text, o.optBoolean("u", true), o.optLong("at"), o.optString("sid", ""))
             }
         }
     }
 
-    fun addChatHighlight(text: String, fromUser: Boolean, atMillis: Long = System.currentTimeMillis()) {
+    fun highlightsForSpeaker(speakerId: String?, scope: SpeakerMemoryScope): List<ChatMemory> =
+        ConversationMemoryRules.filterChatsForSpeaker(chatHighlights(), speakerId, scope)
+
+    fun addChatHighlight(
+        text: String,
+        fromUser: Boolean,
+        atMillis: Long = System.currentTimeMillis(),
+        speakerId: String = "",
+    ) {
         if (!ConversationMemoryRules.isImportantLine(text, fromUser)) return
         val clean = ConversationMemoryRules.cleanLine(text)
         val current = chatHighlights()
-        // Avoid saving the exact same line twice in a row.
-        if (current.takeLast(8).any { it.fromUser == fromUser && it.text.equals(clean, ignoreCase = true) }) return
-        val kept = (current + ChatMemory(clean, fromUser, atMillis)).takeLast(ConversationMemoryRules.MAX_HIGHLIGHTS)
+        // Avoid saving the exact same line twice in a row for the same speaker.
+        if (current.takeLast(8).any { it.fromUser == fromUser && it.speakerId == speakerId && it.text.equals(clean, ignoreCase = true) }) return
+        val kept = (current + ChatMemory(clean, fromUser, atMillis, speakerId)).takeLast(ConversationMemoryRules.MAX_HIGHLIGHTS)
         saveChatMemoryList(CHAT_HIGHLIGHTS, kept)
     }
 
@@ -110,7 +145,7 @@ class MemoryStore(context: Context) {
         (0 until a.length()).mapNotNull { i ->
             a.optJSONObject(i)?.let { o ->
                 val text = o.optString("t")
-                if (text.isBlank()) null else ChatMemory(text, o.optBoolean("u", true), o.optLong("at"))
+                if (text.isBlank()) null else ChatMemory(text, o.optBoolean("u", true), o.optLong("at"), o.optString("sid", ""))
             }
         }
     }
@@ -136,7 +171,13 @@ class MemoryStore(context: Context) {
 
     private fun saveNotes(notes: List<Note>) = prefs.edit().putString(
         NOTES,
-        JSONArray(notes.map { JSONObject().put("t", it.text).put("at", it.atMillis) }).toString(),
+        JSONArray(
+            notes.map {
+                JSONObject().put("t", it.text).put("at", it.atMillis).apply {
+                    if (it.speakerId.isNotEmpty()) put("sid", it.speakerId)
+                }
+            },
+        ).toString(),
     ).apply()
 
     private fun saveBusyCalls(calls: List<CallMemory>) = prefs.edit().putString(
@@ -157,7 +198,13 @@ class MemoryStore(context: Context) {
 
     private fun saveChatMemoryList(key: String, items: List<ChatMemory>) = prefs.edit().putString(
         key,
-        JSONArray(items.map { JSONObject().put("t", it.text).put("u", it.fromUser).put("at", it.atMillis) }).toString(),
+        JSONArray(
+            items.map {
+                JSONObject().put("t", it.text).put("u", it.fromUser).put("at", it.atMillis).apply {
+                    if (it.speakerId.isNotEmpty()) put("sid", it.speakerId)
+                }
+            },
+        ).toString(),
     ).apply()
 
     private fun writeRoutines(routines: List<Routine>) = prefs.edit().putString(

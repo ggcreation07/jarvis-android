@@ -221,6 +221,11 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("busy_aec_safe_mode", false)
         set(value) = prefs.edit().putBoolean("busy_aec_safe_mode", value).apply()
 
+    /** Universal on-device speaker identification & per-speaker personalization. */
+    var speakerRecognitionEnabled: Boolean
+        get() = prefs.getBoolean("speaker_recognition_enabled", true)
+        set(value) = prefs.edit().putBoolean("speaker_recognition_enabled", value).apply()
+
     /** Calls [onChange] after any setting changes, from any screen or the notification. */
     fun watch(onChange: () -> Unit): SharedPreferences.OnSharedPreferenceChangeListener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> onChange() }

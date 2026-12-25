@@ -17,6 +17,8 @@ import app.shilex.android.wake.WakePhrase
 import app.shilex.android.data.Settings
 import app.shilex.android.learn.Habits
 import app.shilex.android.orb.FloatingOrb
+import app.shilex.android.speaker.SpeakerRecognitionCoordinator
+import app.shilex.android.speaker.SpeakerReplyFormatter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,6 +42,7 @@ class LocalTurn private constructor(private val context: Context) {
     private val offline = OfflineSpeech.get(context)
     private val listener = CommandListener(context, Events())
     private val voice = ReplyVoice(context, main) { afterSpeech() }
+    private val speakerRecognition = SpeakerRecognitionCoordinator.get(context)
     private var heardAt = 0L
     private var heardFrom = 0L
     // After "Hey Jarvis" commands follow one another until the silence interval runs out ([ListenWindow]).
@@ -259,7 +262,20 @@ class LocalTurn private constructor(private val context: Context) {
             return reply(LocalResult(msg))
         }
         personal.before(texts)?.let { return reply(LocalResult(it)) }
-        briefer.request(texts)?.let { return speakBriefing(it) }
+        briefer.request(texts)?.let { plan ->
+            val match = speakerRecognition.activeMatch.value
+            if (speakerRecognition.isEnabled() && speakerRecognition.profiles.value.isNotEmpty() && match?.isPrivacyLocked == true) {
+                val guarded = SpeakerReplyFormatter.personalizeLocalReply(
+                    rawReply = "No saved briefing read.",
+                    match = match,
+                    recognitionEnabled = true,
+                    enrolledCount = speakerRecognition.profiles.value.size,
+                    isPersonalQuery = true,
+                )
+                return reply(LocalResult(guarded))
+            }
+            return speakBriefing(plan)
+        }
         _phase.value = LocalPhase.Doing
         ControlSession.touch()
         val locked = LockedUse.locked(context)
@@ -349,7 +365,8 @@ class LocalTurn private constructor(private val context: Context) {
         _phase.value = LocalPhase.Speaking
         NoisyGuard.watch(context) { voice.stop() } // headphones unplugged: pause, don't go on aloud
         val briefed = app.shilex.android.notify.Briefed.get(context)
-        if (!voice.parts(plan.parts) { i -> plan.delivers.getOrNull(i)?.takeIf { it.isNotEmpty() }?.let(briefed::mark) }) finish()
+        val rate = SpeakerReplyFormatter.speechRateFor(speakerRecognition.activeMatch.value)
+        if (!voice.parts(plan.parts, speechRate = rate) { i -> plan.delivers.getOrNull(i)?.takeIf { it.isNotEmpty() }?.let(briefed::mark) }) finish()
     }
 
     private fun runSteps(commands: List<LocalCommand>) {
@@ -377,11 +394,19 @@ class LocalTurn private constructor(private val context: Context) {
 
     /** Speaks the reply, then listens for the next command ([listenAgain] decides if the window stays open). */
     private fun reply(result: LocalResult) {
-        if (typedTurn && result.reply.isNotBlank()) {
-            VoiceSession.get(context).recordChatLine(fromUser = false, text = result.reply)
+        val match = speakerRecognition.activeMatch.value
+        val formatted = SpeakerReplyFormatter.personalizeLocalReply(
+            rawReply = result.reply,
+            match = match,
+            recognitionEnabled = speakerRecognition.isEnabled(),
+            enrolledCount = speakerRecognition.profiles.value.size,
+            isPersonalQuery = false,
+        )
+        if (typedTurn && formatted.isNotBlank()) {
+            VoiceSession.get(context).recordChatLine(fromUser = false, text = formatted)
         }
         afterSpeech = ::listenAgain
-        if (result.reply.isEmpty()) main.postDelayed({ afterSpeech() }, SETTLE_MS) else say(result.reply)
+        if (formatted.isEmpty()) main.postDelayed({ afterSpeech() }, SETTLE_MS) else say(formatted, SpeakerReplyFormatter.speechRateFor(match))
     }
 
     private fun handOff(text: String?) {
@@ -422,9 +447,9 @@ class LocalTurn private constructor(private val context: Context) {
         voice.warmUp()
     }
 
-    private fun say(reply: String) {
+    private fun say(reply: String, speechRate: Float = 1.0f) {
         _phase.value = LocalPhase.Speaking
-        if (!voice.reply(reply)) {
+        if (!voice.reply(reply, speechRate)) {
             Diag.w("local: no voice for the reply")
             finish()
         }

@@ -91,6 +91,7 @@ class OfflineSpeech private constructor(private val context: Context) {
             record.release()
             throw it
         }
+        val speakerCoordinator = app.shilex.android.speaker.SpeakerRecognitionCoordinator.get(context)
         return Recognizer(loaded, rate.toFloat()).use { recognizer ->
             recognizer.setMaxAlternatives(3)
             val chunk = ShortArray(CHUNK)
@@ -102,6 +103,7 @@ class OfflineSpeech private constructor(private val context: Context) {
                 while (true) {
                     val read = record.read(chunk, 0, chunk.size)
                     if (read <= 0) break
+                    speakerCoordinator.processPcmShorts(chunk, read)
                     val now = SystemClock.elapsedRealtime()
                     val ended = recognizer.acceptWaveForm(chunk, read)
                     if (ended) {
@@ -127,6 +129,7 @@ class OfflineSpeech private constructor(private val context: Context) {
                 runCatching { record.stop() }
                 effects.forEach { e -> runCatching { e.release() } }
                 record.release()
+                speakerCoordinator.finishOfflineUtterance()
             }
             val tail = alternatives(recognizer.finalResult)
             if (tail.isNotEmpty()) segments += tail

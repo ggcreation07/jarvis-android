@@ -1,5 +1,6 @@
 package app.shilex.android.memory
 
+import app.shilex.android.speaker.SpeakerMemoryScope
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -23,6 +24,7 @@ data class ChatMemory(
     val text: String,
     val fromUser: Boolean,
     val atMillis: Long,
+    val speakerId: String = "",
 )
 
 /**
@@ -124,6 +126,21 @@ object ConversationMemoryRules {
             .map { it.first }
     }
 
+    /** Chat highlights permitted for [speakerId] under [scope]. */
+    fun filterChatsForSpeaker(
+        highlights: List<ChatMemory>,
+        speakerId: String?,
+        scope: SpeakerMemoryScope,
+    ): List<ChatMemory> = when (scope) {
+        SpeakerMemoryScope.NONE -> emptyList()
+        SpeakerMemoryScope.PERSONAL_ONLY -> if (speakerId.isNullOrBlank()) emptyList() else highlights.filter { it.speakerId == speakerId }
+        SpeakerMemoryScope.PERSONAL_AND_SHARED -> if (speakerId.isNullOrBlank()) {
+            highlights.filter { it.speakerId.isEmpty() }
+        } else {
+            highlights.filter { it.speakerId == speakerId || it.speakerId.isEmpty() }
+        }
+    }
+
     /** Builds a compact persistent memory snapshot for the assistant's system prompt (unlocked phone only). */
     fun buildPromptContext(
         notes: List<Note>,
@@ -165,6 +182,21 @@ object ConversationMemoryRules {
         }
 
         return parts.joinToString("\n\n")
+    }
+
+    /** Builds a strictly speaker-scoped prompt snapshot (withholds all notes/calls when privacy-guarded). */
+    fun buildScopedPromptContext(
+        notes: List<Note>,
+        calls: List<CallMemory>,
+        highlights: List<ChatMemory>,
+        speakerId: String?,
+        scope: SpeakerMemoryScope,
+        includeCalls: Boolean = false,
+    ): String {
+        val scopedNotes = MemoryRules.filterForSpeaker(notes, speakerId, scope)
+        val scopedChats = filterChatsForSpeaker(highlights, speakerId, scope)
+        val scopedCalls = if (includeCalls && scope != SpeakerMemoryScope.NONE) calls else emptyList()
+        return buildPromptContext(scopedNotes, scopedCalls, scopedChats)
     }
 
     /** Formats a brief relay note for unseen busy calls when the user reactivates Jarvis. */

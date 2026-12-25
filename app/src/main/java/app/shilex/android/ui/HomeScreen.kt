@@ -232,7 +232,7 @@ fun HomeScreen(
                     now.hint,
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (problem) Warning else Muted,
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = if (hasChat) 8.dp else 16.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = if (hasChat) 10.dp else 16.dp),
                 )
             }
             recentTask?.let { TaskCard(it, Modifier.padding(bottom = 8.dp)) }

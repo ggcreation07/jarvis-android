@@ -5,6 +5,9 @@ import app.shilex.android.memory.ConversationMemoryRules
 import app.shilex.android.memory.MemoryRules
 import app.shilex.android.memory.MemoryStore
 import app.shilex.android.memory.Routine
+import app.shilex.android.speaker.RecognitionStatus
+import app.shilex.android.speaker.SpeakerMemoryScope
+import app.shilex.android.speaker.SpeakerRecognitionCoordinator
 import org.json.JSONObject
 import java.time.Instant
 import java.time.ZoneId
@@ -17,6 +20,50 @@ import java.time.format.DateTimeFormatter
  */
 object MemoryTools {
     fun all(): List<PhoneTool> = listOf(Remember, Recall, Forget, RoutineSave, RoutineRun)
+
+    private data class ActiveSpeakerPolicy(
+        val speakerId: String?,
+        val speakerName: String?,
+        val scope: SpeakerMemoryScope,
+        val privacyLocked: Boolean,
+    )
+
+    private fun activePolicy(host: ToolHost): ActiveSpeakerPolicy {
+        val coord = SpeakerRecognitionCoordinator.get(host.context)
+        val enrolled = coord.profiles.value
+        if (!coord.isEnabled() || enrolled.isEmpty()) {
+            return ActiveSpeakerPolicy(
+                speakerId = "",
+                speakerName = null,
+                scope = SpeakerMemoryScope.PERSONAL_AND_SHARED,
+                privacyLocked = false,
+            )
+        }
+        val match = coord.activeMatch.value
+        return when (match?.status) {
+            RecognitionStatus.IDENTIFIED -> {
+                val profile = match.speaker
+                ActiveSpeakerPolicy(
+                    speakerId = profile?.id,
+                    speakerName = profile?.displayName,
+                    scope = profile?.memoryScope ?: SpeakerMemoryScope.PERSONAL_ONLY,
+                    privacyLocked = false,
+                )
+            }
+            RecognitionStatus.DISABLED, RecognitionStatus.NO_PROFILES -> ActiveSpeakerPolicy(
+                speakerId = "",
+                speakerName = null,
+                scope = SpeakerMemoryScope.PERSONAL_AND_SHARED,
+                privacyLocked = false,
+            )
+            else -> ActiveSpeakerPolicy(
+                speakerId = null,
+                speakerName = null,
+                scope = SpeakerMemoryScope.NONE,
+                privacyLocked = true,
+            )
+        }
+    }
 
     private object Remember : PhoneTool {
         override val name = "remember"
@@ -32,9 +79,22 @@ object MemoryTools {
             if (MemoryRules.looksSecret(note)) {
                 return Results.failed("secret", "That looks like a password, PIN, code or card number. Say it isn't kept, for the user's safety.")
             }
-            MemoryStore(host.context).addNote(note)
-            Diag.i("memory: note saved")
-            return Results.done("Remembered on this phone.")
+            val policy = activePolicy(host)
+            if (policy.privacyLocked) {
+                return Results.failed(
+                    "speaker_unknown",
+                    "Speaker is not verified yet. Never guess — politely ask who is speaking before saving a personal note.",
+                )
+            }
+            if (policy.scope == SpeakerMemoryScope.NONE) {
+                return Results.failed(
+                    "memory_disabled",
+                    "Memory is turned off for ${policy.speakerName ?: "this speaker"}. Say you didn't save it per their settings.",
+                )
+            }
+            MemoryStore(host.context).addNote(note, speakerId = policy.speakerId.orEmpty())
+            Diag.i("memory: note saved (speaker=${policy.speakerName ?: "default"})")
+            return Results.done("Remembered on this phone for ${policy.speakerName ?: "you"}.")
         }
     }
 
@@ -48,12 +108,22 @@ object MemoryTools {
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
+            val policy = activePolicy(host)
+            if (policy.privacyLocked) {
+                return Results.failed(
+                    "speaker_unknown",
+                    "Current speaker is unverified/unknown. Do NOT reveal saved personal notes or call history; ask who is speaking.",
+                )
+            }
+            if (policy.scope == SpeakerMemoryScope.NONE) {
+                return Results.done("Memory access is disabled for ${policy.speakerName ?: "this profile"}.")
+            }
             val query = args.text("query")
             val store = MemoryStore(host.context)
             val zone = ZoneId.systemDefault()
-            val notes = MemoryRules.find(query, store.notes())
+            val notes = MemoryRules.find(query, store.notesForSpeaker(policy.speakerId, policy.scope))
             val calls = ConversationMemoryRules.findCalls(query, store.busyCalls())
-            val chats = ConversationMemoryRules.findChats(query, store.chatHighlights())
+            val chats = ConversationMemoryRules.findChats(query, store.highlightsForSpeaker(policy.speakerId, policy.scope))
             if (calls.any { !it.seenByOwner }) {
                 store.markBusyCallsSeen()
             }
@@ -93,7 +163,14 @@ object MemoryTools {
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
-            val gone = MemoryStore(host.context).forget(args.text("query"))
+            val policy = activePolicy(host)
+            if (policy.privacyLocked) {
+                return Results.failed(
+                    "speaker_unknown",
+                    "Speaker is not verified. Ask who is speaking before deleting saved notes.",
+                )
+            }
+            val gone = MemoryStore(host.context).forgetForSpeaker(args.text("query"), policy.speakerId, policy.scope)
             return if (gone == 0) Results.done("No note matched; nothing deleted.") else Results.done("Deleted $gone note(s).")
         }
     }

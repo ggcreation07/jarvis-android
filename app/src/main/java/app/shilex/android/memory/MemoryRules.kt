@@ -1,7 +1,9 @@
 package app.shilex.android.memory
 
-/** Something the user asked JARVIS to remember. */
-data class Note(val text: String, val atMillis: Long)
+import app.shilex.android.speaker.SpeakerMemoryScope
+
+/** Something the user asked JARVIS to remember (optionally scoped to an enrolled speaker ID). */
+data class Note(val text: String, val atMillis: Long, val speakerId: String = "")
 
 /** A named list of plain-language steps ("Good morning"), run with the normal tools and approvals. */
 data class Routine(val name: String, val steps: List<String>)
@@ -28,6 +30,17 @@ object MemoryRules {
     const val MAX_STEPS = 10
 
     fun looksSecret(text: String) = SECRET_WORDS.containsMatchIn(text) || CARD.containsMatchIn(text)
+
+    /** Notes permitted for [speakerId] under [scope]. Blank speakerId notes are shared household notes. */
+    fun filterForSpeaker(notes: List<Note>, speakerId: String?, scope: SpeakerMemoryScope): List<Note> = when (scope) {
+        SpeakerMemoryScope.NONE -> emptyList()
+        SpeakerMemoryScope.PERSONAL_ONLY -> if (speakerId.isNullOrBlank()) emptyList() else notes.filter { it.speakerId == speakerId }
+        SpeakerMemoryScope.PERSONAL_AND_SHARED -> if (speakerId.isNullOrBlank()) {
+            notes.filter { it.speakerId.isEmpty() }
+        } else {
+            notes.filter { it.speakerId == speakerId || it.speakerId.isEmpty() }
+        }
+    }
 
     /** Notes that share words with [query], best first; all notes (newest first) for an empty query. */
     fun find(query: String, notes: List<Note>, limit: Int = 5): List<Note> {

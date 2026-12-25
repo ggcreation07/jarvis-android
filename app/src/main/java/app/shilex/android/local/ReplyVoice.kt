@@ -76,9 +76,10 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
     }
 
     /** Speaks a turn's reply; false if the voice isn't ready (nothing is spoken then). */
-    fun reply(text: String): Boolean {
+    fun reply(text: String, speechRate: Float = 1.0f): Boolean {
         val voice = tts?.takeIf { ready } ?: return false
         applyCategoryVoice(voice)
+        runCatching { voice.setSpeechRate(speechRate.coerceIn(0.85f, 1.15f)) }
         voice.speak(text, TextToSpeech.QUEUE_FLUSH, VoiceVolume.ttsParams(), REPLY)
         return true
     }
@@ -87,10 +88,11 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
      * Speaks [parts] one after another as one reply; [done] gets each part's index once that part
      * was spoken to the end (a stopped or failed part is never reported). False if not ready.
      */
-    fun parts(parts: List<String>, done: (Int) -> Unit): Boolean {
+    fun parts(parts: List<String>, speechRate: Float = 1.0f, done: (Int) -> Unit): Boolean {
         val voice = tts?.takeIf { ready } ?: return false
-        if (parts.isEmpty()) return reply("")
+        if (parts.isEmpty()) return reply("", speechRate)
         applyCategoryVoice(voice)
+        runCatching { voice.setSpeechRate(speechRate.coerceIn(0.85f, 1.15f)) }
         partDone = done
         lastPart = parts.lastIndex
         parts.forEachIndexed { i, text ->

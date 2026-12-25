@@ -36,6 +36,11 @@ import app.shilex.android.memory.MemoryStore
 import app.shilex.android.notify.BusyCallManager
 import app.shilex.android.notify.CallAudioBridge
 import app.shilex.android.orb.FloatingOrb
+import app.shilex.android.speaker.RecognitionStatus
+import app.shilex.android.speaker.SpeakerContextBuilder
+import app.shilex.android.speaker.SpeakerMatchResult
+import app.shilex.android.speaker.SpeakerMemoryScope
+import app.shilex.android.speaker.SpeakerRecognitionCoordinator
 import app.shilex.android.task.TaskTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -85,6 +90,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     private val talkOver = TalkOver(speaker)
     private val transcript = Transcript()
     private val memory = MemoryStore(app)
+    private val speakerRecognition = SpeakerRecognitionCoordinator.get(app)
     private val screenShare = ScreenShare(
         context = app,
         scope = scope,
@@ -111,6 +117,8 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     private val _state = MutableStateFlow(UiState(hasKey = vault.read(KeyVault.GEMINI_KEY) != null))
     val state: StateFlow<UiState> = _state.asStateFlow()
 
+    val activeSpeaker: StateFlow<SpeakerMatchResult?> = speakerRecognition.activeMatch
+
     init {
         speaker.onRoutedDeviceChanged = { devType ->
             if (busyCallActive) {
@@ -118,10 +126,18 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             }
         }
         BusyCallManager.hydrate(app)
+        speakerRecognition.refreshIdleStatus()
         val savedLines = runCatching { memory.recentTranscript() }.getOrDefault(emptyList())
         if (savedLines.isNotEmpty()) {
+            val profileNames = speakerRecognition.profiles.value.associate { it.id to it.displayName }
             savedLines.forEach { saved ->
-                transcript.add(fromUser = saved.fromUser, saved.text)
+                val label = saved.speakerId.takeIf { it.isNotEmpty() }?.let { profileNames[it] }
+                transcript.add(
+                    fromUser = saved.fromUser,
+                    piece = saved.text,
+                    speakerId = saved.speakerId.ifEmpty { null },
+                    speakerLabel = label,
+                )
                 transcript.endTurn()
             }
             _state.update { it.copy(lines = transcript.snapshot()) }
@@ -228,6 +244,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         reconnectJob?.cancel()
         micRetryJob?.cancel()
         resetTurnLog()
+        speakerRecognition.resetSession()
         musicAsked = false
         Diag.i("session: start (useMic=$useMic, headphones=${headphonesConnected(app)})")
         talkOver.reset(newConversation = true)
@@ -373,6 +390,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         speaker.flush()
         transcript.endTurn()
         persistConversationMemory()
+        speakerRecognition.resetSession()
         VoiceService.stop(app)
         _state.update { it.copy(phase = Phase.Off, micActive = false) }
         _level.value = 0f
@@ -483,15 +501,18 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         val clean = text.trim()
         if (clean.isEmpty()) return
         lastActivity = SystemClock.elapsedRealtime()
+        val tag = activeSpeakerTag(fromUser)
         transcript.endTurn()
-        val updated = transcript.add(fromUser = fromUser, clean)
+        val updated = transcript.add(fromUser = fromUser, clean, speakerId = tag.first, speakerLabel = tag.second)
         transcript.endTurn()
         _state.update { it.copy(lines = updated) }
-        if (!busyCallActive) {
+        if (!busyCallActive && canSaveSpeakerMemory(tag.first)) {
             runCatching {
-                memory.addChatHighlight(clean, fromUser = fromUser)
+                memory.addChatHighlight(clean, fromUser = fromUser, speakerId = tag.first.orEmpty())
                 saveTranscriptSnapshot(updated)
             }
+        } else if (!busyCallActive) {
+            runCatching { saveTranscriptSnapshot(updated) }
         }
     }
 
@@ -508,14 +529,31 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         runCatching {
             saveTranscriptSnapshot(lines)
             lines.takeLast(10).forEach { line ->
-                memory.addChatHighlight(line.text, fromUser = line.fromUser)
+                if (canSaveSpeakerMemory(line.speakerId)) {
+                    memory.addChatHighlight(line.text, fromUser = line.fromUser, speakerId = line.speakerId.orEmpty())
+                }
             }
         }
     }
 
     private fun saveTranscriptSnapshot(lines: List<Line>) {
         val nowMs = System.currentTimeMillis()
-        memory.saveRecentTranscript(lines.map { ChatMemory(it.text, it.fromUser, nowMs) })
+        memory.saveRecentTranscript(lines.map { ChatMemory(it.text, it.fromUser, nowMs, it.speakerId.orEmpty()) })
+    }
+
+    private fun activeSpeakerTag(fromUser: Boolean): Pair<String?, String?> {
+        if (!fromUser || busyCallActive || !speakerRecognition.isEnabled() || speakerRecognition.profiles.value.isEmpty()) {
+            return null to null
+        }
+        val match = speakerRecognition.activeMatch.value ?: return null to null
+        return match.activeSpeakerId to match.tagLabel
+    }
+
+    private fun canSaveSpeakerMemory(lineSpeakerId: String?): Boolean {
+        if (!speakerRecognition.isEnabled() || speakerRecognition.profiles.value.isEmpty()) return true
+        val sid = lineSpeakerId ?: speakerRecognition.activeMatch.value?.activeSpeakerId ?: return false
+        val profile = speakerRecognition.profiles.value.firstOrNull { it.id == sid } ?: return false
+        return profile.memoryScope != SpeakerMemoryScope.NONE
     }
 
     /** The user answered a tool's permission request; tell the model so it can carry on. */
@@ -572,10 +610,31 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         val systemInstruction = if (busyCallActive && busyCallInstruction != null) {
             busyCallInstruction!!
         } else {
-            val memoryContext = if (runCatching { LockedUse.locked(app) }.getOrDefault(false)) {
-                ""
-            } else {
-                ConversationMemoryRules.buildPromptContext(
+            val match = speakerRecognition.activeMatch.value
+            val enrolledCount = speakerRecognition.profiles.value.size
+            val recOn = speakerRecognition.isEnabled()
+            val phoneLocked = runCatching { LockedUse.locked(app) }.getOrDefault(false)
+            val otherOrUnknownActive = recOn && match != null && !match.isPrimarySpeaker &&
+                match.status != RecognitionStatus.NO_PROFILES && match.status != RecognitionStatus.DISABLED
+            val memoryContext = when {
+                phoneLocked -> ""
+                recOn && enrolledCount > 0 && match != null -> {
+                    val active = match.takeIf { it.status == RecognitionStatus.IDENTIFIED }?.speaker
+                    if (active != null && active.memoryScope != SpeakerMemoryScope.NONE) {
+                        ConversationMemoryRules.buildScopedPromptContext(
+                            notes = memory.notes(),
+                            calls = memory.busyCalls(),
+                            highlights = memory.chatHighlights(),
+                            speakerId = active.id,
+                            scope = active.memoryScope,
+                            includeCalls = true,
+                        )
+                    } else {
+                        // Unknown / uncertain voice: withhold personal notes
+                        ""
+                    }
+                }
+                else -> ConversationMemoryRules.buildPromptContext(
                     notes = memory.notes(),
                     calls = memory.busyCalls(),
                     highlights = memory.chatHighlights(),
@@ -584,12 +643,13 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             Instructions.build(
                 replyLanguage = settings.replyLanguage,
                 now = java.time.ZonedDateTime.now(),
-                habits = if (settings.learning) Habits.get(app).summaryUnlessLocked(app, java.time.LocalTime.now().hour) else "",
-                userName = settings.userName,
+                habits = if (settings.learning && !otherOrUnknownActive) Habits.get(app).summaryUnlessLocked(app, java.time.LocalTime.now().hour) else "",
+                userName = if (otherOrUnknownActive) "" else settings.userName,
                 assistantName = settings.assistantName,
                 assistantCategory = settings.assistantCategory,
                 memoryContext = memoryContext,
-                isDeveloper = settings.isDeveloperVerified,
+                isDeveloper = settings.isDeveloperVerified && !otherOrUnknownActive,
+                speakerContext = SpeakerContextBuilder.buildPromptSection(match, enrolledCount, recOn),
             )
         }
         val setup = LiveProtocol.Setup(
@@ -667,11 +727,22 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 heardUser = true
                 if (busyCallActive) {
                     BusyCallManager.recordSpokenLine(fromCaller = true, event.text)
+                    _state.update { it.copy(lines = transcript.add(fromUser = true, event.text)) }
                 } else {
                     tools.userSpoke(event.text)
                     maybeToggleScreenShare(event.text, announce = true)
+                    val tag = activeSpeakerTag(fromUser = true)
+                    _state.update {
+                        it.copy(
+                            lines = transcript.add(
+                                fromUser = true,
+                                piece = event.text,
+                                speakerId = tag.first,
+                                speakerLabel = tag.second,
+                            ),
+                        )
+                    }
                 }
-                _state.update { it.copy(lines = transcript.add(fromUser = true, event.text)) }
             }
             is LiveEvent.AssistantText -> if (!droppingReply) {
                 lastActivity = SystemClock.elapsedRealtime()
@@ -798,6 +869,35 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             val now = SystemClock.elapsedRealtime()
             voiceAt = now
             lastActivity = now
+        }
+        // Always run on-device acoustic speaker identification locally, even offline or before socketReady.
+        if (!busyCallActive) {
+            speakerRecognition.processPcmBytes(pcm)?.let { match ->
+                _state.update {
+                    it.copy(lines = transcript.retagOpenUserLine(match.activeSpeakerId, match.tagLabel))
+                }
+                if (socketReady) {
+                    val snapshot = if (
+                        match.status == RecognitionStatus.IDENTIFIED &&
+                        match.speaker != null &&
+                        match.speaker.memoryScope != SpeakerMemoryScope.NONE &&
+                        !runCatching { LockedUse.locked(app) }.getOrDefault(false)
+                    ) {
+                        ConversationMemoryRules.buildScopedPromptContext(
+                            notes = memory.notes(),
+                            calls = memory.busyCalls(),
+                            highlights = memory.chatHighlights(),
+                            speakerId = match.speaker.id,
+                            scope = match.speaker.memoryScope,
+                            includeCalls = true,
+                        )
+                    } else {
+                        ""
+                    }
+                    val note = SpeakerContextBuilder.speakerSwitchNote(match, snapshot)
+                    if (note.isNotBlank()) client.send(LiveProtocol.appNoteMessage(note))
+                }
+            }
         }
         if (!socketReady) {
             synchronized(preRollLock) {
