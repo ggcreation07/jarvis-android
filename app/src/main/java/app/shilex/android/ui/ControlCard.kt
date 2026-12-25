@@ -3,9 +3,7 @@ package app.shilex.android.ui
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.media.AudioManager
-import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
@@ -14,7 +12,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,9 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import app.shilex.android.Branding
-import app.shilex.android.assistant.VoiceSession
 import app.shilex.android.control.ControlService
-import app.shilex.android.local.LocalTurn
 
 private enum class ControlState { Running, Stuck, Off }
 
@@ -52,18 +47,35 @@ fun ControlCard(modifier: Modifier = Modifier, showWhenOn: Boolean = false) {
     val context = LocalContext.current
     var status by remember { mutableStateOf(controlState(context)) }
     var inPhoneCall by remember { mutableStateOf(isPhoneCallActive(context)) }
+    var batteryExempt by remember { mutableStateOf(app.shilex.android.permissions.PermissionManager.isBatteryUnrestricted(context)) }
+    var autoRevokeExempt by remember { mutableStateOf(app.shilex.android.permissions.PermissionManager.isAutoRevokeExempt(context)) }
     LifecycleResumeEffect(Unit) {
         status = controlState(context)
         inPhoneCall = isPhoneCallActive(context)
+        batteryExempt = app.shilex.android.permissions.PermissionManager.isBatteryUnrestricted(context)
+        autoRevokeExempt = app.shilex.android.permissions.PermissionManager.isAutoRevokeExempt(context)
         onPauseOrDispose { }
     }
     if (status == ControlState.Running) {
         if (showWhenOn) {
-            InfoRow("Accessibility", "On & connected. Send, call, delete and pay still wait for your Allow.") {
-                TextButton(
-                    modifier = Modifier.testTag("accessibility_open_button"),
-                    onClick = { openSafely(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
-                ) { Text("Open") }
+            Column(modifier.fillMaxWidth()) {
+                InfoRow("Accessibility", "On & connected. Send, call, delete and pay still wait for your Allow.") {
+                    TextButton(
+                        modifier = Modifier.testTag("accessibility_open_button"),
+                        onClick = { app.shilex.android.permissions.PermissionManager.openAccessibilitySettings(context) },
+                    ) { Text("Open") }
+                }
+                if (!autoRevokeExempt) {
+                    InfoRow(
+                        "Keep Accessibility from auto-turning off",
+                        "Battery is ${if (batteryExempt) "Unrestricted" else "Restricted"}, and \"Pause app activity if unused\" is still ON — Android can turn Accessibility off when idle.",
+                    ) {
+                        TextButton(
+                            modifier = Modifier.testTag("accessibility_unused_pause_button"),
+                            onClick = { app.shilex.android.permissions.PermissionManager.openAutoRevokeSettings(context) },
+                        ) { Text("Turn off") }
+                    }
+                }
             }
         }
         return
@@ -78,8 +90,10 @@ fun ControlCard(modifier: Modifier = Modifier, showWhenOn: Boolean = false) {
         ) {
             Text("Accessibility is stuck (Not working)", color = Warning, fontSize = 15.sp)
             Text(
-                "The switch is ON, but Android/Vivo stopped ${Branding.ASSISTANT_NAME}'s accessibility service. " +
-                    "To reset it: tap App info → Force stop → Battery → Unrestricted → then open Accessibility and turn it back ON.",
+                "The switch is ON, but Android/OEM stopped ${Branding.ASSISTANT_NAME}'s accessibility service. " +
+                    "To reset it: App info → Force stop → Battery → Unrestricted" +
+                    (if (!autoRevokeExempt) " → Turn OFF \"Pause app activity if unused\"" else "") +
+                    " → then reopen Accessibility and switch it back ON.",
                 color = Muted,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(vertical = 6.dp),
@@ -90,20 +104,22 @@ fun ControlCard(modifier: Modifier = Modifier, showWhenOn: Boolean = false) {
             ) {
                 Button(
                     modifier = Modifier.testTag("accessibility_fix_app_info_button"),
-                    onClick = {
-                        openSafely(
-                            context,
-                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)),
-                        )
-                    },
+                    onClick = { app.shilex.android.permissions.PermissionManager.openAppInfo(context) },
                 ) { Text("App info") }
-                OutlinedButton(
-                    modifier = Modifier.testTag("accessibility_fix_battery_button"),
-                    onClick = { openBatterySettings(context) },
-                ) { Text("Battery") }
+                if (!autoRevokeExempt) {
+                    OutlinedButton(
+                        modifier = Modifier.testTag("accessibility_fix_unused_pause_button"),
+                        onClick = { app.shilex.android.permissions.PermissionManager.openAutoRevokeSettings(context) },
+                    ) { Text("Unused-pause") }
+                } else {
+                    OutlinedButton(
+                        modifier = Modifier.testTag("accessibility_fix_battery_button"),
+                        onClick = { app.shilex.android.permissions.PermissionManager.openBatteryOptimizationSettings(context) },
+                    ) { Text("Battery") }
+                }
                 TextButton(
                     modifier = Modifier.testTag("accessibility_fix_open_button"),
-                    onClick = { openSafely(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                    onClick = { app.shilex.android.permissions.PermissionManager.openAccessibilitySettings(context) },
                 ) { Text("Accessibility") }
             }
         }
@@ -148,54 +164,49 @@ fun ControlCard(modifier: Modifier = Modifier, showWhenOn: Boolean = false) {
                 modifier = Modifier.padding(bottom = 6.dp),
             )
         }
-        Row {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             Button(
                 modifier = Modifier.testTag("accessibility_turn_on_button"),
-                onClick = { openSafely(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                onClick = { app.shilex.android.permissions.PermissionManager.openAccessibilitySettings(context) },
             ) { Text("Turn on") }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !autoRevokeExempt) {
+                OutlinedButton(
+                    modifier = Modifier.testTag("accessibility_unused_pause_off_button"),
+                    onClick = { app.shilex.android.permissions.PermissionManager.openAutoRevokeSettings(context) },
+                ) { Text("Turn off unused-pause") }
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 // Sideloaded apps: Android greys the switch out until "Allow restricted settings".
                 TextButton(
                     modifier = Modifier.testTag("accessibility_restricted_button"),
-                    onClick = {
-                        openSafely(
-                            context,
-                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)),
-                        )
-                    },
+                    onClick = { app.shilex.android.permissions.PermissionManager.openAppInfo(context) },
                 ) { Text("Switch greyed out?", color = Muted) }
             }
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            Text(
-                "If the switch is grey: App info → ⋮ (top right) → Allow restricted settings, then try again.\n" +
-                    "If Android says \"Can't complete action during call\": stop ${Branding.ASSISTANT_NAME}'s mic or end any call first (Turn on pauses the mic automatically).\n\n" +
-                    "VIVO / FUNTOUCH OS KEEP-ON STEPS:\n" +
-                    "1. Open Recent Apps, tap ${Branding.ASSISTANT_NAME}'s icon/menu and select Lock.\n" +
-                    "2. iManager → App Manager → Autostart → Turn ON for ${Branding.ASSISTANT_NAME}.\n" +
-                    "3. Settings → Apps → ${Branding.ASSISTANT_NAME} → Battery → Unrestricted.",
-                color = Muted,
-                fontSize = 12.sp,
-            )
+        val autoPauseTip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            "• App info → Unused app settings / Pause app activity if unused → OFF (Battery Unrestricted alone does NOT stop Android 11+ from auto-revoking Accessibility).\n"
+        } else {
+            ""
         }
+        Text(
+            buildString {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    append("• If the switch is grey: App info → ⋮ (top right) → Allow restricted settings.\n")
+                }
+                append("• If Android says \"Can't complete action during call\": Turn on pauses ${Branding.ASSISTANT_NAME}'s mic automatically, or end any active call.\n")
+                append(autoPauseTip)
+                append("• Vivo / Xiaomi / Oppo keep-on: Lock ${Branding.ASSISTANT_NAME} in Recent Apps + enable Autostart (Battery: ")
+                append(if (batteryExempt) "Unrestricted ✓" else "set Unrestricted")
+                append(").")
+            },
+            color = Muted,
+            fontSize = 12.sp,
+            modifier = Modifier.padding(top = 6.dp),
+        )
     }
-}
-
-/** Releases JARVIS's mic & overlays cleanly before opening Settings so Android never blocks the toggle. */
-private fun openSafely(context: Context, intent: Intent) {
-    val appCtx = context.applicationContext
-    app.shilex.android.permissions.PermissionManager.releaseForSystemSettings(appCtx)
-    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
-        { runCatching { appCtx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } },
-        300L,
-    )
-}
-
-private fun openBatterySettings(context: Context) {
-    val batteryIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-    val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
-    runCatching { context.startActivity(batteryIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-        .onFailure { openSafely(context, fallback) }
 }
 
 private fun isCellularCallActive(context: Context): Boolean = runCatching {

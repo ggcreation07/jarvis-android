@@ -115,7 +115,7 @@ class ControlOverlay(
         if (confirm(what)) ActionGate.grant(key, android.os.SystemClock.elapsedRealtime()) else null
 
     suspend fun confirm(what: String): Boolean = oneCard.withLock {
-        if (service.getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
+        if (runCatching { service.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true }.getOrDefault(false)) {
             Diag.i("control: risky tap cancelled (phone locked)")
             return@withLock false
         }

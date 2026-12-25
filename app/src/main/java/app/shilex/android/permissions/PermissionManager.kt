@@ -2,6 +2,7 @@ package app.shilex.android.permissions
 
 import android.Manifest
 import android.app.Activity
+import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -9,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.annotation.RequiresApi
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import app.shilex.android.BuildConfig
@@ -285,9 +287,48 @@ object PermissionManager {
     fun isOverlayEnabled(context: Context): Boolean =
         FloatingOrb.allowed(context)
 
-    fun isBatteryUnrestricted(context: Context): Boolean =
+    fun isBatteryUnrestricted(context: Context): Boolean = runCatching {
         context.getSystemService(PowerManager::class.java)
             ?.isIgnoringBatteryOptimizations(context.packageName) == true
+    }.getOrDefault(false)
+
+    /**
+     * Android 11+ (API 30+) "Pause app activity if unused" / auto-revoke exemption.
+     * Even when Battery is Unrestricted, Android 11–15 can hibernate the app and strip
+     * Accessibility/permissions unless this setting is turned OFF.
+     */
+    fun isAutoRevokeExempt(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            AutoRevokeApi30.isExempt(context)
+        } else {
+            true
+        }
+
+    fun isDefaultAssistant(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            RoleApi29.isAssistantHeld(context)
+        } else {
+            runCatching {
+                val resolver = context.contentResolver
+                val assistantPkg = parseAssistantPackage(Settings.Secure.getString(resolver, "assistant"))
+                val voicePkg = parseAssistantPackage(Settings.Secure.getString(resolver, "voice_interaction_service"))
+                assistantPkg == context.packageName || voicePkg == context.packageName
+            }.getOrDefault(false)
+        }
+
+    fun createDefaultAssistantIntent(context: Context): Intent? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            RoleApi29.createAssistantRoleIntent(context)
+        } else {
+            null
+        }
+
+    internal fun parseAssistantPackage(componentOrPkg: String?): String {
+        val raw = componentOrPkg?.trim().orEmpty()
+        if (raw.isEmpty()) return ""
+        val slash = raw.indexOf('/')
+        return if (slash > 0) raw.substring(0, slash).trim() else raw
+    }
 
     // ---- Special settings redirect helpers ----
 
@@ -338,6 +379,23 @@ object PermissionManager {
         startSafely(context, intent) { openAppInfo(context) }
     }
 
+    fun openAutoRevokeSettings(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val intent = AutoRevokeApi30.createSettingsIntent(context)
+            startSafely(context, intent) { openAppInfo(context) }
+        } else {
+            openAppInfo(context)
+        }
+    }
+
+    fun openDefaultAssistantFallback(context: Context) {
+        val voiceInput = Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val defaultApps = Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startSafely(context, voiceInput) {
+            startSafely(context, defaultApps) { openAppInfo(context) }
+        }
+    }
+
     fun openAppInfo(context: Context) {
         val intent = Intent(
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -348,5 +406,30 @@ object PermissionManager {
 
     private fun startSafely(context: Context, intent: Intent, onFailure: () -> Unit) {
         runCatching { context.startActivity(intent) }.onFailure { onFailure() }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private object RoleApi29 {
+        fun isAssistantHeld(context: Context): Boolean = runCatching {
+            context.getSystemService(RoleManager::class.java)?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true
+        }.getOrDefault(false)
+
+        fun createAssistantRoleIntent(context: Context): Intent? = runCatching {
+            context.getSystemService(RoleManager::class.java)
+                ?.takeIf { it.isRoleAvailable(RoleManager.ROLE_ASSISTANT) }
+                ?.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT)
+        }.getOrNull()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private object AutoRevokeApi30 {
+        fun isExempt(context: Context): Boolean = runCatching {
+            context.packageManager.isAutoRevokeWhitelisted
+        }.getOrDefault(false)
+
+        fun createSettingsIntent(context: Context): Intent = Intent(
+            Intent.ACTION_AUTO_REVOKE_PERMISSIONS,
+            Uri.fromParts("package", context.packageName, null),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 }

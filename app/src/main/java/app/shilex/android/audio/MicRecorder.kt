@@ -12,6 +12,7 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
+import androidx.annotation.RequiresApi
 import app.shilex.android.Diag
 import app.shilex.android.data.Settings
 import app.shilex.android.live.LiveProtocol
@@ -99,26 +100,7 @@ class MicRecorder(
 
         val lastSilenced = AtomicReference<Boolean?>(null)
         val recordingCallback = if (duringCall && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            object : AudioManager.AudioRecordingCallback() {
-                override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
-                    val mine = configs.firstOrNull { it.clientAudioSessionId == record.audioSessionId } ?: return
-                    val silenced = mine.isClientSilenced
-                    val prev = lastSilenced.getAndSet(silenced)
-                    if (prev != silenced) {
-                        val devType = mine.audioDevice?.type
-                        if (silenced) {
-                            Diag.w("mic: OS silenced AudioRecord during call (src=$chosenSource, dev=$devType)")
-                        } else {
-                            Diag.i("mic: AudioRecord unsilenced during call (src=$chosenSource, dev=$devType)")
-                        }
-                        onCallSilencedChanged?.invoke(silenced)
-                    }
-                }
-            }.also { cb ->
-                runCatching {
-                    record.registerAudioRecordingCallback(Executor { it.run() }, cb)
-                }
-            }
+            RecordingSilenceApi29.register(record, chosenSource, lastSilenced, onCallSilencedChanged)
         } else {
             null
         }
@@ -140,7 +122,7 @@ class MicRecorder(
         if (!started || record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
             running = false
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && recordingCallback != null) {
-                runCatching { record.unregisterAudioRecordingCallback(recordingCallback) }
+                RecordingSilenceApi29.unregister(record, recordingCallback)
             }
             effects.forEach { runCatching { it.release() } }
             runCatching { record.release() }
@@ -148,14 +130,7 @@ class MicRecorder(
             return false
         }
         if (duringCall && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            runCatching {
-                val cfg = record.activeRecordingConfiguration
-                if (cfg != null) {
-                    lastSilenced.set(cfg.isClientSilenced)
-                    Diag.i("mic: call capture config (silenced=${cfg.isClientSilenced}, dev=${cfg.audioDevice?.type}, fx=${cfg.effects.size})")
-                    if (cfg.isClientSilenced) onCallSilencedChanged?.invoke(true)
-                }
-            }
+            RecordingSilenceApi29.logInitialConfig(record, lastSilenced, onCallSilencedChanged)
         }
         thread = Thread({
             val buffer = ByteArray(chunkBytes)
@@ -196,7 +171,7 @@ class MicRecorder(
                 }
             } finally {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && recordingCallback != null) {
-                    runCatching { record.unregisterAudioRecordingCallback(recordingCallback) }
+                    RecordingSilenceApi29.unregister(record, recordingCallback)
                 }
                 runCatching { record.stop() }
                 effects.forEach { runCatching { it.release() } }
@@ -257,9 +232,7 @@ class MicRecorder(
                     ?: 1
             }.getOrDefault(1)
             val physicalCount = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                runCatching {
-                    audio?.microphones?.count { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC } ?: 0
-                }.getOrDefault(0)
+                MicInventoryApi28.builtInMicCount(audio)
             } else {
                 0
             }
@@ -270,6 +243,60 @@ class MicRecorder(
                 hasDualMic = count >= 2,
                 hardwareNoiseSuppressor = nsAvailable,
             )
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    private object MicInventoryApi28 {
+        fun builtInMicCount(audio: AudioManager?): Int = runCatching {
+            audio?.microphones?.count { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC } ?: 0
+        }.getOrDefault(0)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private object RecordingSilenceApi29 {
+        fun register(
+            record: AudioRecord,
+            chosenSource: Int,
+            lastSilenced: AtomicReference<Boolean?>,
+            onCallSilencedChanged: ((Boolean) -> Unit)?,
+        ): AudioManager.AudioRecordingCallback = object : AudioManager.AudioRecordingCallback() {
+            override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
+                val mine = configs.firstOrNull { it.clientAudioSessionId == record.audioSessionId } ?: return
+                val silenced = mine.isClientSilenced
+                val prev = lastSilenced.getAndSet(silenced)
+                if (prev != silenced) {
+                    val devType = mine.audioDevice?.type
+                    if (silenced) {
+                        Diag.w("mic: OS silenced AudioRecord during call (src=$chosenSource, dev=$devType)")
+                    } else {
+                        Diag.i("mic: AudioRecord unsilenced during call (src=$chosenSource, dev=$devType)")
+                    }
+                    onCallSilencedChanged?.invoke(silenced)
+                }
+            }
+        }.also { cb ->
+            runCatching { record.registerAudioRecordingCallback(Executor { it.run() }, cb) }
+        }
+
+        fun unregister(record: AudioRecord, callback: Any) {
+            val cb = callback as? AudioManager.AudioRecordingCallback ?: return
+            runCatching { record.unregisterAudioRecordingCallback(cb) }
+        }
+
+        fun logInitialConfig(
+            record: AudioRecord,
+            lastSilenced: AtomicReference<Boolean?>,
+            onCallSilencedChanged: ((Boolean) -> Unit)?,
+        ) {
+            runCatching {
+                val cfg = record.activeRecordingConfiguration
+                if (cfg != null) {
+                    lastSilenced.set(cfg.isClientSilenced)
+                    Diag.i("mic: call capture config (silenced=${cfg.isClientSilenced}, dev=${cfg.audioDevice?.type}, fx=${cfg.effects.size})")
+                    if (cfg.isClientSilenced) onCallSilencedChanged?.invoke(true)
+                }
+            }
         }
     }
 }

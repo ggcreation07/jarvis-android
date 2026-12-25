@@ -74,7 +74,7 @@ internal fun BriefingContent(
     InfoRow("Notification access", if (access) "Allowed." else "Off. A caregiver turns it on once: Open, then $assistantName, then Allow.") {
         if (!access) {
             TextButton(onClick = {
-                context.startActivity(Intent(AndroidSettings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                app.shilex.android.permissions.PermissionManager.openNotificationListenerSettings(context)
             }) { Text("Open") }
         }
     }

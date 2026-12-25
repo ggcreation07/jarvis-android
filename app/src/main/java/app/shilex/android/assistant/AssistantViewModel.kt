@@ -319,8 +319,11 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Samsung and others stop background apps unless they're exempt from battery saving. */
     val batteryExempt: Boolean
-        get() = getApplication<Application>().getSystemService(PowerManager::class.java)
-            .isIgnoringBatteryOptimizations(getApplication<Application>().packageName)
+        get() = runCatching {
+            val app = getApplication<Application>()
+            app.getSystemService(PowerManager::class.java)
+                ?.isIgnoringBatteryOptimizations(app.packageName) == true
+        }.getOrDefault(false)
 
     suspend fun saveKey(key: String): String? = session.saveKey(key)
 

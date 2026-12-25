@@ -181,4 +181,18 @@ class OnboardingPermissionsTest {
         )
         assertFalse(Manifest.permission.RECORD_AUDIO in afterGrant)
     }
+
+    @Test
+    fun parseAssistantPackageExtractsPackageForAndroid9Fallback() {
+        assertEquals(
+            "app.shilex.android",
+            PermissionManager.parseAssistantPackage("app.shilex.android/app.shilex.android.MainActivity"),
+        )
+        assertEquals(
+            "com.google.android.googlequicksearchbox",
+            PermissionManager.parseAssistantPackage(" com.google.android.googlequicksearchbox "),
+        )
+        assertEquals("", PermissionManager.parseAssistantPackage(null))
+        assertEquals("", PermissionManager.parseAssistantPackage("   "))
+    }
 }

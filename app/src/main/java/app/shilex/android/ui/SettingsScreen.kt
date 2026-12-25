@@ -1,7 +1,6 @@
 package app.shilex.android.ui
 
 import android.Manifest
-import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -81,6 +80,7 @@ import app.shilex.android.data.Settings
 import app.shilex.android.memory.MemoryStore
 import app.shilex.android.notify.NotificationWatch
 import app.shilex.android.orb.FloatingOrb
+import app.shilex.android.permissions.PermissionManager
 import app.shilex.android.store.Store
 
 /** Modern Material Design 3 Settings screen with 3 tinted folder-style collapsible cards matching system Light/Dark mode. */
@@ -125,20 +125,12 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
     var briefingAppsCount by remember { mutableStateOf(settings.briefingApps.size) }
 
     var batteryExempt by remember { mutableStateOf(assistant.batteryExempt) }
+    var autoRevokeExempt by remember { mutableStateOf(PermissionManager.isAutoRevokeExempt(context)) }
     var overlayOn by remember { mutableStateOf(FloatingOrb.allowed(context)) }
     var notifyOn by remember { mutableStateOf(NotificationWatch.allowed(context)) }
     var writeSettingsGranted by remember { mutableStateOf(AndroidSettings.System.canWrite(context)) }
     var accessibilityRunning by remember { mutableStateOf(isAccessibilityControlRunning(context)) }
-
-    val roleManager = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) context.getSystemService(RoleManager::class.java) else null
-    }
-    var isDefaultAssistant by remember {
-        mutableStateOf(
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-                roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true,
-        )
-    }
+    var isDefaultAssistant by remember { mutableStateOf(PermissionManager.isDefaultAssistant(context)) }
 
     val callAlertPermissions = remember {
         arrayOf(
@@ -169,6 +161,7 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
 
     val refreshLiveStates = {
         batteryExempt = assistant.batteryExempt
+        autoRevokeExempt = PermissionManager.isAutoRevokeExempt(context)
         engine = assistant.speechEngine
         overlayOn = FloatingOrb.allowed(context)
         notifyOn = NotificationWatch.allowed(context)
@@ -178,8 +171,7 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
         missingRuntimePerms = OnboardingPermissions.missingPermissions(
             OnboardingPermissions.grantedPermissions(context),
         )
-        isDefaultAssistant = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-            roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true
+        isDefaultAssistant = PermissionManager.isDefaultAssistant(context)
         briefingOn = settings.briefingOn
         briefingAppsCount = settings.briefingApps.size
         lockScreenUse = settings.lockScreenUse
@@ -207,31 +199,27 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
     }
     val openAction = { action: String ->
         runCatching { context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            .onFailure { PermissionManager.openAppInfo(context) }
     }
     val askDefaultAssistant = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        val held = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-            roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true
+        val held = PermissionManager.isDefaultAssistant(context)
         isDefaultAssistant = held
         if (!held) {
-            runCatching { context.startActivity(Intent(AndroidSettings.ACTION_VOICE_INPUT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                .onFailure { openAction(AndroidSettings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS) }
+            PermissionManager.openDefaultAssistantFallback(context)
         }
     }
     val launchDefaultAssistantPicker = {
-        val requested = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            roleManager?.takeIf { it.isRoleAvailable(RoleManager.ROLE_ASSISTANT) }
-                ?.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT)
-                ?.let { intent -> runCatching { askDefaultAssistant.launch(intent) }.isSuccess }
-                ?: false
-        } else {
-            false
-        }
+        val requested = PermissionManager.createDefaultAssistantIntent(context)
+            ?.let { intent -> runCatching { askDefaultAssistant.launch(intent) }.isSuccess }
+            ?: false
         if (!requested) {
-            runCatching { context.startActivity(Intent(AndroidSettings.ACTION_VOICE_INPUT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                .onFailure { openAction(AndroidSettings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS) }
+            PermissionManager.openDefaultAssistantFallback(context)
         }
     }
-    val micHardware = remember { MicRecorder.inspectHardware(context) }
+    val micHardware = remember {
+        runCatching { MicRecorder.inspectHardware(context) }
+            .getOrElse { MicRecorder.MicHardware(1, hasDualMic = false, hardwareNoiseSuppressor = false) }
+    }
 
     val folderController = remember { FolderBackController() }
 
@@ -445,6 +433,7 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
                             isDefaultAssistant = isDefaultAssistant,
                             writeSettingsGranted = writeSettingsGranted,
                             batteryExempt = batteryExempt,
+                            autoRevokeExempt = autoRevokeExempt,
                             onSetDefaultAssistant = launchDefaultAssistantPicker,
                             onOpenWriteSettings = {
                                 runCatching {
@@ -454,9 +443,10 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
                                             Uri.parse("package:${context.packageName}"),
                                         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                                     )
-                                }
+                                }.onFailure { PermissionManager.openAppInfo(context) }
                             },
-                            onOpenBattery = { openAction(AndroidSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS) },
+                            onOpenBattery = { PermissionManager.openBatteryOptimizationSettings(context) },
+                            onOpenAutoRevoke = { PermissionManager.openAutoRevokeSettings(context) },
                         )
                     }
 
@@ -778,9 +768,11 @@ private fun VoiceControlContent(
     isDefaultAssistant: Boolean,
     writeSettingsGranted: Boolean,
     batteryExempt: Boolean,
+    autoRevokeExempt: Boolean,
     onSetDefaultAssistant: () -> Unit,
     onOpenWriteSettings: () -> Unit,
     onOpenBattery: () -> Unit,
+    onOpenAutoRevoke: () -> Unit,
 ) {
     ControlCard(Modifier.padding(vertical = 4.dp), showWhenOn = true)
     InfoRow("Practice", "Try show numbers, tap, back and cancel on real buttons before using another app.") {
@@ -827,7 +819,25 @@ private fun VoiceControlContent(
             "The phone may stop background tasks to save battery. Allow $assistantName under Battery → Unrestricted."
         },
     ) {
-        TextButton(onClick = onOpenBattery) { Text("Open") }
+        TextButton(
+            modifier = Modifier.testTag("battery_optimization_button"),
+            onClick = onOpenBattery,
+        ) { Text(if (batteryExempt) "Change" else "Open") }
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        InfoRow(
+            "Pause app activity if unused",
+            if (autoRevokeExempt) {
+                "Turned off. Android won't auto-revoke Accessibility when $assistantName sits idle."
+            } else {
+                "Still ON — Android can automatically turn off Accessibility even with Battery Unrestricted. Open and turn OFF \"Pause app activity if unused\"."
+            },
+        ) {
+            TextButton(
+                modifier = Modifier.testTag("auto_revoke_permission_button"),
+                onClick = onOpenAutoRevoke,
+            ) { Text(if (autoRevokeExempt) "Review" else "Turn off") }
+        }
     }
 }
 

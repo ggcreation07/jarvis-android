@@ -10,7 +10,9 @@ import android.os.Bundle
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.annotation.RequiresApi
 import app.shilex.android.Diag
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -309,7 +311,7 @@ class ControlService : AccessibilityService() {
     }
 
     fun locked(): Boolean = runCatching {
-        getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
+        getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true
     }.getOrDefault(false)
 
     /** Taps [node] if [ActionGate] allows it (risky ones need the finger's [approval]). */
@@ -582,23 +584,37 @@ class ControlService : AccessibilityService() {
     suspend fun screenshot(): Bitmap? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         return suspendCancellableCoroutine { done ->
-            takeScreenshot(
-                Display.DEFAULT_DISPLAY,
-                mainExecutor,
-                object : TakeScreenshotCallback {
-                    override fun onSuccess(result: ScreenshotResult) {
-                        val shot = result.hardwareBuffer.use { buffer ->
-                            Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
-                        }
-                        done.resume(shot)
-                    }
+            ScreenshotApi30.take(this, done)
+        }
+    }
 
-                    override fun onFailure(errorCode: Int) {
-                        Diag.w("control: screenshot refused ($errorCode)")
-                        done.resume(null)
-                    }
-                },
-            )
+    @RequiresApi(Build.VERSION_CODES.R)
+    private object ScreenshotApi30 {
+        fun take(service: ControlService, done: CancellableContinuation<Bitmap?>) {
+            runCatching {
+                service.takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    service.mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(result: ScreenshotResult) {
+                            val shot = runCatching {
+                                result.hardwareBuffer.use { buffer ->
+                                    Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
+                                }
+                            }.getOrNull()
+                            if (done.isActive) done.resume(shot)
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            Diag.w("control: screenshot refused ($errorCode)")
+                            if (done.isActive) done.resume(null)
+                        }
+                    },
+                )
+            }.onFailure { err ->
+                Diag.w("control: screenshot error (${err.javaClass.simpleName})")
+                if (done.isActive) done.resume(null)
+            }
         }
     }
 
