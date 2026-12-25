@@ -21,17 +21,11 @@ import kotlin.coroutines.resume
  * stored or logged.
  */
 class ControlService : AccessibilityService() {
-    private val pointerLazy = lazy { AnimePointerOverlay(this, onStopJarvis = ::stopAllByUser) }
-    val pointer: AnimePointerOverlay by pointerLazy
     // Lazy: Android can destroy the service before it ever connects.
     private val overlayLazy = lazy {
         ControlOverlay(
             service = this,
-            onShowPointer = { pointer.showIdle() },
-            onRevealPointer = { pointer.revealFromHidden() },
-            isPointerHidden = { pointer.isHiddenByOpacity },
             onStopAll = ::stopAllByUser,
-            onHideAll = { if (pointerLazy.isInitialized()) pointer.hide() },
         )
     }
     val overlay: ControlOverlay by overlayLazy
@@ -51,8 +45,17 @@ class ControlService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        attachServiceState("on")
+    }
+
+    override fun onRebind(intent: android.content.Intent?) {
+        super.onRebind(intent)
+        attachServiceState("rebound by system")
+    }
+
+    private fun attachServiceState(reason: String) {
         instance = this
-        Diag.i("control: on")
+        Diag.i("control: $reason")
         if (!screenOffRegistered) {
             runCatching {
                 androidx.core.content.ContextCompat.registerReceiver(
@@ -72,9 +75,10 @@ class ControlService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
-        Diag.w("control: unbound by system")
+        Diag.w("control: unbound by system (stillEnabled=${isEnabledInSettings(this)})")
         cleanup()
-        return super.onUnbind(intent)
+        // Return true so Android calls onRebind() when re-attaching instead of leaving the service detached.
+        return true
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -105,12 +109,11 @@ class ControlService : AccessibilityService() {
             }
             if (indicatorLazy.isInitialized()) indicator.hide()
             if (overlayLazy.isInitialized()) overlay.hideAll()
-            if (pointerLazy.isInitialized()) pointer.hide()
             if (numbersLazy.isInitialized()) numbers.hide()
         }
     }
 
-    /** Stops ongoing voice + local control immediately when the user presses Stop on the overlay or Anime popup. */
+    /** Stops ongoing voice + local control immediately when the user presses Stop on the overlay strip. */
     fun stopAllByUser() {
         Diag.i("control: stopped all by user")
         if (overlayLazy.isInitialized()) {
@@ -121,7 +124,6 @@ class ControlService : AccessibilityService() {
         runCatching { app.shilex.android.local.LocalTurn.get(this).stop() }
         ControlSession.end("stopped by user")
         if (overlayLazy.isInitialized()) overlay.hideAll()
-        if (pointerLazy.isInitialized()) pointer.hide()
     }
 
     class Snapshot(val packageName: String, val appLabel: String, val elements: List<ScreenElement>, val more: Boolean) {
@@ -321,9 +323,6 @@ class ControlService : AccessibilityService() {
         while (target != null && !target.isClickable) target = target.parent
         val bounds = Rect().also((target ?: node)::getBoundsInScreen)
         if (target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
-            if (!bounds.isEmpty) {
-                pointer.showTap(bounds.exactCenterX(), bounds.exactCenterY())
-            }
             overlay.showActive()
             return true
         }
@@ -341,9 +340,6 @@ class ControlService : AccessibilityService() {
         while (target != null && !target.isLongClickable && !target.isClickable) target = target.parent
         val bounds = Rect().also((target ?: node)::getBoundsInScreen)
         if (target?.isLongClickable == true && target.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
-            if (!bounds.isEmpty) {
-                pointer.showLongPress(bounds.exactCenterX(), bounds.exactCenterY(), LONG_PRESS_MS)
-            }
             overlay.showActive()
             return true
         }
@@ -419,7 +415,6 @@ class ControlService : AccessibilityService() {
                 putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, target)
             }
             if (node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, args)) {
-                if (!bounds.isEmpty) pointer.showSwipe(startX, cy, endX, cy, 360L)
                 overlay.showActive()
                 return true
             }
@@ -514,7 +509,6 @@ class ControlService : AccessibilityService() {
         while (target != null && !target.isClickable) target = target.parent
         val bounds = Rect().also((target ?: node)::getBoundsInScreen)
         if (target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
-            if (!bounds.isEmpty) pointer.showTap(bounds.exactCenterX(), bounds.exactCenterY())
             overlay.showActive()
             return true
         }
@@ -530,8 +524,6 @@ class ControlService : AccessibilityService() {
             Diag.i("control: typing refused (${decision.reason})")
             return false
         }
-        val bounds = Rect().also(node::getBoundsInScreen)
-        if (!bounds.isEmpty) pointer.showTap(bounds.exactCenterX(), bounds.exactCenterY())
         overlay.showActive()
         node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
@@ -577,7 +569,6 @@ class ControlService : AccessibilityService() {
         val (from, to) = if (down) botY to topY else topY to botY
         val action = if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
         if (best?.performAction(action) == true) {
-            pointer.showSwipe(sx, from, sx, to, 360L)
             overlay.showActive()
             return true
         }
@@ -676,15 +667,6 @@ class ControlService : AccessibilityService() {
     private fun tap(x: Float, y: Float) = swipe(x, y, x, y, durationMs = 60)
 
     private fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 300): Boolean = runCatching {
-        if (AnimePointerMath.isStationaryGesture(x1, y1, x2, y2)) {
-            if (durationMs >= 450L) {
-                pointer.showLongPress(x1, y1, durationMs)
-            } else {
-                pointer.showTap(x1, y1)
-            }
-        } else {
-            pointer.showSwipe(x1, y1, x2, y2, durationMs)
-        }
         overlay.showActive()
         val path = Path().apply {
             moveTo(x1, y1)

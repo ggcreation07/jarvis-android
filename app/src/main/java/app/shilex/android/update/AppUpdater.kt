@@ -1,7 +1,12 @@
 package app.shilex.android.update
 
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -9,6 +14,7 @@ import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import app.shilex.android.BuildConfig
 import app.shilex.android.Diag
+import app.shilex.android.data.Network
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
@@ -19,9 +25,10 @@ import okhttp3.Request
 import org.json.JSONObject
 
 /**
- * Checks a remote `version.json` manifest or GitHub Releases endpoint, downloads signed APKs
- * over HTTPS, verifies integrity (optional SHA-256 + ZIP/APK header), and hands off installation
- * to Android's package installer via [FileProvider].
+ * Checks a GitHub Releases `latest.json` (or `version.json`) manifest / GitHub Releases API,
+ * downloads signed APKs over HTTPS, verifies SHA-256, packageName, versionCode, and signing
+ * certificate compatibility against the installed app, and installs via Android's official
+ * [PackageInstaller] with [FileProvider] fallback.
  */
 object AppUpdater {
     private const val PREFS_NAME = "jarvis_updates"
@@ -34,21 +41,29 @@ object AppUpdater {
         val versionName: String,
         val apkUrl: String,
         val sha256: String? = null,
+        val signingCertSha256: String? = null,
         val notes: String = "",
+        val mandatoryUpdate: Boolean = false,
         val companionVersionJsonUrl: String? = null,
-    )
+        val companionManifestUrls: List<String> = emptyList(),
+    ) {
+        val releaseNotes: String get() = notes
+    }
 
     sealed class CheckResult {
         data object MissingSource : CheckResult()
         data class UpToDate(val currentCode: Long, val currentName: String) : CheckResult()
         data class Available(val release: RemoteRelease, val currentCode: Long, val currentName: String) : CheckResult()
-        data class Error(val message: String) : CheckResult()
+        data class Error(val message: String, val offline: Boolean = false) : CheckResult()
     }
 
     sealed class InstallResult {
+        /** PackageInstaller session committed; waiting for system confirmation / result broadcast. */
+        data object AwaitingConfirmation : InstallResult()
+        /** Fallback ACTION_VIEW package installer prompt launched. */
         data object Launched : InstallResult()
         data object NeedsUnknownSourcesPermission : InstallResult()
-        data class Error(val message: String) : InstallResult()
+        data class Error(val message: String, val incompatible: Boolean = false) : InstallResult()
     }
 
     private val http: OkHttpClient by lazy {
@@ -61,30 +76,13 @@ object AppUpdater {
 
     fun currentVersionCode(context: Context): Long =
         runCatching {
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.packageManager.getPackageInfo(
-                    context.packageName,
-                    android.content.pm.PackageManager.PackageInfoFlags.of(0),
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                context.packageManager.getPackageInfo(context.packageName, 0)
-            }
-            PackageInfoCompat.getLongVersionCode(info)
+            val info = getPackageInfoCompat(context, 0)
+            info?.let(PackageInfoCompat::getLongVersionCode) ?: BuildConfig.VERSION_CODE.toLong()
         }.getOrDefault(BuildConfig.VERSION_CODE.toLong())
 
     fun currentVersionName(context: Context): String =
         runCatching {
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.packageManager.getPackageInfo(
-                    context.packageName,
-                    android.content.pm.PackageManager.PackageInfoFlags.of(0),
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                context.packageManager.getPackageInfo(context.packageName, 0)
-            }
-            info.versionName ?: BuildConfig.VERSION_NAME
+            getPackageInfoCompat(context, 0)?.versionName ?: BuildConfig.VERSION_NAME
         }.getOrDefault(BuildConfig.VERSION_NAME)
 
     fun savedSource(context: Context): String {
@@ -92,7 +90,7 @@ object AppUpdater {
             .getString(KEY_SOURCE, null)
             ?.trim()
             .orEmpty()
-        return stored.ifEmpty { BuildConfig.UPDATE_JSON_URL.trim() }
+        return stored.ifEmpty { UpdateConfig.defaultSource() }
     }
 
     fun saveSource(context: Context, source: String) {
@@ -102,10 +100,7 @@ object AppUpdater {
             .apply()
     }
 
-    /**
-     * Normalizes user input (`owner/repo`, GitHub Releases URL, or direct `https://.../version.json`)
-     * into an HTTPS endpoint. Rejects non-HTTPS URLs for update safety.
-     */
+    /** Primary endpoint for UI display / tests. */
     internal fun resolveEndpoint(rawInput: String): String? {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return null
@@ -113,7 +108,7 @@ object AppUpdater {
             val slug = trimmed.trim('/').removeSuffix(".git")
             val parts = slug.split('/').filter { it.isNotBlank() }
             if (parts.size == 2 && !parts[0].contains('.')) {
-                return "https://api.github.com/repos/${parts[0]}/${parts[1]}/releases/latest"
+                return UpdateConfig.latestReleaseApiUrl("${parts[0]}/${parts[1]}")
             }
             return null
         }
@@ -123,16 +118,59 @@ object AppUpdater {
             val tail = trimmed.substring(githubPrefix.length).trim('/')
             val segments = tail.split('/').filter { it.isNotBlank() }
             if (segments.size >= 2) {
-                return "https://api.github.com/repos/${segments[0]}/${segments[1]}/releases/latest"
+                return UpdateConfig.latestReleaseApiUrl("${segments[0]}/${segments[1]}")
             }
         }
         return trimmed
     }
 
-    /** Parses either a flat `version.json` object or a GitHub Releases API JSON response. */
+    /**
+     * Ordered candidate URLs so `latest.json`, `version.json`, and GitHub Releases API seamlessly
+     * back each other up if a release asset isn't published yet.
+     */
+    internal fun resolveEndpoints(rawInput: String): List<String> {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        if (!trimmed.contains("://")) {
+            val slug = trimmed.trim('/').removeSuffix(".git")
+            val parts = slug.split('/').filter { it.isNotBlank() }
+            if (parts.size == 2 && !parts[0].contains('.')) {
+                val repo = "${parts[0]}/${parts[1]}"
+                return listOf(
+                    UpdateConfig.latestManifestUrl(repo),
+                    UpdateConfig.latestReleaseApiUrl(repo),
+                )
+            }
+            return emptyList()
+        }
+        if (!trimmed.startsWith("https://", ignoreCase = true)) return emptyList()
+        val githubPrefix = "https://github.com/"
+        if (trimmed.startsWith(githubPrefix, ignoreCase = true)) {
+            val tail = trimmed.substring(githubPrefix.length).trim('/')
+            val segments = tail.split('/').filter { it.isNotBlank() }
+            if (segments.size >= 2) {
+                val repo = "${segments[0]}/${segments[1]}"
+                if (trimmed.endsWith(".json", ignoreCase = true)) {
+                    val sibling = if (trimmed.endsWith("/${UpdateConfig.MANIFEST_FILENAME}", ignoreCase = true)) {
+                        "https://github.com/$repo/releases/latest/download/${UpdateConfig.LEGACY_MANIFEST_FILENAME}"
+                    } else {
+                        UpdateConfig.latestManifestUrl(repo)
+                    }
+                    return listOf(trimmed, sibling, UpdateConfig.latestReleaseApiUrl(repo)).distinct()
+                }
+                return listOf(
+                    UpdateConfig.latestManifestUrl(repo),
+                    UpdateConfig.latestReleaseApiUrl(repo),
+                )
+            }
+        }
+        return listOf(trimmed)
+    }
+
+    /** Parses either a flat `latest.json` / `version.json` object or a GitHub Releases API JSON response. */
     internal fun parseRemoteManifest(jsonText: String): RemoteRelease? {
         val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
-        // Case 1: Flat version.json manifest
+        // Case 1: Flat latest.json / version.json manifest
         if (root.has("versionCode") || root.has("apkUrl") || root.has("downloadUrl") || root.has("url")) {
             val code = root.optLong("versionCode", 0L)
             val name = root.optString("versionName", "").ifBlank { root.optString("version", "") }.trim()
@@ -141,98 +179,157 @@ object AppUpdater {
                 ?: return null
             if (!apkUrl.startsWith("https://", ignoreCase = true)) return null
             val sha = root.optString("sha256", "").trim().takeIf { SHA256_REGEX.matches(it) }
-            val notes = root.optString("notes", "").ifBlank { root.optString("releaseNotes", "") }.trim()
+            val certSha = root.optString("signingCertSha256", "").trim()
+                .ifBlank { root.optString("certSha256", "").trim() }
+                .replace(":", "")
+                .takeIf { SHA256_REGEX.matches(it) }
+            val notes = root.optString("releaseNotes", "")
+                .ifBlank { root.optString("notes", "") }
+                .trim()
+            val mandatory = root.optBoolean("mandatoryUpdate", false)
             return RemoteRelease(
                 versionCode = code,
                 versionName = name.ifEmpty { if (code > 0) "build $code" else "new" },
                 apkUrl = apkUrl,
                 sha256 = sha?.lowercase(),
+                signingCertSha256 = certSha?.lowercase(),
                 notes = notes,
+                mandatoryUpdate = mandatory,
             )
         }
 
         // Case 2: GitHub Releases API JSON
+        if (root.optBoolean("draft", false) || root.optBoolean("prerelease", false)) return null
         val tagName = root.optString("tag_name", "").trim()
         val releaseName = root.optString("name", "").trim()
         val body = root.optString("body", "").trim()
         val assets = root.optJSONArray("assets") ?: return null
         var apkUrl: String? = null
-        var versionJsonAssetUrl: String? = null
+        var latestJsonUrl: String? = null
+        var versionJsonUrl: String? = null
         for (i in 0 until assets.length()) {
             val asset = assets.optJSONObject(i) ?: continue
             val name = asset.optString("name", "").trim()
             val url = asset.optString("browser_download_url", "").trim()
             if (!url.startsWith("https://", ignoreCase = true)) continue
-            if (name.equals("version.json", ignoreCase = true) && versionJsonAssetUrl == null) {
-                versionJsonAssetUrl = url
-            } else if (name.endsWith(".apk", ignoreCase = true) && apkUrl == null) {
-                apkUrl = url
+            when {
+                name.equals(UpdateConfig.MANIFEST_FILENAME, ignoreCase = true) && latestJsonUrl == null ->
+                    latestJsonUrl = url
+                name.equals(UpdateConfig.LEGACY_MANIFEST_FILENAME, ignoreCase = true) && versionJsonUrl == null ->
+                    versionJsonUrl = url
+                name.endsWith(".apk", ignoreCase = true) && apkUrl == null ->
+                    apkUrl = url
             }
         }
         val finalApkUrl = apkUrl ?: return null
+        val companionUrls = listOfNotNull(latestJsonUrl, versionJsonUrl)
         val versionName = extractVersionName(tagName).ifEmpty { extractVersionName(releaseName) }
         val inferredCode = extractVersionCode(body).takeIf { it > 0 }
             ?: extractVersionCode(tagName).takeIf { it > 0 }
             ?: 0L
         val shaMatch = SHA256_FIND_REGEX.find(body)?.groupValues?.getOrNull(1)?.lowercase()
+        val mandatoryFromBody = body.contains("[mandatory]", ignoreCase = true) ||
+            body.contains("\"mandatoryUpdate\": true", ignoreCase = true)
         return RemoteRelease(
             versionCode = inferredCode,
             versionName = versionName.ifEmpty { tagName.removePrefix("v").ifEmpty { "latest" } },
             apkUrl = finalApkUrl,
             sha256 = shaMatch,
-            notes = body.lineSequence().take(3).joinToString(" ").trim(),
-            companionVersionJsonUrl = versionJsonAssetUrl,
+            notes = body.lineSequence().take(4).joinToString(" ").trim(),
+            mandatoryUpdate = mandatoryFromBody,
+            companionVersionJsonUrl = companionUrls.firstOrNull(),
+            companionManifestUrls = companionUrls,
         )
     }
 
+    /** Only report an update when GitHub's versionCode is strictly greater than installed versionCode. */
     internal fun isNewerVersion(
         remote: RemoteRelease,
         currentCode: Long,
         currentName: String,
     ): Boolean {
-        if (remote.versionCode > 0L) return remote.versionCode > currentCode
-        return compareSemver(remote.versionName, currentName) > 0
+        return remote.versionCode > 0L && remote.versionCode > currentCode
     }
 
-    internal fun compareSemver(a: String, b: String): Int {
-        val partsA = extractVersionName(a).split('.').mapNotNull { it.toIntOrNull() }
-        val partsB = extractVersionName(b).split('.').mapNotNull { it.toIntOrNull() }
-        if (partsA.isEmpty() || partsB.isEmpty()) return 0
-        val len = maxOf(partsA.size, partsB.size)
-        for (i in 0 until len) {
-            val va = partsA.getOrElse(i) { 0 }
-            val vb = partsB.getOrElse(i) { 0 }
-            if (va != vb) return va.compareTo(vb)
+    /**
+     * Pure certificate compatibility validation used both in production verification and JVM unit tests.
+     * Returns null when compatible, or a user-facing compatibility error message when mismatched.
+     */
+    internal fun checkCompatibilityRules(
+        expectedPackage: String,
+        apkPackage: String?,
+        installedVersionCode: Long,
+        apkVersionCode: Long,
+        installedCerts: Set<String>,
+        apkCerts: Set<String>,
+        expectedManifestCertSha256: String? = null,
+    ): String? {
+        if (apkPackage.isNullOrBlank() || apkPackage != expectedPackage) {
+            return "Update compatibility error: packageName mismatch (expected $expectedPackage, found ${apkPackage ?: "unknown"})."
         }
-        return 0
+        if (apkVersionCode <= 0L) {
+            return "Update compatibility error: invalid APK versionCode ($apkVersionCode)."
+        }
+        if (apkVersionCode <= installedVersionCode) {
+            return "Downloaded APK (build $apkVersionCode) is not newer than installed build ($installedVersionCode)."
+        }
+        val cleanExpected = expectedManifestCertSha256?.replace(":", "")?.lowercase()?.takeIf { it.length == 64 }
+        if (cleanExpected != null && apkCerts.isNotEmpty() && cleanExpected !in apkCerts) {
+            return "Update compatibility error: APK signing certificate does not match release manifest."
+        }
+        if (installedCerts.isNotEmpty() && apkCerts.isNotEmpty() && installedCerts.intersect(apkCerts).isEmpty()) {
+            return "Update compatibility error: new APK is signed with a different certificate than the installed app."
+        }
+        return null
     }
 
     suspend fun checkForUpdate(
         context: Context,
         sourceOverride: String? = null,
     ): CheckResult = withContext(Dispatchers.IO) {
+        if (!Network.online(context)) {
+            return@withContext CheckResult.Error("No internet connection.", offline = true)
+        }
         val rawSource = sourceOverride?.trim()?.ifEmpty { null } ?: savedSource(context)
-        val endpoint = resolveEndpoint(rawSource)
-            ?: return@withContext if (rawSource.isBlank()) {
+        val endpoints = resolveEndpoints(rawSource)
+        if (endpoints.isEmpty()) {
+            return@withContext if (rawSource.isBlank()) {
                 CheckResult.MissingSource
             } else {
-                CheckResult.Error("Enter an https:// version.json URL or GitHub owner/repo.")
+                CheckResult.Error("Enter an https:// latest.json URL or GitHub owner/repo.")
             }
+        }
 
         val currentCode = currentVersionCode(context)
         val currentName = currentVersionName(context)
-        Diag.i("updater: checking $endpoint (current=$currentName/$currentCode)")
+        Diag.i("updater: checking ${endpoints.first()} (current=$currentName/$currentCode)")
 
-        val initialBody = fetchText(endpoint)
-            .getOrElse { err -> return@withContext CheckResult.Error(err.message ?: "Update check failed") }
-        var release = parseRemoteManifest(initialBody)
-            ?: return@withContext CheckResult.Error("No compatible APK or version info found at update URL.")
-
-        // If GitHub release also ships version.json, fetch it for exact versionCode & sha256.
-        release.companionVersionJsonUrl?.let { metaUrl ->
-            fetchText(metaUrl).getOrNull()?.let { metaBody ->
-                parseRemoteManifest(metaBody)?.let { release = it }
+        var parsedRelease: RemoteRelease? = null
+        var lastError: String? = null
+        for (url in endpoints) {
+            val fetched = fetchText(url)
+            if (fetched.isFailure) {
+                lastError = fetched.exceptionOrNull()?.message ?: "Update check failed"
+                continue
             }
+            val parsed = parseRemoteManifest(fetched.getOrThrow())
+            if (parsed != null) {
+                parsedRelease = parsed
+                break
+            } else {
+                lastError = "No compatible APK or version info found at update URL."
+            }
+        }
+
+        var release = parsedRelease
+            ?: return@withContext CheckResult.Error(lastError ?: "Update check failed")
+
+        // If GitHub Releases API returned companion latest.json/version.json, merge exact metadata.
+        for (metaUrl in release.companionManifestUrls) {
+            val metaBody = fetchText(metaUrl).getOrNull() ?: continue
+            val metaParsed = parseRemoteManifest(metaBody) ?: continue
+            release = metaParsed
+            break
         }
 
         if (isNewerVersion(release, currentCode, currentName)) {
@@ -248,6 +345,7 @@ object AppUpdater {
         onProgress: (Int) -> Unit = {},
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
+            require(Network.online(context)) { "No internet connection." }
             require(release.apkUrl.startsWith("https://", ignoreCase = true)) {
                 "APK download URL must use HTTPS"
             }
@@ -303,12 +401,46 @@ object AppUpdater {
                 tempFile.copyTo(finalFile, overwrite = true)
                 tempFile.delete()
             }
+
+            verifyDownloadedApkCompatibility(context, finalFile, release)?.let { compatErr ->
+                finalFile.delete()
+                error(compatErr)
+            }
+
             onProgress(100)
-            Diag.i("updater: downloaded APK bytes=${finalFile.length()}")
+            Diag.i("updater: downloaded & verified APK bytes=${finalFile.length()}")
             finalFile
         }.onFailure {
-            Diag.w("updater: download failed: ${it.message}")
+            Diag.w("updater: download/verify failed: ${it.message}")
         }
+    }
+
+    /** Verifies packageName, versionCode, and signing certificate compatibility before installing. */
+    fun verifyDownloadedApkCompatibility(
+        context: Context,
+        apkFile: File,
+        release: RemoteRelease? = null,
+    ): String? {
+        if (!apkFile.exists() || apkFile.length() <= 0L) return "Downloaded APK file missing."
+        val flags = signingPackageFlags()
+        val archiveInfo = getPackageArchiveInfoCompat(context.packageManager, apkFile.absolutePath, flags)
+            ?: return "Downloaded APK could not be parsed as a valid Android package."
+        val installedInfo = getPackageInfoCompat(context, flags)
+        val installedCerts = installedInfo?.let(::extractCertSha256Set).orEmpty()
+        val apkCerts = extractCertSha256Set(archiveInfo)
+        val installedCode = installedInfo?.let(PackageInfoCompat::getLongVersionCode)
+            ?: currentVersionCode(context)
+        val apkCode = PackageInfoCompat.getLongVersionCode(archiveInfo)
+
+        return checkCompatibilityRules(
+            expectedPackage = context.packageName,
+            apkPackage = archiveInfo.packageName,
+            installedVersionCode = installedCode,
+            apkVersionCode = apkCode,
+            installedCerts = installedCerts,
+            apkCerts = apkCerts,
+            expectedManifestCertSha256 = release?.signingCertSha256,
+        )
     }
 
     fun canInstallPackages(context: Context): Boolean =
@@ -328,13 +460,53 @@ object AppUpdater {
             true
         }
 
-    fun launchApkInstall(context: Context, apkFile: File): InstallResult {
+    /**
+     * Verifies compatibility, checks install permission, and commits an official Android
+     * [PackageInstaller] session (falling back to [FileProvider] ACTION_VIEW only if session setup fails).
+     */
+    fun launchApkInstall(
+        context: Context,
+        apkFile: File,
+        release: RemoteRelease? = null,
+    ): InstallResult {
         if (!apkFile.exists() || apkFile.length() <= 0L) {
             return InstallResult.Error("Downloaded APK file missing.")
+        }
+        verifyDownloadedApkCompatibility(context, apkFile, release)?.let { compatErr ->
+            return InstallResult.Error(compatErr, incompatible = true)
         }
         if (!canInstallPackages(context)) {
             return InstallResult.NeedsUnknownSourcesPermission
         }
+
+        val sessionResult = runCatching {
+            val installer = context.packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                setAppPackageName(context.packageName)
+                setSize(apkFile.length())
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
+                }
+            }
+            val sessionId = installer.createSession(params)
+            installer.openSession(sessionId).use { session ->
+                apkFile.inputStream().use { input ->
+                    session.openWrite("jarvis_update.apk", 0, apkFile.length()).use { out ->
+                        input.copyTo(out)
+                        session.fsync(out)
+                    }
+                }
+                val callbackIntent = Intent(context, UpdateInstallReceiver::class.java)
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                val pending = PendingIntent.getBroadcast(context, sessionId, callbackIntent, flags)
+                session.commit(pending.intentSender)
+            }
+            Diag.i("updater: PackageInstaller session committed for ${apkFile.name}")
+            InstallResult.AwaitingConfirmation
+        }
+        if (sessionResult.isSuccess) return sessionResult.getOrThrow()
+
+        Diag.w("updater: PackageInstaller failed, falling back to FileProvider (${sessionResult.exceptionOrNull()?.message})")
         return runCatching {
             val uri = FileProvider.getUriForFile(
                 context,
@@ -347,7 +519,7 @@ object AppUpdater {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(installIntent)
-            Diag.i("updater: launched installer for ${apkFile.name}")
+            Diag.i("updater: launched ACTION_VIEW installer for ${apkFile.name}")
             InstallResult.Launched
         }.getOrElse { e ->
             Diag.w("updater: install prompt failed: ${e.message}")
@@ -355,10 +527,58 @@ object AppUpdater {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun signingPackageFlags(): Int = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        PackageManager.GET_SIGNING_CERTIFICATES
+    } else {
+        PackageManager.GET_SIGNATURES
+    }
+
+    private fun getPackageInfoCompat(context: Context, flags: Int): PackageInfo? = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageInfo(
+                context.packageName,
+                PackageManager.PackageInfoFlags.of(flags.toLong()),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, flags)
+        }
+    }.getOrNull()
+
+    private fun getPackageArchiveInfoCompat(
+        pm: PackageManager,
+        apkPath: String,
+        flags: Int,
+    ): PackageInfo? = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(apkPath, PackageManager.PackageInfoFlags.of(flags.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(apkPath, flags)
+        }
+    }.getOrNull()
+
+    @Suppress("DEPRECATION")
+    private fun extractCertSha256Set(info: PackageInfo): Set<String> {
+        val signatures: Array<Signature> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo
+            signingInfo?.apkContentsSigners
+                ?: signingInfo?.signingCertificateHistory
+                ?: emptyArray()
+        } else {
+            info.signatures ?: emptyArray()
+        }
+        val md = MessageDigest.getInstance("SHA-256")
+        return signatures.map { sig ->
+            md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }.lowercase()
+        }.toSet()
+    }
+
     private fun fetchText(url: String): Result<String> = runCatching {
         val request = Request.Builder()
             .url(url)
-            .header("Accept", "application/json")
+            .header("Accept", "application/vnd.github+json, application/json")
             .header("User-Agent", "JARVIS-Android/${BuildConfig.VERSION_NAME}")
             .build()
         http.newCall(request).execute().use { response ->

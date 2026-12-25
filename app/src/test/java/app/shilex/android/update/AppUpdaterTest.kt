@@ -9,75 +9,177 @@ import org.junit.Test
 
 class AppUpdaterTest {
     @Test
-    fun resolveEndpointSupportsOwnerRepoGithubUrlsAndDirectJsonOnlyOverHttps() {
+    fun resolveEndpointsPrioritizesLatestJsonAndApiOverHttps() {
         assertEquals(
-            "https://api.github.com/repos/ghansham/jarvis/releases/latest",
-            AppUpdater.resolveEndpoint("ghansham/jarvis"),
+            "https://api.github.com/repos/h4harshill/jarvis-android/releases/latest",
+            AppUpdater.resolveEndpoint("h4harshill/jarvis-android"),
         )
         assertEquals(
-            "https://api.github.com/repos/ghansham/jarvis/releases/latest",
-            AppUpdater.resolveEndpoint("https://github.com/ghansham/jarvis/releases"),
+            listOf(
+                "https://github.com/h4harshill/jarvis-android/releases/latest/download/latest.json",
+                "https://api.github.com/repos/h4harshill/jarvis-android/releases/latest",
+            ),
+            AppUpdater.resolveEndpoints("h4harshill/jarvis-android"),
         )
         assertEquals(
-            "https://github.com/ghansham/jarvis/releases/latest/download/version.json",
-            AppUpdater.resolveEndpoint("https://github.com/ghansham/jarvis/releases/latest/download/version.json"),
+            listOf(
+                "https://github.com/h4harshill/jarvis-android/releases/latest/download/latest.json",
+                "https://github.com/h4harshill/jarvis-android/releases/latest/download/version.json",
+                "https://api.github.com/repos/h4harshill/jarvis-android/releases/latest",
+            ),
+            AppUpdater.resolveEndpoints("https://github.com/h4harshill/jarvis-android/releases/latest/download/latest.json"),
         )
-        assertNull(AppUpdater.resolveEndpoint("http://example.com/version.json"))
+        assertNull(AppUpdater.resolveEndpoint("http://example.com/latest.json"))
+        assertTrue(AppUpdater.resolveEndpoints("http://example.com/latest.json").isEmpty())
         assertNull(AppUpdater.resolveEndpoint("   "))
     }
 
     @Test
-    fun parsesFlatVersionJsonAndRejectsInsecureHttpApkUrl() {
+    fun parsesLatestJsonManifestWithMandatoryAndCertFields() {
+        val apkSha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        val certSha = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
         val validJson = """
             {
-              "versionCode": 6,
-              "versionName": "0.2.4",
-              "apkUrl": "https://github.com/ghansham/jarvis/releases/download/v0.2.4/JARVIS-v0.2.4-release.apk",
-              "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-              "notes": "Consistent signing & update fixes"
+              "versionCode": 12,
+              "versionName": "0.2.5",
+              "apkUrl": "https://github.com/h4harshill/jarvis-android/releases/download/v0.2.5-b12/JARVIS-v0.2.5-release.apk",
+              "releaseNotes": "Real GitHub OTA updater with PackageInstaller",
+              "mandatoryUpdate": true,
+              "sha256": "$apkSha",
+              "signingCertSha256": "FE:DC:BA:98:76:54:32:10:FE:DC:BA:98:76:54:32:10:FE:DC:BA:98:76:54:32:10:FE:DC:BA:98:76:54:32:10"
             }
         """.trimIndent()
         val parsed = AppUpdater.parseRemoteManifest(validJson)
         assertNotNull(parsed)
-        assertEquals(6L, parsed!!.versionCode)
-        assertEquals("0.2.4", parsed.versionName)
-        assertEquals("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", parsed.sha256)
-        assertTrue(AppUpdater.isNewerVersion(parsed, currentCode = 5L, currentName = "0.2.3"))
-        assertFalse(AppUpdater.isNewerVersion(parsed, currentCode = 6L, currentName = "0.2.4"))
+        assertEquals(12L, parsed!!.versionCode)
+        assertEquals("0.2.5", parsed.versionName)
+        assertEquals("Real GitHub OTA updater with PackageInstaller", parsed.releaseNotes)
+        assertTrue(parsed.mandatoryUpdate)
+        assertEquals(apkSha, parsed.sha256)
+        assertEquals(certSha, parsed.signingCertSha256)
 
-        val insecureJson = """{"versionCode": 7, "versionName": "0.2.5", "apkUrl": "http://bad.example.com/app.apk"}"""
+        assertTrue(AppUpdater.isNewerVersion(parsed, currentCode = 11L, currentName = "0.2.4"))
+        assertFalse(AppUpdater.isNewerVersion(parsed, currentCode = 12L, currentName = "0.2.5"))
+        assertFalse(AppUpdater.isNewerVersion(parsed, currentCode = 15L, currentName = "0.3.0"))
+
+        val insecureJson = """{"versionCode": 13, "versionName": "0.2.6", "apkUrl": "http://bad.example.com/app.apk"}"""
         assertNull(AppUpdater.parseRemoteManifest(insecureJson))
     }
 
     @Test
-    fun parsesGitHubReleaseJsonWithCompanionVersionJsonAndApkAsset() {
+    fun parsesGitHubReleaseJsonAndSkipsDraftsAndPrereleases() {
         val sha = "a".repeat(64)
         val ghJson = """
             {
-              "tag_name": "v0.2.4-b7",
-              "name": "JARVIS (v0.2.4-b7)",
-              "body": "Automated Android APK build (versionCode `7`)\n- SHA-256: `$sha`",
+              "tag_name": "v0.2.5-b14",
+              "name": "JARVIS (v0.2.5-b14)",
+              "draft": false,
+              "prerelease": false,
+              "body": "Automated Android APK build (versionCode `14`)\n- SHA-256: `$sha`",
               "assets": [
                 {
-                  "name": "JARVIS-v0.2.4-release.apk",
-                  "browser_download_url": "https://github.com/ghansham/jarvis/releases/download/v0.2.4-b7/JARVIS-v0.2.4-release.apk"
+                  "name": "JARVIS-v0.2.5-release.apk",
+                  "browser_download_url": "https://github.com/h4harshill/jarvis-android/releases/download/v0.2.5-b14/JARVIS-v0.2.5-release.apk"
+                },
+                {
+                  "name": "latest.json",
+                  "browser_download_url": "https://github.com/h4harshill/jarvis-android/releases/download/v0.2.5-b14/latest.json"
                 },
                 {
                   "name": "version.json",
-                  "browser_download_url": "https://github.com/ghansham/jarvis/releases/download/v0.2.4-b7/version.json"
+                  "browser_download_url": "https://github.com/h4harshill/jarvis-android/releases/download/v0.2.5-b14/version.json"
                 }
               ]
             }
         """.trimIndent()
         val parsed = AppUpdater.parseRemoteManifest(ghJson)
         assertNotNull(parsed)
-        assertEquals(7L, parsed!!.versionCode)
-        assertEquals("0.2.4", parsed.versionName)
+        assertEquals(14L, parsed!!.versionCode)
+        assertEquals("0.2.5", parsed.versionName)
         assertEquals(sha, parsed.sha256)
         assertEquals(
-            "https://github.com/ghansham/jarvis/releases/download/v0.2.4-b7/version.json",
-            parsed.companionVersionJsonUrl,
+            listOf(
+                "https://github.com/h4harshill/jarvis-android/releases/download/v0.2.5-b14/latest.json",
+                "https://github.com/h4harshill/jarvis-android/releases/download/v0.2.5-b14/version.json",
+            ),
+            parsed.companionManifestUrls,
         )
-        assertTrue(AppUpdater.isNewerVersion(parsed, currentCode = 5L, currentName = "0.2.3"))
+        assertTrue(AppUpdater.isNewerVersion(parsed, currentCode = 6L, currentName = "0.2.4"))
+
+        val draftJson = ghJson.replace("\"draft\": false", "\"draft\": true")
+        assertNull(AppUpdater.parseRemoteManifest(draftJson))
+    }
+
+    @Test
+    fun strictVersionCodeCheckIgnoresZeroCodeOrEqualBuilds() {
+        val noCode = AppUpdater.RemoteRelease(
+            versionCode = 0L,
+            versionName = "9.9.9",
+            apkUrl = "https://github.com/h4harshill/jarvis-android/releases/download/v9/app.apk",
+        )
+        assertFalse(AppUpdater.isNewerVersion(noCode, currentCode = 6L, currentName = "0.2.4"))
+    }
+
+    @Test
+    fun compatibilityRulesRejectMismatchedPackageOrSigningCertificate() {
+        val certA = "a".repeat(64)
+        val certB = "b".repeat(64)
+
+        assertNull(
+            AppUpdater.checkCompatibilityRules(
+                expectedPackage = "app.shilex.android",
+                apkPackage = "app.shilex.android",
+                installedVersionCode = 6L,
+                apkVersionCode = 10L,
+                installedCerts = setOf(certA),
+                apkCerts = setOf(certA),
+                expectedManifestCertSha256 = certA,
+            ),
+        )
+
+        val certMismatch = AppUpdater.checkCompatibilityRules(
+            expectedPackage = "app.shilex.android",
+            apkPackage = "app.shilex.android",
+            installedVersionCode = 6L,
+            apkVersionCode = 10L,
+            installedCerts = setOf(certA),
+            apkCerts = setOf(certB),
+        )
+        assertNotNull(certMismatch)
+        assertTrue(certMismatch!!.contains("compatibility error", ignoreCase = true))
+
+        val pkgMismatch = AppUpdater.checkCompatibilityRules(
+            expectedPackage = "app.shilex.android",
+            apkPackage = "com.other.app",
+            installedVersionCode = 6L,
+            apkVersionCode = 10L,
+            installedCerts = setOf(certA),
+            apkCerts = setOf(certA),
+        )
+        assertNotNull(pkgMismatch)
+        assertTrue(pkgMismatch!!.contains("packageName mismatch", ignoreCase = true))
+
+        val downgradeErr = AppUpdater.checkCompatibilityRules(
+            expectedPackage = "app.shilex.android",
+            apkPackage = "app.shilex.android",
+            installedVersionCode = 10L,
+            apkVersionCode = 10L,
+            installedCerts = setOf(certA),
+            apkCerts = setOf(certA),
+        )
+        assertNotNull(downgradeErr)
+        assertTrue(downgradeErr!!.contains("not newer", ignoreCase = true))
+
+        val manifestCertErr = AppUpdater.checkCompatibilityRules(
+            expectedPackage = "app.shilex.android",
+            apkPackage = "app.shilex.android",
+            installedVersionCode = 6L,
+            apkVersionCode = 10L,
+            installedCerts = setOf(certA),
+            apkCerts = setOf(certA),
+            expectedManifestCertSha256 = certB,
+        )
+        assertNotNull(manifestCertErr)
+        assertTrue(manifestCertErr!!.contains("manifest", ignoreCase = true))
     }
 }

@@ -60,14 +60,24 @@ class TalkOverTest {
     }
 
     @Test
-    fun dualMicSourcesPrioritizeVoiceCommunication() {
+    fun normalMicSourcesAvoidVoiceCommunicationCallMode() {
         assertEquals(
-            android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION,
             MicRecorder.NOISE_CANCEL_SOURCES.first(),
+        )
+        assertFalse(
+            MicRecorder.NOISE_CANCEL_SOURCES.contains(
+                android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            ),
         )
         assertEquals(
             android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION,
             MicRecorder.PLAIN_SOURCES.first(),
+        )
+        assertFalse(
+            MicRecorder.PLAIN_SOURCES.contains(
+                android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            ),
         )
     }
 

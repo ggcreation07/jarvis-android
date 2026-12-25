@@ -31,16 +31,11 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 class ControlOverlay(
     private val service: AccessibilityService,
-    private val onShowPointer: () -> Unit = {},
-    private val onRevealPointer: () -> Unit = {},
-    private val isPointerHidden: () -> Boolean = { false },
     private val onStopAll: () -> Unit = {},
-    private val onHideAll: () -> Unit = {},
 ) {
     private val windows = service.getSystemService(WindowManager::class.java)
     private val main = Handler(Looper.getMainLooper())
     private var strip: View? = null
-    private var stripHasShowButton = false
     private var card: View? = null
     private val hideStrip = Runnable { remove(strip).also { strip = null } }
 
@@ -54,32 +49,17 @@ class ControlOverlay(
     /** Shows the strip for a few seconds after each action. */
     fun showActive(): Unit {
         main.post {
-            val pointerHidden = isPointerHidden()
-            if (strip == null || stripHasShowButton != pointerHidden) {
-                remove(strip)
-                stripHasShowButton = pointerHidden
-                val views: List<View> = buildList {
-                    add(text("${Branding.ASSISTANT_NAME} is using your phone", 14f))
-                    if (pointerHidden) {
-                        add(
-                            button("Show") {
-                                onRevealPointer()
-                                showActive()
-                            },
-                        )
-                    }
-                    add(
-                        button("Stop") {
-                            stopped = true
-                            Diag.i("control: stopped by the user")
-                            remove(strip).also { strip = null }
-                            onStopAll()
-                        },
-                    )
-                }
-                strip = row(*views.toTypedArray()).also { add(it, Gravity.TOP) }
+            if (strip == null) {
+                strip = row(
+                    text("${Branding.ASSISTANT_NAME} is using your phone", 14f),
+                    button("Stop") {
+                        stopped = true
+                        Diag.i("control: stopped by the user")
+                        remove(strip).also { strip = null }
+                        onStopAll()
+                    },
+                ).also { add(it, Gravity.TOP) }
             }
-            onShowPointer()
             main.removeCallbacks(hideStrip)
             main.postDelayed(hideStrip, STRIP_MS)
         }
@@ -231,7 +211,6 @@ class ControlOverlay(
         listening = null
         strip = null
         card = null
-        onHideAll()
     }
 
     private fun add(view: View, gravity: Int) {

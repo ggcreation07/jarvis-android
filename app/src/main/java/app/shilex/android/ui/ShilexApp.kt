@@ -23,6 +23,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,8 +31,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.shilex.android.assistant.AssistantViewModel
 import app.shilex.android.assistant.UiState
@@ -39,6 +42,7 @@ import app.shilex.android.local.ActivityLog
 import app.shilex.android.local.LocalPhase
 import app.shilex.android.notify.BusyCallState
 import app.shilex.android.task.Task
+import app.shilex.android.update.UpdateCoordinator
 
 /** Pure tab-history stack so Back returns one step at a time back to Home before leaving the app. */
 internal object AppBackStack {
@@ -162,7 +166,17 @@ private fun Content(
         }
         return
     }
-    BackHandler(enabled = canGoBack, onBack = onBackTab)
+    val context = LocalContext.current
+    val updateState by UpdateCoordinator.state.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) {
+        UpdateCoordinator.autoCheckOnOpen(context)
+    }
+    LifecycleResumeEffect(Unit) {
+        UpdateCoordinator.onResume(context)
+        UpdateCoordinator.checkOnForegroundIfDue(context)
+        onPauseOrDispose { }
+    }
+    BackHandler(enabled = canGoBack && !updateState.popupVisible, onBack = onBackTab)
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val isSettingsTab = Tab.entries[tab] == Tab.Settings
     val settingsColors = SettingsPalette.current()
@@ -177,8 +191,9 @@ private fun Content(
         }
         onDispose { }
     }
-    Scaffold(
-        containerColor = if (isSettingsTab) settingsColors.background else MaterialTheme.colorScheme.background,
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(
+            containerColor = if (isSettingsTab) settingsColors.background else MaterialTheme.colorScheme.background,
         bottomBar = {
             if (!imeVisible) {
                 androidx.compose.foundation.layout.Column {
@@ -252,6 +267,8 @@ private fun Content(
                     onTakeOverCall = assistant::takeOverBusyCall,
                     onEndBusyCall = assistant::endBusyCall,
                     onDismissBusySummary = assistant::dismissBusyCallSummary,
+                    updateState = updateState,
+                    onUpdateArrowClick = { UpdateCoordinator.openAndCheck(context) },
                 )
                 Tab.Automations -> AutomationsScreen()
                 Tab.Activity -> ActivityScreen(
@@ -262,5 +279,13 @@ private fun Content(
                 Tab.Settings -> SettingsScreen(assistant)
             }
         }
+        }
+        HomeUpdatePopup(
+            updateState = updateState,
+            assistantName = assistantName,
+            onUpdateClick = { UpdateCoordinator.triggerPrimaryAction(context) },
+            onRetryCheck = { UpdateCoordinator.recheck(context, showPopup = true) },
+            onDismiss = { UpdateCoordinator.dismissPopup() },
+        )
     }
 }

@@ -65,11 +65,6 @@ class Settings(context: Context) {
         if (category == AssistantCategory.Female) femaleAvatarId = id else maleAvatarId = id
     }
 
-    /** Opacity (0f..1f) of the floating Anime tap pointer shown while JARVIS controls the phone; 0f hides it. */
-    var animePointerOpacity: Float
-        get() = prefs.getFloat("anime_pointer_opacity", 1f).coerceIn(0f, 1f)
-        set(value) = prefs.edit().putFloat("anime_pointer_opacity", value.coerceIn(0f, 1f)).apply()
-
     /** "auto", "hinglish" or a language code (assistant/Languages), as on desktop. Old values
      *  "english"/"hindi" read as "en"/"hi"; unknown ones as "auto". */
     var replyLanguage: String

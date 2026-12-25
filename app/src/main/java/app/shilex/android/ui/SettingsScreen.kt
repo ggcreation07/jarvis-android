@@ -944,128 +944,55 @@ private fun AboutContent(context: Context, assistantName: String) {
 
 @Composable
 private fun AppUpdatesSection(context: Context, assistantName: String) {
-    val scope = rememberCoroutineScope()
+    val updateState by app.shilex.android.update.UpdateCoordinator.state.collectAsStateWithLifecycle()
     var savedSource by remember { mutableStateOf(app.shilex.android.update.AppUpdater.savedSource(context)) }
     var draftSource by remember { mutableStateOf(savedSource) }
     var editingSource by remember { mutableStateOf(false) }
 
-    var checking by remember { mutableStateOf(false) }
-    var downloading by remember { mutableStateOf(false) }
-    var progressPct by remember { mutableIntStateOf(0) }
-    var availableRelease by remember { mutableStateOf<app.shilex.android.update.AppUpdater.RemoteRelease?>(null) }
-    var downloadedApk by remember { mutableStateOf<java.io.File?>(null) }
-    var needsInstallPerm by remember { mutableStateOf(false) }
-    var statusText by remember {
-        mutableStateOf(
-            if (savedSource.isBlank()) {
-                "Set your GitHub repo (owner/repo) or version.json URL to check for updates."
-            } else {
-                "Installed: v${app.shilex.android.update.AppUpdater.currentVersionName(context)} (build ${app.shilex.android.update.AppUpdater.currentVersionCode(context)}). Tap Check for newer APKs."
-            },
-        )
-    }
-
-    LifecycleResumeEffect(Unit) {
-        val pendingFile = downloadedApk
-        if (pendingFile != null && needsInstallPerm && app.shilex.android.update.AppUpdater.canInstallPackages(context)) {
-            needsInstallPerm = false
-            statusText = "Install permission granted! Tap Install APK to update $assistantName."
-        }
-        onPauseOrDispose { }
-    }
-
-    val runCheck: (String) -> Unit = { source ->
-        if (!checking && !downloading) {
-            checking = true
-            availableRelease = null
-            downloadedApk = null
-            needsInstallPerm = false
-            statusText = "Checking for updates..."
-            scope.launch {
-                when (val result = app.shilex.android.update.AppUpdater.checkForUpdate(context, source)) {
-                    is app.shilex.android.update.AppUpdater.CheckResult.MissingSource -> {
-                        editingSource = true
-                        statusText = "Enter a GitHub owner/repo or https://.../version.json URL first."
-                    }
-                    is app.shilex.android.update.AppUpdater.CheckResult.UpToDate -> {
-                        statusText = "Up to date (v${result.currentName}, build ${result.currentCode})."
-                    }
-                    is app.shilex.android.update.AppUpdater.CheckResult.Available -> {
-                        availableRelease = result.release
-                        val buildLabel = if (result.release.versionCode > 0) "build ${result.release.versionCode}" else "latest"
-                        val notesSuffix = if (result.release.notes.isNotBlank()) " · ${result.release.notes}" else ""
-                        statusText = "Update available: v${result.release.versionName} ($buildLabel)$notesSuffix"
-                    }
-                    is app.shilex.android.update.AppUpdater.CheckResult.Error -> {
-                        statusText = "Update check failed: ${result.message}"
-                    }
-                }
-                checking = false
+    val statusText = remember(updateState, savedSource) {
+        when (updateState.phase) {
+            app.shilex.android.update.UpdatePhase.Idle -> {
+                "Installed: v${app.shilex.android.update.AppUpdater.currentVersionName(context)} " +
+                    "(build ${app.shilex.android.update.AppUpdater.currentVersionCode(context)}). Tap Check for newer APKs."
             }
-        }
-    }
-
-    val triggerInstall: (java.io.File) -> Unit = { file ->
-        when (val res = app.shilex.android.update.AppUpdater.launchApkInstall(context, file)) {
-            is app.shilex.android.update.AppUpdater.InstallResult.Launched -> {
-                needsInstallPerm = false
-                statusText = "Installer opened. Tap Update to install over the current app."
+            app.shilex.android.update.UpdatePhase.Available -> {
+                val rel = updateState.release
+                val buildLabel = if (rel != null && rel.versionCode > 0) "build ${rel.versionCode}" else "latest"
+                val notesSuffix = if (!rel?.releaseNotes.isNullOrBlank()) " · ${rel!!.releaseNotes}" else ""
+                "Update available: v${rel?.versionName.orEmpty()} ($buildLabel)$notesSuffix"
             }
-            is app.shilex.android.update.AppUpdater.InstallResult.NeedsUnknownSourcesPermission -> {
-                needsInstallPerm = true
-                statusText = "Allow \"Install unknown apps\" for $assistantName, then return and tap Install APK."
-                app.shilex.android.update.AppUpdater.openUnknownAppSourcesSettings(context)
-            }
-            is app.shilex.android.update.AppUpdater.InstallResult.Error -> {
-                statusText = res.message
-            }
+            else -> updateState.message
         }
     }
 
     InfoRow("Check for updates", statusText) {
+        val actionLabel = updateState.actionLabel
         when {
-            downloadedApk != null -> {
+            actionLabel != null -> {
                 TextButton(
                     modifier = Modifier.heightIn(min = 48.dp).testTag("install_update_button"),
-                    onClick = { downloadedApk?.let(triggerInstall) },
-                ) { Text(if (needsInstallPerm) "Allow" else "Install") }
-            }
-            availableRelease != null && !downloading -> {
-                TextButton(
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("download_update_button"),
-                    onClick = {
-                        val rel = availableRelease ?: return@TextButton
-                        downloading = true
-                        progressPct = 0
-                        statusText = "Downloading v${rel.versionName}..."
-                        scope.launch {
-                            app.shilex.android.update.AppUpdater.downloadApk(context, rel) { pct ->
-                                progressPct = pct
-                            }.onSuccess { file ->
-                                downloadedApk = file
-                                downloading = false
-                                triggerInstall(file)
-                            }.onFailure { err ->
-                                downloading = false
-                                statusText = "Download failed: ${err.message}"
-                            }
-                        }
-                    },
-                ) { Text("Update") }
+                    onClick = { app.shilex.android.update.UpdateCoordinator.triggerPrimaryAction(context) },
+                ) { Text(if (actionLabel == "Allow & Install") "Allow" else actionLabel) }
             }
             else -> {
                 TextButton(
-                    enabled = !checking && !downloading,
+                    enabled = !updateState.isBusy,
                     modifier = Modifier.heightIn(min = 48.dp).testTag("check_updates_button"),
-                    onClick = { runCheck(savedSource) },
-                ) { Text(if (checking) "..." else "Check") }
+                    onClick = {
+                        app.shilex.android.update.UpdateCoordinator.recheck(
+                            context = context,
+                            showPopup = false,
+                            sourceOverride = savedSource,
+                        )
+                    },
+                ) { Text(if (updateState.isBusy) "..." else "Check") }
             }
         }
     }
 
-    if (downloading) {
+    if (updateState.phase == app.shilex.android.update.UpdatePhase.Downloading) {
         LinearProgressIndicator(
-            progress = { progressPct / 100f },
+            progress = { (updateState.progressPct / 100f).coerceIn(0f, 1f) },
             modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
         )
     }
@@ -1098,8 +1025,8 @@ private fun AppUpdatesSection(context: Context, assistantName: String) {
             OutlinedTextField(
                 value = draftSource,
                 onValueChange = { draftSource = it },
-                label = { Text("GitHub owner/repo or version.json URL") },
-                placeholder = { Text("owner/jarvis or https://.../version.json") },
+                label = { Text("GitHub owner/repo or latest.json URL") },
+                placeholder = { Text("h4harshill/jarvis-android or https://.../latest.json") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("update_source_input"),
             )
@@ -1111,7 +1038,11 @@ private fun AppUpdatesSection(context: Context, assistantName: String) {
                         app.shilex.android.update.AppUpdater.saveSource(context, cleaned)
                         savedSource = cleaned
                         editingSource = false
-                        runCheck(cleaned)
+                        app.shilex.android.update.UpdateCoordinator.recheck(
+                            context = context,
+                            showPopup = false,
+                            sourceOverride = cleaned,
+                        )
                     },
                     modifier = Modifier.heightIn(min = 48.dp).testTag("save_update_source_button"),
                 ) { Text("Save & Check") }

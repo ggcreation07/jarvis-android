@@ -136,8 +136,13 @@ fun ControlCard(modifier: Modifier = Modifier, showWhenOn: Boolean = false) {
             modifier = Modifier.padding(vertical = 6.dp),
         )
         if (inPhoneCall) {
+            val msg = if (isCellularCallActive(context)) {
+                "A phone call is active right now. End the call first — Android blocks turning on Accessibility during calls."
+            } else {
+                "Another app is holding call/VoIP audio right now. Close it or tap Turn on (it pauses ${Branding.ASSISTANT_NAME}'s mic & overlay automatically)."
+            }
             Text(
-                "You appear to be in a call right now. End the call first — Android blocks turning on Accessibility during calls.",
+                msg,
                 color = Warning,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(bottom = 6.dp),
@@ -176,11 +181,14 @@ fun ControlCard(modifier: Modifier = Modifier, showWhenOn: Boolean = false) {
     }
 }
 
-/** Releases JARVIS's mic before opening Settings so Android 15+ never flags it as an active call. */
+/** Releases JARVIS's mic & overlays cleanly before opening Settings so Android never blocks the toggle. */
 private fun openSafely(context: Context, intent: Intent) {
-    runCatching { VoiceSession.get(context).stop("opening accessibility settings") }
-    runCatching { LocalTurn.get(context).stop() }
-    runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    val appCtx = context.applicationContext
+    app.shilex.android.permissions.PermissionManager.releaseForSystemSettings(appCtx)
+    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+        { runCatching { appCtx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } },
+        300L,
+    )
 }
 
 private fun openBatterySettings(context: Context) {
@@ -189,6 +197,11 @@ private fun openBatterySettings(context: Context) {
     runCatching { context.startActivity(batteryIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         .onFailure { openSafely(context, fallback) }
 }
+
+private fun isCellularCallActive(context: Context): Boolean = runCatching {
+    val mode = context.getSystemService(AudioManager::class.java)?.mode
+    mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE
+}.getOrDefault(false)
 
 private fun isPhoneCallActive(context: Context): Boolean = runCatching {
     val mode = context.getSystemService(AudioManager::class.java)?.mode

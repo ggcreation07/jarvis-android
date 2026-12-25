@@ -129,6 +129,8 @@ fun HomeScreen(
     onTakeOverCall: () -> Unit = {},
     onEndBusyCall: () -> Unit = {},
     onDismissBusySummary: () -> Unit = {},
+    updateState: app.shilex.android.update.UpdateUiState = app.shilex.android.update.UpdateUiState(),
+    onUpdateArrowClick: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -158,6 +160,12 @@ fun HomeScreen(
                     modifier = Modifier.testTag("clear_chat_button"),
                 ) { Text("Clear") }
             }
+            UpdateArrowButton(
+                hasUpdate = updateState.hasUpdateBadge,
+                busy = updateState.isBusy,
+                onClick = onUpdateArrowClick,
+            )
+            Spacer(Modifier.width(4.dp))
             Pill(now.badge, if (now.live) Accent else Muted)
         }
 

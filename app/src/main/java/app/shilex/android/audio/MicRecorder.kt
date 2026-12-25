@@ -20,9 +20,10 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 16 kHz mono PCM from the mic, in 100 ms chunks, on its own thread.
- * Uses [MediaRecorder.AudioSource.VOICE_COMMUNICATION] first when noise cancellation is enabled
- * so dual-mic phones engage both primary and secondary noise-cancellation microphones in the
- * hardware Audio HAL, plus [NoiseSuppressor], [AcousticEchoCanceler], and [AutomaticGainControl].
+ * Uses [MediaRecorder.AudioSource.VOICE_RECOGNITION] first (with [NoiseSuppressor],
+ * [AcousticEchoCanceler], and [AutomaticGainControl] attached to the audio session) instead of
+ * [MediaRecorder.AudioSource.VOICE_COMMUNICATION] so Android never misclassifies normal voice chat
+ * as an active VoIP call or blocks Accessibility settings toggles.
  */
 class MicRecorder(
     private val context: Context,
@@ -227,9 +228,9 @@ class MicRecorder(
     }
 
     companion object {
-        // VOICE_COMMUNICATION engages the OEM's dual-mic (primary + secondary) uplink NR/beamforming HAL.
+        // Keep normal voice chat on VOICE_RECOGNITION / MIC (never VOICE_COMMUNICATION) so Android
+        // Settings never mistakes JARVIS listening for an active VoIP phone call.
         internal val NOISE_CANCEL_SOURCES = intArrayOf(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
             MediaRecorder.AudioSource.MIC,
         )
@@ -243,7 +244,6 @@ class MicRecorder(
         internal val PLAIN_SOURCES = intArrayOf(
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
             MediaRecorder.AudioSource.MIC,
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
         )
 
         private const val SILENT_PCM_THRESHOLD = 12

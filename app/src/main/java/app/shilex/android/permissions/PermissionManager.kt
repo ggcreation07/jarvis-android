@@ -291,11 +291,28 @@ object PermissionManager {
 
     // ---- Special settings redirect helpers ----
 
+    /** Stops active mic/voice sessions and overlays so Android doesn't block Accessibility toggles. */
+    fun releaseForSystemSettings(context: Context) {
+        val appCtx = context.applicationContext
+        runCatching { app.shilex.android.assistant.VoiceSession.get(appCtx).stop("opening accessibility settings") }
+        runCatching { app.shilex.android.local.LocalTurn.get(appCtx).stop() }
+        runCatching { FloatingOrb.dismiss(appCtx) }
+        runCatching { app.shilex.android.control.ControlService.instance?.overlay?.hideAll() }
+        runCatching { app.shilex.android.control.ControlService.instance?.indicator?.hide() }
+    }
+
     fun openAccessibilitySettings(context: Context) {
+        releaseForSystemSettings(context)
+        val appCtx = context.applicationContext
         val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        startSafely(context, intent) { openAppInfo(context) }
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+            { startSafely(appCtx, intent) { openAppInfo(appCtx) } },
+            SETTINGS_LAUNCH_DELAY_MS,
+        )
     }
+
+    private const val SETTINGS_LAUNCH_DELAY_MS = 300L
 
     fun openNotificationListenerSettings(context: Context) {
         val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
