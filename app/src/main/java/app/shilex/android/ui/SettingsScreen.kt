@@ -955,11 +955,8 @@ private fun AboutContent(context: Context, assistantName: String) {
 @Composable
 private fun AppUpdatesSection(context: Context, assistantName: String) {
     val updateState by app.shilex.android.update.UpdateCoordinator.state.collectAsStateWithLifecycle()
-    var savedSource by remember { mutableStateOf(app.shilex.android.update.AppUpdater.savedSource(context)) }
-    var draftSource by remember { mutableStateOf(savedSource) }
-    var editingSource by remember { mutableStateOf(false) }
 
-    val statusText = remember(updateState, savedSource) {
+    val statusText = remember(updateState) {
         when (updateState.phase) {
             app.shilex.android.update.UpdatePhase.Idle -> {
                 "Installed: v${app.shilex.android.update.AppUpdater.currentVersionName(context)} " +
@@ -992,7 +989,6 @@ private fun AppUpdatesSection(context: Context, assistantName: String) {
                         app.shilex.android.update.UpdateCoordinator.recheck(
                             context = context,
                             showPopup = false,
-                            sourceOverride = savedSource,
                         )
                     },
                 ) { Text(if (updateState.isBusy) "..." else "Check") }
@@ -1005,63 +1001,6 @@ private fun AppUpdatesSection(context: Context, assistantName: String) {
             progress = { (updateState.progressPct / 100f).coerceIn(0f, 1f) },
             modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
         )
-    }
-
-    if (!editingSource) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = if (savedSource.isBlank()) "Update source: not set" else "Source: $savedSource",
-                style = MaterialTheme.typography.bodySmall,
-                color = Muted,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(
-                modifier = Modifier.heightIn(min = 48.dp).testTag("edit_update_source_button"),
-                onClick = {
-                    draftSource = savedSource
-                    editingSource = true
-                },
-            ) { Text(if (savedSource.isBlank()) "Set" else "Edit") }
-        }
-    } else {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedTextField(
-                value = draftSource,
-                onValueChange = { draftSource = it },
-                label = { Text("GitHub owner/repo or latest.json URL") },
-                placeholder = { Text("h4harshill/jarvis-android or https://.../latest.json") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("update_source_input"),
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    enabled = draftSource.isNotBlank(),
-                    onClick = {
-                        val cleaned = draftSource.trim()
-                        app.shilex.android.update.AppUpdater.saveSource(context, cleaned)
-                        savedSource = cleaned
-                        editingSource = false
-                        app.shilex.android.update.UpdateCoordinator.recheck(
-                            context = context,
-                            showPopup = false,
-                            sourceOverride = cleaned,
-                        )
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("save_update_source_button"),
-                ) { Text("Save & Check") }
-                TextButton(
-                    onClick = { editingSource = false },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("Cancel") }
-            }
-        }
     }
 }
 

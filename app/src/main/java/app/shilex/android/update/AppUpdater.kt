@@ -85,19 +85,13 @@ object AppUpdater {
             getPackageInfoCompat(context, 0)?.versionName ?: BuildConfig.VERSION_NAME
         }.getOrDefault(BuildConfig.VERSION_NAME)
 
+    /** Update source is locked at build time so users cannot alter or spoof the OTA endpoint. */
     fun savedSource(context: Context): String {
-        val stored = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_SOURCE, null)
-            ?.trim()
-            .orEmpty()
-        return stored.ifEmpty { UpdateConfig.defaultSource() }
-    }
-
-    fun saveSource(context: Context, source: String) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_SOURCE, source.trim())
-            .apply()
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.contains(KEY_SOURCE)) {
+            prefs.edit().remove(KEY_SOURCE).apply()
+        }
+        return UpdateConfig.defaultSource()
     }
 
     /** Primary endpoint for UI display / tests. */
@@ -285,24 +279,19 @@ object AppUpdater {
 
     suspend fun checkForUpdate(
         context: Context,
-        sourceOverride: String? = null,
     ): CheckResult = withContext(Dispatchers.IO) {
         if (!Network.online(context)) {
             return@withContext CheckResult.Error("No internet connection.", offline = true)
         }
-        val rawSource = sourceOverride?.trim()?.ifEmpty { null } ?: savedSource(context)
+        val rawSource = savedSource(context)
         val endpoints = resolveEndpoints(rawSource)
         if (endpoints.isEmpty()) {
-            return@withContext if (rawSource.isBlank()) {
-                CheckResult.MissingSource
-            } else {
-                CheckResult.Error("Enter an https:// latest.json URL or GitHub owner/repo.")
-            }
+            return@withContext CheckResult.MissingSource
         }
 
         val currentCode = currentVersionCode(context)
         val currentName = currentVersionName(context)
-        Diag.i("updater: checking ${endpoints.first()} (current=$currentName/$currentCode)")
+        Diag.i("updater: checking for updates (current=$currentName/$currentCode)")
 
         var parsedRelease: RemoteRelease? = null
         var lastError: String? = null
@@ -424,6 +413,7 @@ object AppUpdater {
         if (!apkFile.exists() || apkFile.length() <= 0L) return "Downloaded APK file missing."
         val flags = signingPackageFlags()
         val archiveInfo = getPackageArchiveInfoCompat(context.packageManager, apkFile.absolutePath, flags)
+            ?.takeIf { it.applicationInfo != null }
             ?: return "Downloaded APK could not be parsed as a valid Android package."
         val installedInfo = getPackageInfoCompat(context, flags)
         val installedCerts = installedInfo?.let(::extractCertSha256Set).orEmpty()
@@ -497,6 +487,7 @@ object AppUpdater {
                     }
                 }
                 val callbackIntent = Intent(context, UpdateInstallReceiver::class.java)
+                    .setPackage(context.packageName)
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
                 val pending = PendingIntent.getBroadcast(context, sessionId, callbackIntent, flags)
                 session.commit(pending.intentSender)

@@ -47,11 +47,25 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                 UpdateCoordinator.onInstallCancelled()
             }
 
+            PackageInstaller.STATUS_FAILURE_INVALID -> {
+                val detail = rawMsg.ifBlank {
+                    "Package is invalid or has a lower/equal build number than the installed app."
+                }
+                UpdateCoordinator.onInstallFailure("Invalid APK package: $detail")
+            }
+
             PackageInstaller.STATUS_FAILURE_CONFLICT,
             PackageInstaller.STATUS_FAILURE_INCOMPATIBLE,
             -> {
-                val detail = rawMsg.ifBlank { "Signing certificate or package signature does not match the installed app." }
+                val detail = rawMsg.ifBlank {
+                    "Signing key differs from the installed JARVIS app. Uninstall the older build once before installing this release."
+                }
                 UpdateCoordinator.onInstallFailure("Update compatibility error: $detail")
+            }
+
+            PackageInstaller.STATUS_FAILURE_STORAGE -> {
+                val detail = rawMsg.ifBlank { "Not enough free internal storage to install JARVIS." }
+                UpdateCoordinator.onInstallFailure(detail)
             }
 
             else -> {

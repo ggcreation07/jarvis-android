@@ -182,4 +182,13 @@ class AppUpdaterTest {
         assertNotNull(manifestCertErr)
         assertTrue(manifestCertErr!!.contains("manifest", ignoreCase = true))
     }
+
+    @Test
+    fun updateSourceDefaultsToLockedGitHubRepository() {
+        val defaultSource = UpdateConfig.defaultSource()
+        assertTrue(defaultSource.isNotBlank())
+        val endpoints = AppUpdater.resolveEndpoints(defaultSource)
+        assertTrue(endpoints.isNotEmpty())
+        assertTrue(endpoints.all { it.startsWith("https://") })
+    }
 }

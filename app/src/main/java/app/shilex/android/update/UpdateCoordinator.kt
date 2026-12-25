@@ -108,13 +108,12 @@ object UpdateCoordinator {
     }
 
     /** Manual check from Settings or retry action. */
-    fun recheck(context: Context, showPopup: Boolean = false, sourceOverride: String? = null) {
+    fun recheck(context: Context, showPopup: Boolean = false) {
         lastCheckElapsedMs = SystemClock.elapsedRealtime()
         runCheck(
             appCtx = context.applicationContext,
             showPopupAlways = showPopup,
             silentWhenOfflineOrError = false,
-            sourceOverride = sourceOverride,
         )
     }
 
@@ -281,7 +280,6 @@ object UpdateCoordinator {
         appCtx: Context,
         showPopupAlways: Boolean,
         silentWhenOfflineOrError: Boolean,
-        sourceOverride: String? = null,
     ) {
         if (_state.value.isBusy) return
         val prevState = _state.value
@@ -295,17 +293,17 @@ object UpdateCoordinator {
                 release = null,
                 downloadedApk = null,
                 progressPct = 0,
-                message = "Checking GitHub Releases…",
+                message = "Checking for updates…",
                 popupVisible = showPopupAlways || it.popupVisible,
             )
         }
         scope.launch {
-            when (val result = AppUpdater.checkForUpdate(appCtx, sourceOverride)) {
+            when (val result = AppUpdater.checkForUpdate(appCtx)) {
                 is AppUpdater.CheckResult.MissingSource -> {
                     _state.update {
                         it.copy(
                             phase = UpdatePhase.MissingSource,
-                            message = "Set GitHub repo or latest.json URL in Settings → App updates.",
+                            message = "Updates are not configured for this build.",
                             popupVisible = showPopupAlways,
                         )
                     }
@@ -328,7 +326,7 @@ object UpdateCoordinator {
                             currentVersionName = result.currentName,
                             currentVersionCode = result.currentCode,
                             release = result.release,
-                            message = result.release.releaseNotes.ifBlank { "A newer version is ready on GitHub Releases." },
+                            message = result.release.releaseNotes.ifBlank { "A newer version of JARVIS is ready to install." },
                             popupVisible = true,
                         )
                     }

@@ -16,10 +16,10 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = (providers.gradleProperty("versionCode").orNull
-            ?: System.getenv("JARVIS_VERSION_CODE"))?.toIntOrNull() ?: 6
+            ?: System.getenv("JARVIS_VERSION_CODE"))?.toIntOrNull() ?: 100
         versionName = providers.gradleProperty("versionName").orNull
             ?: System.getenv("JARVIS_VERSION_NAME")
-            ?: "0.2.4"
+            ?: "0.2.5"
         val phonesOnly = providers.gradleProperty("phonesOnly").orNull == "true"
         ndk {
             abiFilters += if (phonesOnly) listOf("arm64-v8a", "armeabi-v7a") else listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -89,6 +89,16 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+    packaging {
+        resources {
+            excludes += setOf(
+                "META-INF/AL2.0",
+                "META-INF/LGPL2.1",
+                "META-INF/LICENSE*",
+                "META-INF/*.version",
+            )
+        }
     }
     // Android calls such as Log do nothing in local unit tests instead of throwing.
     testOptions {
