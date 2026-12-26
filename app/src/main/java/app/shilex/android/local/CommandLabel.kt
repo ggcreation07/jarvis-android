@@ -39,4 +39,6 @@ val LocalCommand.label: String
         LocalCommand.WhoAreYou -> "Assistant identity"
         is LocalCommand.SetBusyCallMode -> if (command.on) "Busy mode on" else "Busy mode off"
         LocalCommand.HandleBusyCall -> "Talk on busy call"
+        LocalCommand.OpenBugBounty -> "Bug Bounty dashboard"
+        LocalCommand.OpenBugBase -> "Open BugBase"
     }

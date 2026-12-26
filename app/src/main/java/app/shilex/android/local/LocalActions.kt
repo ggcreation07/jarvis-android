@@ -84,6 +84,18 @@ class LocalActions(private val context: Context) {
         LocalCommand.WhoAreYou -> handleWhoAreYou()
         is LocalCommand.SetBusyCallMode -> handleSetBusyCallMode(command.on)
         LocalCommand.HandleBusyCall -> handleBusyCall()
+        LocalCommand.OpenBugBounty -> {
+            app.shilex.android.bugbounty.BugBountyNavigator.openDashboard()
+            LocalResult("Opening Bug Bounty dashboard.")
+        }
+        LocalCommand.OpenBugBase -> {
+            val program = app.shilex.android.bugbounty.BugBountyStore.get(context).selectedProgram()
+            val url = program?.programUrl?.takeIf { it.startsWith("https://", true) }
+                ?: program?.profileUrl?.takeIf { it.startsWith("https://", true) }
+                ?: "https://bugbase.ai/"
+            val ok = start(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            if (ok) LocalResult("Opening ${program?.name ?: "BugBase"} in your browser.") else LocalResult("Could not open browser.")
+        }
     }
 
     private fun setVolume(percent: Int): LocalResult {

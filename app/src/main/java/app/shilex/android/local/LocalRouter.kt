@@ -59,6 +59,10 @@ sealed interface LocalCommand {
     data class SetBusyCallMode(val on: Boolean) : LocalCommand
     /** Answer/attend the active or ringing call and talk to the caller on speakerphone. */
     data object HandleBusyCall : LocalCommand
+    /** Open the Authorized Bug Bounty Assistant dashboard inside JARVIS. */
+    data object OpenBugBounty : LocalCommand
+    /** Open BugBase / selected bug bounty program in the user's browser. */
+    data object OpenBugBase : LocalCommand
 }
 
 enum class DeveloperField {
@@ -110,7 +114,13 @@ object LocalRouter {
         messageCommand(s, rawLatin)?.let { return it }
         if (MORE.containsMatchIn(s)) return null // several requests or a message: Gemini's job
         return stop(s) ?: timer(s) ?: alarm(s) ?: torch(s) ?: brightness(s) ?: volume(s) ?: mute(s) ?: media(s) ?: battery(s) ?: time(s)
-            ?: busyModeCommand(s) ?: whoAreYou(rawLatin, s) ?: whoAmI(rawLatin, s) ?: developer(s) ?: mapCommand(s) ?: openApp(s)
+            ?: busyModeCommand(s) ?: bugBountyCommand(s) ?: whoAreYou(rawLatin, s) ?: whoAmI(rawLatin, s) ?: developer(s) ?: mapCommand(s) ?: openApp(s)
+    }
+
+    private fun bugBountyCommand(s: String): LocalCommand? = when {
+        s in BUG_BOUNTY_OPEN -> LocalCommand.OpenBugBounty
+        s in BUGBASE_OPEN -> LocalCommand.OpenBugBase
+        else -> null
     }
 
     fun normalize(text: String, assistantName: String = ""): String {
@@ -496,5 +506,13 @@ object LocalRouter {
         "busy mode off", "busy call mode off", "busy call off", "turn off busy mode", "disable busy mode",
         "busy mode band", "main free hoon", "mai free hoon", "mein free hoon", "ab main free hoon",
         "i am free", "im free",
+    )
+    private val BUG_BOUNTY_OPEN = setOf(
+        "bug bounty", "bug bounty dashboard", "open bug bounty", "open bug bounty dashboard",
+        "bug bounty kholo", "bug bounty dashboard kholo", "bug bounty assistant",
+    )
+    private val BUGBASE_OPEN = setOf(
+        "open bugbase", "bugbase kholo", "open bugbase profile", "selected bug bounty program kholo",
+        "bug bounty program kholo", "open selected program",
     )
 }

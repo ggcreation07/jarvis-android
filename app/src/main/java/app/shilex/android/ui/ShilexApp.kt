@@ -168,6 +168,7 @@ private fun Content(
     }
     val context = LocalContext.current
     val updateState by UpdateCoordinator.state.collectAsStateWithLifecycle()
+    val bugBountyOpen by app.shilex.android.bugbounty.BugBountyNavigator.dashboardOpen.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) {
         UpdateCoordinator.autoCheckOnOpen(context)
     }
@@ -288,5 +289,8 @@ private fun Content(
             onCancelDownload = { UpdateCoordinator.cancelDownload(context) },
             onDismiss = { UpdateCoordinator.dismissPopup() },
         )
+        if (bugBountyOpen) {
+            BugBountyScreen(onBack = { app.shilex.android.bugbounty.BugBountyNavigator.closeDashboard() })
+        }
     }
 }

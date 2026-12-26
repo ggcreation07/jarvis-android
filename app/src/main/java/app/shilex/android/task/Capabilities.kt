@@ -77,6 +77,15 @@ object Capabilities {
             "book_tickets", "Book tickets", Risk.Financial, Finish.User,
             "Check the show, seats and total, then pay in the booking app yourself. Nothing is booked until it confirms.",
         ),
+        Capability("bugbounty_open_profile", "Open BugBase / Bug Bounty", Risk.Low),
+        Capability("bugbounty_program_info", "Read bug bounty program scope", Risk.Low),
+        Capability("bugbounty_check_scope", "Validate bug bounty scope", Risk.Low),
+        Capability("bugbounty_import_policy", "Import bug bounty policy", Risk.Medium),
+        Capability("bugbounty_safe_recon", "Safe authorized recon check", Risk.Medium),
+        Capability("bugbounty_analyze_response", "Analyze HTTP response safely", Risk.Low),
+        Capability("bugbounty_manage_finding", "Manage bug bounty findings", Risk.Low),
+        Capability("bugbounty_prepare_report", "Prepare bug report draft", Risk.Low),
+        Capability("bugbounty_termux_status", "Check Termux tool status", Risk.Low),
     ).associateBy { it.tool }
 
     fun of(tool: String): Capability? = all[tool]

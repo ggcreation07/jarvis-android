@@ -49,6 +49,8 @@
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <!-- In-app APK update prompt via FileProvider / PackageInstaller for non-Play builds. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Optional Termux integration for user-confirmed, scope-validated authorized bug bounty recon. -->
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
 
     <!-- Apps JARVIS hands work to (Android 11+ hides other apps unless listed). -->
     <queries>
@@ -63,6 +65,7 @@
         <package android:name="com.google.android.deskclock" />
         <package android:name="com.android.deskclock" />
         <package android:name="com.sec.android.app.clockpackage" />
+        <package android:name="com.termux" />
         <intent>
             <action android:name="android.intent.action.SET_ALARM" />
         </intent>
@@ -252,6 +255,9 @@
         </receiver>
         <receiver
             android:name=".update.UpdateInstallReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".bugbounty.TermuxResultReceiver"
             android:exported="false" />
         <provider
             android:name="androidx.core.content.FileProvider"

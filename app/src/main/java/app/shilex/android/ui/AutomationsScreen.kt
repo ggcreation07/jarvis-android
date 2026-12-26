@@ -78,6 +78,18 @@ fun AutomationsScreen() {
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
+        Section("Security Workspace") {
+            InfoRow(
+                "Bug Bounty Assistant",
+                "BugBase scope protection, safe Termux recon, findings, evidence & report drafts.",
+            ) {
+                androidx.compose.material3.Button(
+                    onClick = { app.shilex.android.bugbounty.BugBountyNavigator.openDashboard() },
+                    modifier = androidx.compose.ui.Modifier
+                        .height(48.dp),
+                ) { Text("Open") }
+            }
+        }
         Routines()
         Group("On this phone", "Works without internet and doesn't use your Gemini key.", Accent, "Local", LOCAL)
         Group("Tasks with your OK", "Gemini plans them; you finish anything that sends, calls or pays.", Warning, "Needs you", TASKS)
