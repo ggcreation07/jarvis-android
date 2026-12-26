@@ -100,8 +100,7 @@ jobs:
         run: |
           BASE_VER=$(grep -E '^\s*\?:\s*"[0-9]+\.[0-9]+\.[0-9]+"' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
           BASE_VER=${BASE_VER:-0.2.5}
-          BASE_CODE=$(grep -E 'System\.getenv\("JARVIS_VERSION_CODE"\)\)\?\.toIntOrNull\(\)\s*\?:\s*[0-9]+' app/build.gradle.kts | head -n 1 | sed -E 's/.*\?:\s*([0-9]+).*/\1/')
-          BASE_CODE=${BASE_CODE:-100}
+          BASE_CODE=100
           INPUT_VER="${{ inputs.version_name }}"
           if [ -n "$INPUT_VER" ]; then
             VER_NAME="$INPUT_VER"
@@ -110,25 +109,63 @@ jobs:
           else
             VER_NAME="$BASE_VER"
           fi
-          VER_CODE=$((BASE_CODE + GITHUB_RUN_NUMBER))
-          PREV_CODE=$(python3 -c '
-          import json, os, urllib.request
+          EPOCH_CODE=$(( $(date -u +%s) / 60 - 29000000 ))
+          if [ "$EPOCH_CODE" -lt 101 ]; then EPOCH_CODE=101; fi
+          if [ "$EPOCH_CODE" -gt 2000000000 ]; then EPOCH_CODE=2000000000; fi
+          RUN_CODE=$((BASE_CODE + GITHUB_RUN_NUMBER))
+          VER_CODE="$EPOCH_CODE"
+          if [ "$RUN_CODE" -gt "$VER_CODE" ]; then
+            VER_CODE="$RUN_CODE"
+          fi
+          PREV_INFO=$(python3 -c '
+          import json, os, re, urllib.request
           repo = os.environ.get("GITHUB_REPOSITORY", "")
-          url = f"https://github.com/{repo}/releases/latest/download/latest.json" if repo else ""
+          gh_token = os.environ.get("GH_TOKEN", "")
           code = 0
-          if url:
+          cert = ""
+          if repo:
+              # 1) Primary: latest.json asset
               try:
-                  req = urllib.request.Request(url, headers={"User-Agent": "jarvis-ci"})
+                  req = urllib.request.Request(
+                      f"https://github.com/{repo}/releases/latest/download/latest.json",
+                      headers={"User-Agent": "jarvis-ci"},
+                  )
                   with urllib.request.urlopen(req, timeout=10) as r:
                       data = json.loads(r.read().decode("utf-8"))
                       code = int(data.get("versionCode") or 0)
+                      cert = str(data.get("signingCertSha256") or "").replace(":", "").lower()
               except Exception:
-                  code = 0
-          print(code)
-          ' | tr -dc '0-9')
+                  pass
+              # 2) Fallback: GitHub Releases API (handles missing/stale latest.json)
+              if code <= 0:
+                  try:
+                      hdrs = {"User-Agent": "jarvis-ci", "Accept": "application/vnd.github+json"}
+                      if gh_token:
+                          hdrs["Authorization"] = f"Bearer {gh_token}"
+                      req = urllib.request.Request(
+                          f"https://api.github.com/repos/{repo}/releases/latest",
+                          headers=hdrs,
+                      )
+                      with urllib.request.urlopen(req, timeout=10) as r:
+                          rel = json.loads(r.read().decode("utf-8"))
+                          tag = str(rel.get("tag_name") or "")
+                          body = str(rel.get("body") or "")
+                          m = re.search(r"versionCode[`\":=\s]*(\d+)", body, re.I) or re.search(r"-b(\d+)", tag)
+                          if m:
+                              code = int(m.group(1))
+                  except Exception:
+                      pass
+          print(f"{code}|{cert}")
+          ')
+          PREV_CODE=$(echo "$PREV_INFO" | cut -d'|' -f1 | tr -dc '0-9')
+          PREV_CERT=$(echo "$PREV_INFO" | cut -d'|' -f2 | tr -dc '0-9a-f')
           PREV_CODE=${PREV_CODE:-0}
           if [ "$PREV_CODE" -ge "$VER_CODE" ]; then
             VER_CODE=$((PREV_CODE + 1))
+          fi
+          if [ "$VER_CODE" -gt 2000000000 ]; then
+            echo "::error::Computed versionCode ($VER_CODE) exceeds Android safe maximum!"
+            exit 1
           fi
           if [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF_NAME}"
@@ -136,6 +173,7 @@ jobs:
             TAG="v${VER_NAME}-b${VER_CODE}"
           fi
           UPDATE_URL="https://github.com/${{ github.repository }}/releases/latest/download/latest.json"
+          echo "prev_cert=$PREV_CERT" >> "$GITHUB_OUTPUT"
           echo "version_code=$VER_CODE" >> "$GITHUB_OUTPUT"
           echo "version_name=$VER_NAME" >> "$GITHUB_OUTPUT"
           echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -171,7 +209,7 @@ jobs:
             exit 1
           fi
           mkdir -p dist
-          APK_NAME="JARVIS-v${VER_NAME}-${BUILD_TYPE}.apk"
+          APK_NAME="JARVIS-v${VER_NAME}-b${VER_CODE}-${BUILD_TYPE}.apk"
           cp "$APK_SRC" "dist/$APK_NAME"
 
           ZIPALIGN=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name zipalign 2>/dev/null | sort -V | tail -n 1 || true)
@@ -192,6 +230,10 @@ jobs:
           if [ -z "$SIGNER_SHA256" ]; then
             echo "::error::Could not read APK signing certificate digest!"
             exit 1
+          fi
+          PREV_CERT="${{ steps.ver.outputs.prev_cert }}"
+          if [ -n "$PREV_CERT" ] && [ "${PREV_CERT,,}" != "${SIGNER_SHA256,,}" ]; then
+            echo "::warning::Signing certificate changed from previous release ($PREV_CERT -> $SIGNER_SHA256). Existing installs must be uninstalled once before upgrading."
           fi
 
           python3 -c '

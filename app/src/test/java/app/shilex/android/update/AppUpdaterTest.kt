@@ -191,4 +191,35 @@ class AppUpdaterTest {
         assertTrue(endpoints.isNotEmpty())
         assertTrue(endpoints.all { it.startsWith("https://") })
     }
+
+    @Test
+    fun dynamicVersionCodesAreValidAndStrictlyBeatStaticBuild100() {
+        val nowCode = ((System.currentTimeMillis() / 60_000L) - 29_000_000L)
+            .coerceIn(101L, 2_000_000_000L)
+        assertTrue(nowCode > 100L)
+        assertTrue(nowCode < Int.MAX_VALUE.toLong())
+        val nextRelease = AppUpdater.RemoteRelease(
+            versionCode = nowCode + 1L,
+            versionName = "0.2.5",
+            apkUrl = "https://github.com/h4harshill/jarvis-android/releases/download/v0.2.5-b${nowCode + 1L}/JARVIS-v0.2.5-b${nowCode + 1L}-release.apk",
+        )
+        assertTrue(AppUpdater.isNewerVersion(nextRelease, currentCode = 100L, currentName = "0.2.5"))
+        assertTrue(AppUpdater.isNewerVersion(nextRelease, currentCode = nowCode, currentName = "0.2.5"))
+        assertFalse(AppUpdater.isNewerVersion(nextRelease, currentCode = nowCode + 1L, currentName = "0.2.5"))
+    }
+
+    @Test
+    fun cleanupUpdateFilesRemovesPartialAndDownloadedApks() {
+        val dir = kotlin.io.path.createTempDirectory("jarvis_update_test").toFile()
+        try {
+            val part = dir.resolve("jarvis-update.apk.part").apply { writeText("partial") }
+            val apk = dir.resolve("jarvis-update.apk").apply { writeText("apk") }
+            assertTrue(part.exists() && apk.exists())
+            AppUpdater.cleanupUpdateFiles(dir)
+            assertFalse(part.exists())
+            assertFalse(apk.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

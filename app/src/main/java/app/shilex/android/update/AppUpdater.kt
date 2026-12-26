@@ -18,8 +18,16 @@ import app.shilex.android.data.Network
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -72,6 +80,32 @@ object AppUpdater {
             .readTimeout(60, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
+    }
+
+    private val activeDownloadCall = AtomicReference<Call?>(null)
+    private val downloadCancelled = AtomicBoolean(false)
+    private val downloadGeneration = AtomicLong(0L)
+
+    /** Returns the active download generation token so cancellation only targets that download. */
+    fun currentDownloadGeneration(): Long = downloadGeneration.get()
+
+    /** Cancels the active APK download (if matching [expectedGeneration]) and removes partial files. */
+    fun cancelActiveDownload(context: Context? = null, expectedGeneration: Long? = null) {
+        if (expectedGeneration != null && downloadGeneration.get() != expectedGeneration) return
+        downloadCancelled.set(true)
+        activeDownloadCall.getAndSet(null)?.let { call ->
+            runCatching { call.cancel() }
+        }
+        if (context != null && (expectedGeneration == null || downloadGeneration.get() == expectedGeneration)) {
+            cleanupUpdateFiles(File(context.cacheDir, UPDATES_SUBDIR))
+        }
+    }
+
+    internal fun cleanupUpdateFiles(dir: File) {
+        if (!dir.exists()) return
+        dir.listFiles()?.forEach { file ->
+            runCatching { file.delete() }
+        }
     }
 
     fun currentVersionCode(context: Context): Long =
@@ -333,15 +367,27 @@ object AppUpdater {
         release: RemoteRelease,
         onProgress: (Int) -> Unit = {},
     ): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
+        val dir = File(context.cacheDir, UPDATES_SUBDIR).apply { mkdirs() }
+        val tempFile = File(dir, "$APK_FILENAME.part")
+        val finalFile = File(dir, APK_FILENAME)
+        val generation = downloadGeneration.incrementAndGet()
+        downloadCancelled.set(false)
+        var call: Call? = null
+        val completionHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
+            if (cause is CancellationException && downloadGeneration.get() == generation) {
+                downloadCancelled.set(true)
+                activeDownloadCall.getAndSet(null)?.let { active ->
+                    runCatching { active.cancel() }
+                }
+            }
+        }
+        try {
+            coroutineContext.ensureActive()
             require(Network.online(context)) { "No internet connection." }
             require(release.apkUrl.startsWith("https://", ignoreCase = true)) {
                 "APK download URL must use HTTPS"
             }
-            val dir = File(context.cacheDir, UPDATES_SUBDIR).apply { mkdirs() }
-            dir.listFiles()?.forEach { existing -> existing.delete() }
-            val tempFile = File(dir, "$APK_FILENAME.part")
-            val finalFile = File(dir, APK_FILENAME)
+            cleanupUpdateFiles(dir)
 
             val request = Request.Builder()
                 .url(release.apkUrl)
@@ -349,7 +395,15 @@ object AppUpdater {
                 .header("User-Agent", "JARVIS-Android/${BuildConfig.VERSION_NAME}")
                 .build()
 
-            http.newCall(request).execute().use { response ->
+            call = http.newCall(request)
+            activeDownloadCall.set(call)
+            if (downloadCancelled.get()) {
+                call.cancel()
+                throw CancellationException("Download cancelled")
+            }
+
+            call.execute().use { response ->
+                coroutineContext.ensureActive()
                 check(response.isSuccessful) { "Download failed (HTTP ${response.code})" }
                 val body = response.body ?: error("Empty APK response")
                 val total = body.contentLength()
@@ -361,6 +415,8 @@ object AppUpdater {
                     tempFile.outputStream().use { output ->
                         val buffer = ByteArray(16 * 1024)
                         while (true) {
+                            coroutineContext.ensureActive()
+                            if (downloadCancelled.get()) throw CancellationException("Download cancelled")
                             val read = input.read(buffer)
                             if (read <= 0) break
                             output.write(buffer, 0, read)
@@ -377,6 +433,8 @@ object AppUpdater {
                     }
                 }
 
+                coroutineContext.ensureActive()
+                if (downloadCancelled.get()) throw CancellationException("Download cancelled")
                 check(downloaded > 1024L && isZipMagic(tempFile)) { "Downloaded file is not a valid APK." }
                 val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
                 release.sha256?.let { expected ->
@@ -396,11 +454,34 @@ object AppUpdater {
                 error(compatErr)
             }
 
+            coroutineContext.ensureActive()
+            if (downloadCancelled.get()) {
+                finalFile.delete()
+                throw CancellationException("Download cancelled")
+            }
+
             onProgress(100)
             Diag.i("updater: downloaded & verified APK bytes=${finalFile.length()}")
-            finalFile
-        }.onFailure {
-            Diag.w("updater: download/verify failed: ${it.message}")
+            Result.success(finalFile)
+        } catch (ce: CancellationException) {
+            tempFile.delete()
+            finalFile.delete()
+            Diag.i("updater: download cancelled by user")
+            throw ce
+        } catch (err: Throwable) {
+            tempFile.delete()
+            if (downloadCancelled.get()) {
+                finalFile.delete()
+                Diag.i("updater: download cancelled by user")
+                throw CancellationException("Download cancelled")
+            }
+            Diag.w("updater: download/verify failed: ${err.message}")
+            Result.failure(err)
+        } finally {
+            completionHandle?.dispose()
+            if (call != null) {
+                activeDownloadCall.compareAndSet(call, null)
+            }
         }
     }
 

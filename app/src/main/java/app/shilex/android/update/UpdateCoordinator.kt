@@ -5,11 +5,13 @@ import android.os.SystemClock
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 enum class UpdatePhase {
@@ -54,6 +56,9 @@ data class UpdateUiState(
         get() = phase == UpdatePhase.Checking ||
             phase == UpdatePhase.Downloading ||
             phase == UpdatePhase.Installing
+
+    val canCancelDownload: Boolean
+        get() = phase == UpdatePhase.Downloading
 }
 
 /** Pure foreground re-check throttling decision for JVM testing. */
@@ -73,6 +78,18 @@ object UpdateCoordinator {
 
     @Volatile private var autoCheckedThisLaunch = false
     @Volatile private var lastCheckElapsedMs = 0L
+    @Volatile private var downloadJob: Job? = null
+
+    /** Pure transition used when the user cancels an active APK download. */
+    internal fun reduceOnDownloadCancelled(current: UpdateUiState): UpdateUiState {
+        if (current.phase != UpdatePhase.Downloading) return current
+        return current.copy(
+            phase = UpdatePhase.Available,
+            downloadedApk = null,
+            progressPct = 0,
+            message = "Download cancelled. Tap Update to download again.",
+        )
+    }
 
     /** Runs silently once per app launch; shows the popup only if a newer versionCode exists. */
     fun autoCheckOnOpen(context: Context) {
@@ -152,14 +169,16 @@ object UpdateCoordinator {
             }
             UpdatePhase.Available -> {
                 val rel = current.release ?: return
+                downloadJob?.cancel()
                 _state.update {
                     it.copy(
                         phase = UpdatePhase.Downloading,
+                        downloadedApk = null,
                         progressPct = 0,
                         message = "Downloading v${rel.versionName}…",
                     )
                 }
-                scope.launch {
+                val job = scope.launch {
                     AppUpdater.downloadApk(appCtx, rel) { pct ->
                         _state.update { state ->
                             if (state.phase == UpdatePhase.Downloading) {
@@ -172,6 +191,9 @@ object UpdateCoordinator {
                             }
                         }
                     }.onSuccess { file ->
+                        if (!isActive || _state.value.phase != UpdatePhase.Downloading) {
+                            return@onSuccess
+                        }
                         _state.update {
                             it.copy(
                                 downloadedApk = file,
@@ -180,6 +202,9 @@ object UpdateCoordinator {
                         }
                         installApk(appCtx, file, rel)
                     }.onFailure { err ->
+                        if (!isActive || _state.value.phase != UpdatePhase.Downloading) {
+                            return@onFailure
+                        }
                         _state.update {
                             it.copy(
                                 phase = UpdatePhase.Error,
@@ -188,8 +213,25 @@ object UpdateCoordinator {
                         }
                     }
                 }
+                downloadJob = job
+                job.invokeOnCompletion {
+                    if (downloadJob === job) downloadJob = null
+                }
             }
             else -> Unit
+        }
+    }
+
+    /** Cancels an active APK download, removes partial files, and returns to Available state. */
+    fun cancelDownload(context: Context) {
+        if (_state.value.phase != UpdatePhase.Downloading) return
+        val appCtx = context.applicationContext
+        val generation = AppUpdater.currentDownloadGeneration()
+        _state.update(::reduceOnDownloadCancelled)
+        downloadJob?.cancel()
+        downloadJob = null
+        scope.launch(Dispatchers.IO) {
+            AppUpdater.cancelActiveDownload(appCtx, expectedGeneration = generation)
         }
     }
 

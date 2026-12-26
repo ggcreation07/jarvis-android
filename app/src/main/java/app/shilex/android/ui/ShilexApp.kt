@@ -285,6 +285,7 @@ private fun Content(
             assistantName = assistantName,
             onUpdateClick = { UpdateCoordinator.triggerPrimaryAction(context) },
             onRetryCheck = { UpdateCoordinator.recheck(context, showPopup = true) },
+            onCancelDownload = { UpdateCoordinator.cancelDownload(context) },
             onDismiss = { UpdateCoordinator.dismissPopup() },
         )
     }

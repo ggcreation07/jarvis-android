@@ -47,4 +47,39 @@ class UpdateCoordinatorTest {
         assertFalse(UpdateSchedule.shouldCheckForeground(lastCheckedElapsedMs = 10_000L, nowElapsedMs = 10_000L + interval - 1L, intervalMs = interval))
         assertTrue(UpdateSchedule.shouldCheckForeground(lastCheckedElapsedMs = 10_000L, nowElapsedMs = 10_000L + interval, intervalMs = interval))
     }
+
+    @Test
+    fun canCancelDownloadIsOnlyTrueWhileDownloading() {
+        for (phase in UpdatePhase.entries) {
+            assertEquals(phase == UpdatePhase.Downloading, UpdateUiState(phase = phase).canCancelDownload)
+        }
+    }
+
+    @Test
+    fun cancelDownloadResetsToAvailableAndKeepsReleaseForRetry() {
+        val rel = AppUpdater.RemoteRelease(
+            versionCode = 971_635L,
+            versionName = "0.2.5",
+            apkUrl = "https://github.com/h4harshill/jarvis-android/releases/download/v0.2.5-b971635/JARVIS-v0.2.5-b971635-release.apk",
+        )
+        val downloading = UpdateUiState(
+            phase = UpdatePhase.Downloading,
+            release = rel,
+            progressPct = 42,
+            message = "Downloading v0.2.5… 42%",
+            popupVisible = true,
+        )
+        val cancelled = UpdateCoordinator.reduceOnDownloadCancelled(downloading)
+        assertEquals(UpdatePhase.Available, cancelled.phase)
+        assertEquals(0, cancelled.progressPct)
+        assertNull(cancelled.downloadedApk)
+        assertEquals(rel, cancelled.release)
+        assertTrue(cancelled.popupVisible)
+        assertEquals("Update", cancelled.actionLabel)
+        assertFalse(cancelled.isBusy)
+        assertTrue(cancelled.message.contains("cancelled", ignoreCase = true))
+
+        val alreadyInstalling = UpdateUiState(phase = UpdatePhase.Installing, release = rel, progressPct = 100)
+        assertEquals(alreadyInstalling, UpdateCoordinator.reduceOnDownloadCancelled(alreadyInstalling))
+    }
 }

@@ -15,8 +15,13 @@ android {
         applicationId = "app.shilex.android"
         minSdk = 26
         targetSdk = 36
+        // Dynamic monotonic versionCode: UTC minutes since ~Feb 2025 (always > 100 and well under Int.MAX_VALUE).
+        val dynamicVersionCode = ((System.currentTimeMillis() / 60_000L) - 29_000_000L)
+            .coerceIn(101L, 2_000_000_000L)
+            .toInt()
         versionCode = (providers.gradleProperty("versionCode").orNull
-            ?: System.getenv("JARVIS_VERSION_CODE"))?.toIntOrNull() ?: 100
+            ?: System.getenv("JARVIS_VERSION_CODE"))?.toIntOrNull()
+            ?: dynamicVersionCode
         versionName = providers.gradleProperty("versionName").orNull
             ?: System.getenv("JARVIS_VERSION_NAME")
             ?: "0.2.5"

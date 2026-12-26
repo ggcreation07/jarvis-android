@@ -133,6 +133,7 @@ fun HomeUpdatePopup(
     assistantName: String,
     onUpdateClick: () -> Unit,
     onRetryCheck: () -> Unit,
+    onCancelDownload: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     BackHandler(enabled = updateState.popupVisible, onBack = onDismiss)
@@ -262,12 +263,41 @@ fun HomeUpdatePopup(
                         )
                     }
 
-                    if (updateState.phase == UpdatePhase.Downloading) {
+                    if (updateState.canCancelDownload) {
                         LinearProgressIndicator(
                             progress = { (updateState.progressPct / 100f).coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth().testTag("update_popup_progress"),
                             color = Accent,
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = onCancelDownload,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("cancel_update_download_button"),
+                            ) {
+                                Text(
+                                    "Cancel",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onDismiss,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("update_popup_hide_button"),
+                            ) {
+                                Text("Hide", style = MaterialTheme.typography.titleSmall)
+                            }
+                        }
                     }
 
                     val actionLabel = updateState.actionLabel

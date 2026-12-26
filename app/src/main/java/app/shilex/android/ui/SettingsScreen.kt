@@ -986,6 +986,12 @@ private fun AppUpdatesSection(context: Context, assistantName: String) {
     InfoRow("Check for updates", statusText) {
         val actionLabel = updateState.actionLabel
         when {
+            updateState.canCancelDownload -> {
+                TextButton(
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("cancel_update_download_button"),
+                    onClick = { app.shilex.android.update.UpdateCoordinator.cancelDownload(context) },
+                ) { Text("Cancel", color = MaterialTheme.colorScheme.error) }
+            }
             actionLabel != null -> {
                 TextButton(
                     modifier = Modifier.heightIn(min = 48.dp).testTag("install_update_button"),
@@ -1007,10 +1013,10 @@ private fun AppUpdatesSection(context: Context, assistantName: String) {
         }
     }
 
-    if (updateState.phase == app.shilex.android.update.UpdatePhase.Downloading) {
+    if (updateState.canCancelDownload) {
         LinearProgressIndicator(
             progress = { (updateState.progressPct / 100f).coerceIn(0f, 1f) },
-            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp).testTag("settings_update_progress"),
         )
     }
 }
