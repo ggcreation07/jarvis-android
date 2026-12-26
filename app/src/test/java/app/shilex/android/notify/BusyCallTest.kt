@@ -260,4 +260,39 @@ class BusyCallTest {
         assertEquals("LOSS_CAN_DUCK", CallAudioBridge.audioFocusLabel(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK))
         assertEquals("GAIN", CallAudioBridge.audioFocusLabel(android.media.AudioManager.AUDIOFOCUS_GAIN))
     }
+
+    @Test
+    fun ownerOverrideAndUnansweredCallPhrasesEscapeBusyCallMode() {
+        assertTrue(BusyCallManager.isOwnerTakeoverOrUnansweredPhrase("me tera owner hu"))
+        assertTrue(BusyCallManager.isOwnerTakeoverOrUnansweredPhrase("main tera owner hoon"))
+        assertTrue(BusyCallManager.isOwnerTakeoverOrUnansweredPhrase("I am the owner"))
+        assertTrue(BusyCallManager.isOwnerTakeoverOrUnansweredPhrase("tune call ab tak uthai nahi he"))
+        assertTrue(BusyCallManager.isOwnerTakeoverOrUnansweredPhrase("call nahi uthai"))
+        assertTrue(BusyCallManager.isOwnerTakeoverOrUnansweredPhrase("you didn't answer the call"))
+        assertTrue(BusyCallManager.isOwnerTakeoverOrUnansweredPhrase("take over"))
+        assertTrue(BusyCallManager.isOwnerTakeoverOrUnansweredPhrase("busy mode band karo"))
+        assertTrue(BusyCallManager.isOwnerTakeoverOrUnansweredPhrase("main baat karta hoon"))
+
+        // Normal caller lines must NOT falsely exit busy call mode
+        assertFalse(BusyCallManager.isOwnerTakeoverOrUnansweredPhrase("Hello, Aman ghar pe hai kya?"))
+        assertFalse(BusyCallManager.isOwnerTakeoverOrUnansweredPhrase("Unko bol dena shaam ko 5 baje milna hai"))
+        assertFalse(BusyCallManager.isOwnerTakeoverOrUnansweredPhrase("Okay thank you"))
+
+        // Negated unanswered-call complaint must NEVER trigger CallControl(accept=true) or HandleBusyCall
+        assertFalse(LocalRouter.match("tune call ab tak uthai nahi he") is LocalCommand.CallControl)
+        assertFalse(LocalRouter.match("tune call ab tak uthai nahi he") is LocalCommand.HandleBusyCall)
+        assertFalse(LocalRouter.match("call answer nahi hua") is LocalCommand.CallControl)
+        assertFalse(LocalRouter.match("call pick nahi kiya") is LocalCommand.HandleBusyCall)
+
+        // Instructions must include owner override safety & exit_busy_mode tool option
+        val prompt = Instructions.buildBusyCall(
+            replyLanguage = "hinglish",
+            now = now,
+            userName = "Aman",
+            callerName = "Rahul",
+            busyReason = "busy",
+        )
+        assertTrue(prompt.contains("OWNER OVERRIDE"))
+        assertTrue(prompt.contains("exit_busy_mode"))
+    }
 }

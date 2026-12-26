@@ -875,12 +875,7 @@ class ControlService : AccessibilityService() {
 
     /** Fallback for answering or declining/ending an incoming or active call when TelecomManager needs UI help (e.g. VoIP/OEM dialers). */
     fun tapCallButton(accept: Boolean): Boolean = runCatching {
-        val roots = buildList {
-            appRoot()?.let(::add)
-            runCatching {
-                windows.sortedByDescending { it.layer }.mapNotNull { it.root }
-            }.getOrDefault(emptyList()).forEach { if (it !in this) add(it) }
-        }
+        val roots = currentCallRoots()
         for (root in roots) {
             val target = findCallControlNode(root, accept) ?: continue
             var clickable: AccessibilityNodeInfo? = target
@@ -894,14 +889,76 @@ class ControlService : AccessibilityService() {
                 return true
             }
             val bounds = Rect()
-            if (runCatching { target.getBoundsInScreen(bounds) }.isSuccess && !bounds.isEmpty && tap(bounds.exactCenterX(), bounds.exactCenterY())) {
-                Diag.i("control: tapCallButton(accept=$accept) tapped via bounds")
-                return true
+            if (runCatching { target.getBoundsInScreen(bounds) }.isSuccess && !bounds.isEmpty) {
+                if (tap(bounds.exactCenterX(), bounds.exactCenterY())) {
+                    Diag.i("control: tapCallButton(accept=$accept) tapped via bounds")
+                    return true
+                }
+                if (accept) {
+                    val viewId = runCatching { target.viewIdResourceName?.lowercase().orEmpty() }.getOrDefault("")
+                    val label = runCatching { labelOf(target).lowercase() }.getOrDefault("")
+                    val swipeHint = "swipe" in viewId || "slide" in viewId || "answer" in viewId || "swipe" in label
+                    if (swipeHint && swipe(
+                            bounds.exactCenterX(),
+                            bounds.exactCenterY(),
+                            bounds.exactCenterX(),
+                            (bounds.exactCenterY() - 320f).coerceAtLeast(100f),
+                            durationMs = 320L,
+                        )
+                    ) {
+                        Diag.i("control: tapCallButton(accept=true) swiped up on answer control")
+                        return true
+                    }
+                }
             }
         }
         Diag.w("control: tapCallButton(accept=$accept) found no matching call UI control")
         false
     }.onFailure { Diag.w("control: tapCallButton error (${it.javaClass.simpleName})") }.getOrDefault(false)
+
+    /** True when a visible non-JARVIS incoming call answer/accept button is still on screen. */
+    fun hasIncomingAnswerUiVisible(): Boolean = runCatching {
+        currentCallRoots().any { findCallControlNode(it, accept = true) != null }
+    }.getOrDefault(false)
+
+    /**
+     * True when a visible non-JARVIS call screen shows active/ongoing call controls
+     * (end/hangup/mute/speaker) and no incoming answer/accept button.
+     */
+    fun isActiveCallUiVisible(): Boolean = runCatching {
+        val roots = currentCallRoots()
+        if (roots.any { findCallControlNode(it, accept = true) != null }) return@runCatching false
+        roots.any { findActiveCallIndicator(it) }
+    }.getOrDefault(false)
+
+    private fun currentCallRoots(): List<AccessibilityNodeInfo> = buildList {
+        appRoot()?.let(::add)
+        runCatching {
+            windows.sortedByDescending { it.layer }.mapNotNull { it.root }
+        }.getOrDefault(emptyList()).forEach { if (it !in this) add(it) }
+    }
+
+    private fun findActiveCallIndicator(node: AccessibilityNodeInfo, depth: Int = 0): Boolean {
+        if (depth > MAX_TREE_DEPTH) return false
+        val visible = runCatching { node.isVisibleToUser }.getOrDefault(false)
+        if (!visible) return false
+        val pkg = runCatching { node.packageName?.toString().orEmpty() }.getOrDefault("")
+        if (pkg == packageName) return false
+        val label = runCatching { labelOf(node).lowercase() }.getOrDefault("")
+        val viewId = runCatching { node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty() }.getOrDefault("")
+        val looksLikeTimer = ACTIVE_CALL_TIMER.matches(label.trim())
+        val isOngoing = "ongoing voice call" in label || "ongoing video call" in label ||
+            "end call" in label || "hang up" in label ||
+            "end_call" in viewId || "hangup" in viewId || "leave_call" in viewId ||
+            "call_duration" in viewId || "call_timer" in viewId
+        if (looksLikeTimer || isOngoing) return true
+        val count = runCatching { node.childCount }.getOrDefault(0)
+        for (i in 0 until count) {
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            if (findActiveCallIndicator(child, depth + 1)) return true
+        }
+        return false
+    }
 
     private fun findCallControlNode(node: AccessibilityNodeInfo, accept: Boolean, depth: Int = 0): AccessibilityNodeInfo? {
         if (depth > MAX_TREE_DEPTH) return null
@@ -912,20 +969,34 @@ class ControlService : AccessibilityService() {
         val label = runCatching { labelOf(node).lowercase() }.getOrDefault("")
         val viewId = runCatching { node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty() }.getOrDefault("")
         val matches = if (accept) {
-            val bad = "decline" in label || "reject" in label || "end" in label || "sms" in label || "message" in label
+            val bad = "decline" in label || "reject" in label || "end" in label || "hang" in label ||
+                "sms" in label || "message" in label || "reply" in label || "callback" in label ||
+                "call back" in label || "missed" in label || "mute" in label || "speaker" in label ||
+                "decline" in viewId || "reject" in viewId || "end_call" in viewId || "hangup" in viewId ||
+                "reply" in viewId || "message" in viewId
             !bad && (
                 label == "answer" || label == "accept" || label == "pick up" || label == "receive" ||
-                    "answer call" in label || "accept call" in label || "उत्तर दें" in label || "स्वीकार" in label ||
-                    "answer" in viewId || "accept" in viewId
+                    label == "join" || label == "answer call" || label == "accept call" ||
+                    "answer call" in label || "accept call" in label || "swipe up to answer" in label ||
+                    "उत्तर" in label || "स्वीकार" in label || "उठाओ" in label || "जवाब" in label ||
+                    "answer_call" in viewId || "accept_call" in viewId ||
+                    "answer_btn" in viewId || "accept_btn" in viewId ||
+                    "voip_answer" in viewId || "incoming_call_answer" in viewId ||
+                    "call_answer" in viewId || "answer_button" in viewId ||
+                    "accept_button" in viewId || viewId == "answer" || viewId == "accept"
                 )
         } else {
             label == "decline" || label == "reject" || label == "dismiss" || label == "end" ||
                 "end call" in label || "hang up" in label || "disconnect" in label ||
-                "decline call" in label || "reject call" in label ||
-                "काटें" in label || "अस्वीकार" in label ||
-                "decline" in viewId || "reject" in viewId || "end_call" in viewId || "hangup" in viewId
+                "decline call" in label || "reject call" in label || "leave call" in label ||
+                "काटें" in label || "काट" in label || "अस्वीकार" in label ||
+                "decline" in viewId || "reject" in viewId || "end_call" in viewId ||
+                "hangup" in viewId || "leave_call" in viewId
         }
-        if (matches && (runCatching { node.isClickable }.getOrDefault(false) || hasClickableParent(node))) return node
+        val actionable = runCatching { node.isClickable }.getOrDefault(false) ||
+            hasClickableParent(node) ||
+            (accept && ("swipe" in viewId || "slide" in viewId || "swipe up to answer" in label))
+        if (matches && actionable) return node
         val count = runCatching { node.childCount }.getOrDefault(0)
         for (i in 0 until count) {
             val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
@@ -946,6 +1017,7 @@ class ControlService : AccessibilityService() {
     }
 
     companion object {
+        private val ACTIVE_CALL_TIMER = Regex("^\\d{1,2}:\\d{2}(:\\d{2})?$")
         private const val MAX_TREE_DEPTH = 40
         private const val CARD_SHARE = 0.12 // a control bigger than this part of the screen is content
         private const val LONG_PRESS_MS = 750L

@@ -2,11 +2,14 @@ package app.shilex.android.notify
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.ActivityOptions
 import android.app.Notification
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -177,27 +180,62 @@ object IncomingFormatter {
     fun isActiveCallStatusText(title: String, text: String): Boolean {
         val combined = "$title $text".lowercase()
         return "ongoing call" in combined ||
+            "ongoing voice call" in combined ||
+            "ongoing video call" in combined ||
+            "ongoing audio call" in combined ||
             "call in progress" in combined ||
+            "call connected" in combined ||
             "dialing" in combined ||
+            "calling..." in combined ||
             "call ended" in combined ||
             "missed call" in combined ||
-            "returning to call" in combined
+            "returning to call" in combined ||
+            "tap to return to call" in combined ||
+            ACTIVE_TIMER_TEXT.containsMatchIn(text.trim())
     }
+
+    fun isEndedCallStatusText(title: String, text: String): Boolean {
+        val combined = "$title $text".lowercase()
+        return "call ended" in combined || "missed call" in combined || "missed voice call" in combined || "missed video call" in combined
+    }
+
+    private val ACTIVE_TIMER_TEXT = Regex("(^|\\s)\\d{1,2}:\\d{2}(:\\d{2})?(\\s|$)")
 
     fun matchesAnswerAction(label: String): Boolean {
         val l = label.trim().lowercase()
         if (l.isEmpty()) return false
-        if ("decline" in l || "reject" in l || "end" in l || "sms" in l || "message" in l) return false
-        return l == "answer" || l == "accept" || l == "pick up" || l == "receive" ||
-            "answer" in l || "accept" in l || "उत्तर" in l || "स्वीकार" in l
+        if ("decline" in l || "reject" in l || "end" in l || "hang" in l ||
+            "sms" in l || "message" in l || "reply" in l || "callback" in l || "call back" in l || "missed" in l
+        ) return false
+        return l == "answer" || l == "accept" || l == "pick up" || l == "receive" || l == "join" ||
+            "answer" in l || "accept" in l || "pick up" in l ||
+            "उत्तर" in l || "स्वीकार" in l || "उठाओ" in l || "जवाब" in l || "कॉल उठा" in l
     }
 
     fun matchesRejectAction(label: String): Boolean {
         val l = label.trim().lowercase()
         if (l.isEmpty()) return false
         return l == "decline" || l == "reject" || l == "dismiss" || l == "end" ||
-            "decline" in l || "reject" in l || "hang up" in l || "end call" in l ||
+            "decline" in l || "reject" in l || "hang up" in l || "end call" in l || "leave call" in l ||
             "काट" in l || "अस्वीकार" in l
+    }
+
+    /**
+     * Pure honesty check for VoIP (WhatsApp/Telegram) answer verification.
+     * Never reports a call as answered unless the OS/UI/notification actually confirmed it.
+     */
+    fun isVoipAnswerConfirmed(
+        phaseIsActive: Boolean,
+        audioModeInCallOrComm: Boolean,
+        incomingAnswerUiStillVisible: Boolean,
+        activeCallUiVisible: Boolean,
+        ringingNotificationStillPresent: Boolean,
+    ): Boolean {
+        if (incomingAnswerUiStillVisible) return false
+        if (phaseIsActive) return true
+        if (activeCallUiVisible) return true
+        if (audioModeInCallOrComm && !ringingNotificationStillPresent) return true
+        return false
     }
 }
 
@@ -240,9 +278,15 @@ object IncomingMonitor {
         val savedContact: Boolean = false,
         val answerAction: Notification.Action? = null,
         val rejectAction: Notification.Action? = null,
+        val answerPendingIntent: PendingIntent? = null,
+        val rejectPendingIntent: PendingIntent? = null,
+        val fullScreenIntent: PendingIntent? = null,
+        val notificationKey: String? = null,
         val atMillis: Long = System.currentTimeMillis(),
     ) {
         val displayCaller: String get() = IncomingFormatter.callerLabel(name, number)
+        val effectiveAnswerIntent: PendingIntent? get() = answerPendingIntent ?: answerAction?.actionIntent
+        val effectiveRejectIntent: PendingIntent? get() = rejectPendingIntent ?: rejectAction?.actionIntent
     }
 
     data class MessageEntry(
@@ -278,6 +322,8 @@ object IncomingMonitor {
         private set
     @Volatile private var announcedCallCycle = false
     @Volatile private var pendingCallAnnounce: Runnable? = null
+    @Volatile private var answeringVoipInProgress = false
+    @Volatile private var lastVoipNotificationRemovedAt = 0L
 
     private val messages = mutableListOf<MessageEntry>()
 
@@ -374,38 +420,98 @@ object IncomingMonitor {
         }
     }
 
-    /** Called by [NotificationWatch] if a posted notification looks like an incoming call (Dialer or VoIP like WhatsApp). */
+    /** Called by [NotificationWatch] if a posted notification looks like an incoming or ongoing call (Dialer or VoIP like WhatsApp). */
     fun onCallNotification(context: Context, sbn: StatusBarNotification): Boolean {
         val n = sbn.notification ?: return false
         val pkg = sbn.packageName
         if (pkg == context.packageName) return false
 
         val actions = n.actions.orEmpty()
+        val extras = n.extras
         val answerAction = actions.firstOrNull { IncomingFormatter.matchesAnswerAction(it.title?.toString().orEmpty()) }
         val rejectAction = actions.firstOrNull { IncomingFormatter.matchesRejectAction(it.title?.toString().orEmpty()) }
-        val extras = n.extras
+        val styleAnswerIntent = extractPendingIntentExtra(extras, "android.answerIntent")
+        val styleDeclineIntent = extractPendingIntentExtra(extras, "android.declineIntent")
+            ?: extractPendingIntentExtra(extras, "android.hangUpIntent")
+        val resolvedAnswerIntent = styleAnswerIntent ?: answerAction?.actionIntent
+        val resolvedRejectIntent = styleDeclineIntent ?: rejectAction?.actionIntent
+        val fullScreenIntent = n.fullScreenIntent
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT))
             ?.toString()?.trim().orEmpty()
 
         val isDialer = pkg in DIALER_PACKAGES
         val hasIncomingText = "incoming" in "$title $text".lowercase() || "calling" in "$title $text".lowercase()
-        val isCall = n.category == Notification.CATEGORY_CALL || answerAction != null || (isDialer && hasIncomingText)
+        val isCall = n.category == Notification.CATEGORY_CALL ||
+            resolvedAnswerIntent != null ||
+            (isDialer && hasIncomingText)
         if (!isCall) return false
 
-        if (IncomingFormatter.isActiveCallStatusText(title, text) && answerAction == null) return true
-        // Cellular call already OFFHOOK (dialing out or already talking): ignore dialer active-call banner.
-        if (isDialer && callPhase == CallPhase.ACTIVE && answerAction == null) return true
+        val hasAnswer = resolvedAnswerIntent != null
+        val isVoip = !isDialer
 
-        val appLabel = runCatching {
-            context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(pkg, 0)).toString()
-        }.getOrDefault(pkg)
+        // Ended / missed call notifications clear any stale ringing state for this package.
+        if (IncomingFormatter.isEndedCallStatusText(title, text) && !hasAnswer) {
+            val shouldEnd = synchronized(lock) {
+                val cur = currentCall
+                if (cur != null && cur.packageName == pkg) {
+                    callPhase = CallPhase.IDLE
+                    currentCall = null
+                    announcedCallCycle = false
+                    true
+                } else {
+                    false
+                }
+            }
+            if (shouldEnd) {
+                BusyCallManager.onCallEnded(context)
+                VoiceSession.get(context).setInActiveCall(false)
+            }
+            return true
+        }
+
+        // Ongoing/connected call notification (e.g., WhatsApp "Ongoing voice call"): promote VoIP phase to ACTIVE!
+        if (IncomingFormatter.isActiveCallStatusText(title, text) && !hasAnswer) {
+            if (isVoip) {
+                var promoted = false
+                synchronized(lock) {
+                    val prev = currentCall
+                    if (prev == null || prev.packageName == pkg) {
+                        currentCall = (prev ?: IncomingCall(
+                            number = "",
+                            name = title,
+                            app = resolveAppLabel(context, pkg),
+                            packageName = pkg,
+                            isVoip = true,
+                        )).copy(
+                            answerAction = null,
+                            answerPendingIntent = null,
+                            rejectAction = rejectAction ?: prev?.rejectAction,
+                            rejectPendingIntent = resolvedRejectIntent ?: prev?.rejectPendingIntent,
+                            fullScreenIntent = fullScreenIntent ?: prev?.fullScreenIntent,
+                            notificationKey = sbn.key,
+                            atMillis = System.currentTimeMillis(),
+                        )
+                        callPhase = CallPhase.ACTIVE
+                        promoted = true
+                    }
+                }
+                if (promoted) {
+                    Diag.i("incoming: VoIP call transitioned to ACTIVE ($pkg)")
+                    BusyCallManager.onCallOffhook(context)
+                }
+            }
+            return true
+        }
+        // Cellular call already OFFHOOK (dialing out or already talking): ignore dialer active-call banner.
+        if (isDialer && callPhase == CallPhase.ACTIVE && !hasAnswer) return true
+
+        val appLabel = resolveAppLabel(context, pkg)
 
         val contacts = ContactsReader(context)
         val numberCandidate = if (ContactMatch.looksLikePhoneNumber(title)) title else ""
         val lookedUp = if (numberCandidate.isNotEmpty()) contacts.lookupName(numberCandidate).orEmpty() else ""
         val cleanTitle = if (lookedUp.isNotEmpty()) lookedUp else title
-        val isVoip = !isDialer
         val nameMatchedSaved = if (numberCandidate.isEmpty() && cleanTitle.isNotEmpty() && !ContactMatch.looksLikePhoneNumber(cleanTitle)) {
             contacts.hasSavedContactName(cleanTitle)
         } else {
@@ -415,16 +521,23 @@ object IncomingMonitor {
         var updated: IncomingCall
         synchronized(lock) {
             val prev = currentCall
+            // Never carry stale PendingIntents across different calls, packages, or notification keys.
+            val sameActiveCall = prev != null &&
+                prev.packageName == pkg &&
+                (prev.notificationKey == null || prev.notificationKey == sbn.key) &&
+                (cleanTitle.isEmpty() || prev.name.isEmpty() || prev.name.equals(cleanTitle, ignoreCase = true)) &&
+                (System.currentTimeMillis() - prev.atMillis < 90_000L)
+            val basePrev = if (sameActiveCall) prev else null
             val mergedName = cleanTitle.takeUnless { ContactMatch.looksLikePhoneNumber(it) }
-                ?: lookedUp.ifEmpty { prev?.name.orEmpty() }
-            val mergedNumber = numberCandidate.ifEmpty { prev?.number.orEmpty() }
+                ?: lookedUp.ifEmpty { basePrev?.name.orEmpty() }
+            val mergedNumber = numberCandidate.ifEmpty { basePrev?.number.orEmpty() }
             val mergedLookup = lookedUp.ifEmpty {
                 if (mergedNumber.isNotEmpty()) contacts.lookupName(mergedNumber).orEmpty() else ""
             }
             val isSaved = IncomingFormatter.isSavedContactCall(
                 number = mergedNumber,
                 lookupNameFromNumber = mergedLookup.ifEmpty { null },
-                savedContactByName = nameMatchedSaved || (prev?.savedContact == true),
+                savedContactByName = nameMatchedSaved || (basePrev?.savedContact == true),
             )
             updated = IncomingCall(
                 number = mergedNumber,
@@ -433,12 +546,18 @@ object IncomingMonitor {
                 packageName = pkg,
                 isVoip = isVoip,
                 savedContact = isSaved,
-                answerAction = answerAction ?: prev?.answerAction,
-                rejectAction = rejectAction ?: prev?.rejectAction,
+                answerAction = answerAction ?: basePrev?.answerAction,
+                rejectAction = rejectAction ?: basePrev?.rejectAction,
+                answerPendingIntent = resolvedAnswerIntent ?: basePrev?.effectiveAnswerIntent,
+                rejectPendingIntent = resolvedRejectIntent ?: basePrev?.effectiveRejectIntent,
+                fullScreenIntent = fullScreenIntent ?: basePrev?.fullScreenIntent,
+                notificationKey = sbn.key,
                 atMillis = System.currentTimeMillis(),
             )
             currentCall = updated
-            if (isVoip) callPhase = CallPhase.RINGING
+            if (isVoip && (hasAnswer || updated.effectiveAnswerIntent != null || hasIncomingText)) {
+                callPhase = CallPhase.RINGING
+            }
         }
 
         val busySettings = Settings(context)
@@ -459,6 +578,66 @@ object IncomingMonitor {
             }
         }
         return true
+    }
+
+    /** Called by [NotificationWatch] when a notification disappears so stale VoIP call state is cleared. */
+    fun onCallNotificationRemoved(context: Context, sbn: StatusBarNotification) {
+        val removedKey = sbn.key
+        var clearedCall = false
+        synchronized(lock) {
+            val cur = currentCall ?: return
+            if (!cur.isVoip || cur.notificationKey != removedKey) return
+            lastVoipNotificationRemovedAt = System.currentTimeMillis()
+            if (answeringVoipInProgress) {
+                // Keep snapshot briefly while verify loop inspects AudioManager / UI for ongoing transition.
+                currentCall = cur.copy(answerAction = null, answerPendingIntent = null, notificationKey = null)
+                return
+            }
+            currentCall = null
+            callPhase = CallPhase.IDLE
+            announcedCallCycle = false
+            clearedCall = true
+        }
+        if (clearedCall) {
+            Diag.i("incoming: VoIP call notification removed (${sbn.packageName}) — clearing call state")
+            BusyCallManager.onCallEnded(context)
+            VoiceSession.get(context).setInActiveCall(false)
+        }
+    }
+
+    private fun resolveAppLabel(context: Context, pkg: String): String {
+        val raw = runCatching {
+            context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(pkg, 0)).toString()
+        }.getOrDefault(pkg)
+        return IncomingFormatter.resolveAppName(pkg, raw)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractPendingIntentExtra(extras: android.os.Bundle?, key: String): PendingIntent? = runCatching {
+        if (extras == null) return@runCatching null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            extras.getParcelable(key, PendingIntent::class.java)
+        } else {
+            extras.getParcelable(key) as? PendingIntent
+        }
+    }.getOrNull()
+
+    private fun sendPendingIntentSafely(pi: PendingIntent?): Boolean {
+        if (pi == null) return false
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val opts = ActivityOptions.makeBasic()
+                    .setPendingIntentBackgroundActivityStartMode(
+                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                    )
+                pi.send(null, 0, null, null, null, null, opts.toBundle())
+            } else {
+                pi.send()
+            }
+            true
+        }.onFailure {
+            Diag.w("incoming: PendingIntent.send failed (${it.javaClass.simpleName})")
+        }.getOrDefault(false)
     }
 
     /** Records an incoming message notification and announces it proactively when JARVIS is active. */
@@ -537,18 +716,13 @@ object IncomingMonitor {
         messages.lastOrNull { it.replyId != null }?.replyId ?: Replies.latestId()
     }
 
-    /** Answers a ringing cellular or VoIP call. */
+    /** Answers a ringing cellular or VoIP call with honest verification for WhatsApp/VoIP. */
     @SuppressLint("MissingPermission")
     fun answerCall(context: Context): CallOutcome {
         val call = currentCall
-        // 1. VoIP call with captured notification Answer PendingIntent (e.g. WhatsApp/Telegram)
-        if (call?.isVoip == true && call.answerAction != null) {
-            val sent = runCatching { call.answerAction.actionIntent.send() }.isSuccess
-            if (sent) {
-                VoiceSession.get(context).silenceOutput()
-                Diag.i("incoming: answered VoIP call via notification action")
-                return CallOutcome.Done("${call.app} par ${call.displayCaller} ka call utha liya hai.")
-            }
+        // 1. VoIP call (WhatsApp / WhatsApp Business / Telegram): NEVER claim answered without confirming transition!
+        if (call?.isVoip == true) {
+            return answerVoipCallWithVerification(context, call)
         }
         // 2. Cellular call via TelecomManager (API 26+)
         val hasAnswerPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.ANSWER_PHONE_CALLS) ==
@@ -568,8 +742,8 @@ object IncomingMonitor {
             }
         }
         // 3. Dialer notification PendingIntent fallback
-        call?.answerAction?.let { action ->
-            if (runCatching { action.actionIntent.send() }.isSuccess) {
+        call?.effectiveAnswerIntent?.let { pi ->
+            if (sendPendingIntentSafely(pi)) {
                 VoiceSession.get(context).silenceOutput()
                 Diag.i("incoming: answered call via notification PendingIntent")
                 return CallOutcome.Done("${call.displayCaller} ka call utha liya hai.")
@@ -582,10 +756,87 @@ object IncomingMonitor {
             val who = call?.displayCaller ?: "Incoming"
             return CallOutcome.Done("$who ka call utha liya hai.")
         }
-        if (!hasAnswerPerm && call?.isVoip != true) {
+        if (!hasAnswerPerm) {
             return CallOutcome.NeedsPermission(Manifest.permission.ANSWER_PHONE_CALLS)
         }
         return CallOutcome.Failed("Abhi koi incoming call nahi dikh rahi hai.")
+    }
+
+    private fun answerVoipCallWithVerification(context: Context, call: IncomingCall): CallOutcome {
+        val isMainThread = Looper.myLooper() == Looper.getMainLooper()
+        answeringVoipInProgress = true
+        try {
+            // Try 1: notification Answer PendingIntent (with API 34+ BAL opt-in)
+            val intentSent = sendPendingIntentSafely(call.effectiveAnswerIntent)
+            if (intentSent) {
+                Diag.i("incoming: sent VoIP answer PendingIntent (${call.app}), verifying...")
+                if (waitForVoipAnswerConfirmation(context, timeoutMs = if (isMainThread) 0L else 1_400L)) {
+                    VoiceSession.get(context).silenceOutput()
+                    synchronized(lock) { callPhase = CallPhase.ACTIVE }
+                    Diag.i("incoming: VoIP call answer CONFIRMED via notification action (${call.app})")
+                    return CallOutcome.Done("${call.app} par ${call.displayCaller} ka call utha liya hai.")
+                }
+            }
+
+            // Try 2: Accessibility UI tap (bring fullScreenIntent forward first if available & still ringing)
+            val control = ControlService.instance
+            if (control != null) {
+                if (!control.hasIncomingAnswerUiVisible() && call.fullScreenIntent != null) {
+                    sendPendingIntentSafely(call.fullScreenIntent)
+                    if (!isMainThread) runCatching { Thread.sleep(350L) }
+                }
+                if (control.tapCallButton(accept = true)) {
+                    Diag.i("incoming: tapped VoIP answer control via Accessibility (${call.app}), verifying...")
+                    if (waitForVoipAnswerConfirmation(context, timeoutMs = if (isMainThread) 0L else 1_400L)) {
+                        VoiceSession.get(context).silenceOutput()
+                        synchronized(lock) { callPhase = CallPhase.ACTIVE }
+                        Diag.i("incoming: VoIP call answer CONFIRMED via Accessibility (${call.app})")
+                        return CallOutcome.Done("${call.app} par ${call.displayCaller} ka call utha liya hai.")
+                    }
+                }
+            }
+
+            // Honest failure — NEVER claim we answered or start talking like a caller!
+            val stillHasNotification = synchronized(lock) { currentCall?.notificationKey != null }
+            if (!stillHasNotification && callPhase != CallPhase.ACTIVE) {
+                synchronized(lock) {
+                    currentCall = null
+                    callPhase = CallPhase.IDLE
+                    announcedCallCycle = false
+                }
+            }
+            Diag.w("incoming: VoIP call (${call.app}) answer could NOT be confirmed — reporting failure honestly")
+            return if (control == null) {
+                CallOutcome.Failed("${call.app} call utha nahi paya. Android ne background answer block kiya ho sakta hai — Phone control (Accessibility) on karein ya call khud uthayein.")
+            } else {
+                CallOutcome.Failed("${call.app} call utha nahi paya — call abhi tak connect nahi hua hai. Kripya manually answer karein.")
+            }
+        } finally {
+            answeringVoipInProgress = false
+        }
+    }
+
+    private fun waitForVoipAnswerConfirmation(context: Context, timeoutMs: Long): Boolean {
+        val audio = context.getSystemService(AudioManager::class.java)
+        val control = ControlService.instance
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            val mode = runCatching { audio?.mode ?: AudioManager.MODE_NORMAL }.getOrDefault(AudioManager.MODE_NORMAL)
+            val audioActive = mode == AudioManager.MODE_IN_COMMUNICATION || mode == AudioManager.MODE_IN_CALL
+            val ringingStillPresent = synchronized(lock) { currentCall?.notificationKey != null && callPhase == CallPhase.RINGING }
+            val incomingUiVisible = control?.hasIncomingAnswerUiVisible() == true
+            val activeUiVisible = control?.isActiveCallUiVisible() == true
+            val confirmed = IncomingFormatter.isVoipAnswerConfirmed(
+                phaseIsActive = callPhase == CallPhase.ACTIVE,
+                audioModeInCallOrComm = audioActive,
+                incomingAnswerUiStillVisible = incomingUiVisible,
+                activeCallUiVisible = activeUiVisible,
+                ringingNotificationStillPresent = ringingStillPresent,
+            )
+            if (confirmed) return true
+            if (System.currentTimeMillis() >= deadline) return false
+            runCatching { Thread.sleep(150L) }.onFailure { return false }
+        }
     }
 
     /** Rejects a ringing call or ends an active call. */
@@ -593,8 +844,8 @@ object IncomingMonitor {
     fun rejectCall(context: Context): CallOutcome {
         val call = currentCall
         // 1. VoIP call with captured Reject/Decline PendingIntent
-        if (call?.isVoip == true && call.rejectAction != null) {
-            val sent = runCatching { call.rejectAction.actionIntent.send() }.isSuccess
+        if (call?.isVoip == true && call.effectiveRejectIntent != null) {
+            val sent = sendPendingIntentSafely(call.effectiveRejectIntent)
             if (sent) {
                 synchronized(lock) {
                     callPhase = CallPhase.IDLE
@@ -627,8 +878,8 @@ object IncomingMonitor {
             }
         }
         // 3. Dialer notification PendingIntent fallback
-        call?.rejectAction?.let { action ->
-            if (runCatching { action.actionIntent.send() }.isSuccess) {
+        call?.effectiveRejectIntent?.let { pi ->
+            if (sendPendingIntentSafely(pi)) {
                 synchronized(lock) {
                     callPhase = CallPhase.IDLE
                     currentCall = null

@@ -8,6 +8,7 @@ import app.shilex.android.Diag
 import app.shilex.android.assistant.VoiceService
 import app.shilex.android.assistant.VoiceSession
 import app.shilex.android.audio.MusicPause
+import app.shilex.android.audio.SpeechExpressionBus
 import app.shilex.android.control.ControlService
 import app.shilex.android.control.ControlSession
 import app.shilex.android.control.LockedUse
@@ -221,6 +222,7 @@ class LocalTurn private constructor(private val context: Context) {
             heardAt = SystemClock.elapsedRealtime()
             main.removeCallbacks(expire)
             window.heard()
+            texts.firstOrNull()?.let(SpeechExpressionBus::onUserText)
             handle(texts)
         }
 
@@ -439,6 +441,7 @@ class LocalTurn private constructor(private val context: Context) {
         musicPause.resume()
         VoiceService.stop(context) // back to the wake listener
         FloatingOrb.sync(context)
+        SpeechExpressionBus.onSessionIdle()
         main.postDelayed(::shutDownVoice, SHUTDOWN, VOICE_IDLE_MS)
     }
 

@@ -105,7 +105,6 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
     val assistantName by assistant.assistantName.collectAsStateWithLifecycle()
     val assistantVoice by assistant.assistantVoice.collectAsStateWithLifecycle()
     val avatarStyle by assistant.avatarStyle.collectAsStateWithLifecycle()
-    val avatarCharacterId by assistant.avatarCharacterId.collectAsStateWithLifecycle()
     val userName by assistant.userName.collectAsStateWithLifecycle()
     val isDeveloperVerified by assistant.isDeveloperVerified.collectAsStateWithLifecycle()
     val busyCallMode by assistant.busyCallMode.collectAsStateWithLifecycle()
@@ -477,11 +476,6 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
                         HomeAnimationContent(
                             context = context,
                             assistantName = assistantName,
-                            assistantCategory = assistantCategory,
-                            avatarStyle = avatarStyle,
-                            avatarCharacterId = avatarCharacterId,
-                            onSelectAvatarStyle = assistant::setAvatarStyle,
-                            onSelectAvatarCharacter = assistant::setAvatarCharacter,
                             overlayOn = overlayOn,
                             isDefaultAssistant = isDefaultAssistant,
                             onSetDefaultAssistant = launchDefaultAssistantPicker,
@@ -845,24 +839,16 @@ private fun VoiceControlContent(
 private fun HomeAnimationContent(
     context: Context,
     assistantName: String,
-    assistantCategory: app.shilex.android.data.AssistantCategory,
-    avatarStyle: app.shilex.android.data.AvatarStyle,
-    avatarCharacterId: String,
-    onSelectAvatarStyle: (app.shilex.android.data.AvatarStyle) -> Unit,
-    onSelectAvatarCharacter: (String) -> Unit,
     overlayOn: Boolean,
     isDefaultAssistant: Boolean,
     onSetDefaultAssistant: () -> Unit,
 ) {
-    AvatarStylePicker(
-        selectedStyle = avatarStyle,
-        category = assistantCategory,
-        selectedCharacterId = avatarCharacterId,
-        onSelect = onSelectAvatarStyle,
-        onSelectCharacter = onSelectAvatarCharacter,
-        modifier = Modifier.padding(vertical = 6.dp),
+    Text(
+        "Character and style are chosen inside Jarvis modifications above.",
+        style = MaterialTheme.typography.bodySmall,
+        color = Muted,
+        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
     )
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     InfoRow(
         "Show animation on Home button",
         (if (overlayOn) "Allowed. " else "Off. ") +

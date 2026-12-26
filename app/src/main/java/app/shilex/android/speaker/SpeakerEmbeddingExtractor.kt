@@ -55,6 +55,7 @@ data class ExtractionResult(
 object SpeakerEmbeddingExtractor : SpeakerEmbedder {
     const val SAMPLE_RATE = 16_000
     const val EMBEDDING_DIM = 64
+    const val FEATURE_VERSION = 2
     private const val FRAME_LEN = 400 // 25 ms
     private const val HOP_LEN = 160   // 10 ms
     private const val N_FFT = 512
@@ -477,18 +478,17 @@ object SpeakerEmbeddingExtractor : SpeakerEmbedder {
         val out = FloatArray(EMBEDDING_DIM)
         val n = activeIndices.size.toFloat()
 
-        // Apply Cepstral Mean & Variance Normalization context lightly on deltas while keeping absolute vocal timbre
         // [0..18]: mean MFCC c1..c19 (vocal tract resonance shape; skip c0 loudness and center c1 spectral tilt bias)
         for (c in 1..19) {
             var sum = 0f
             for (idx in activeIndices) sum += frameMfccs[idx][c]
             val meanC = sum / n
             val bias = if (c == 1) -4.2f else 0f
-            val weight = if (c <= 6) 0.28f else 0.22f
+            val weight = if (c <= 6) 0.34f else 0.28f
             out[c - 1] = (meanC - bias) * weight
         }
 
-        // [19..31]: std MFCC c1..c13 (articulatory timbre spread)
+        // [19..31]: centered std MFCC c1..c13 (eliminates positive shared-speech bias inflating cosine similarity)
         for (c in 1..13) {
             var sum = 0f
             for (idx in activeIndices) sum += frameMfccs[idx][c]
@@ -498,7 +498,8 @@ object SpeakerEmbeddingExtractor : SpeakerEmbedder {
                 val d = frameMfccs[idx][c] - mean
                 varSum += d * d
             }
-            out[19 + (c - 1)] = sqrt(varSum / n) * 0.12f
+            val stdVal = sqrt(varSum / n)
+            out[19 + (c - 1)] = (stdVal - 2.2f) * 0.12f
         }
 
         // Compute temporal delta MFCCs over consecutive active frames for c1..c8
@@ -510,7 +511,7 @@ object SpeakerEmbeddingExtractor : SpeakerEmbedder {
                 deltas[i][c - 1] = (frameMfccs[nextIdx][c] - frameMfccs[prevIdx][c]) * 0.5f
             }
         }
-        // [32..39]: delta mean, [40..47]: delta std
+        // [32..39]: delta mean, [40..47]: centered delta std
         for (dIdx in 0 until 8) {
             var sum = 0f
             for (i in deltas.indices) sum += deltas[i][dIdx]
@@ -521,7 +522,7 @@ object SpeakerEmbeddingExtractor : SpeakerEmbedder {
                 varSum += diff * diff
             }
             out[32 + dIdx] = mean * 0.14f
-            out[40 + dIdx] = sqrt(varSum / n) * 0.14f
+            out[40 + dIdx] = (sqrt(varSum / n) - 0.60f) * 0.13f
         }
 
         // Pitch statistics (strongly weights vocal cord fundamental frequency)
@@ -532,8 +533,8 @@ object SpeakerEmbeddingExtractor : SpeakerEmbedder {
         val f0Q25 = if (sortedPitches.isNotEmpty()) sortedPitches[(sortedPitches.size * 0.25).toInt()] else f0Med
         val f0Q75 = if (sortedPitches.isNotEmpty()) sortedPitches[((sortedPitches.size - 1) * 0.75).toInt()] else f0Med
 
-        // [48]: log F0 relative to 150 Hz (heavily distinguishes pitch registers without exploding cosine)
-        out[48] = ((ln(f0Med.toDouble()) - ln(150.0)) / 0.35).toFloat() * 2.15f
+        // [48]: log F0 relative to 150 Hz (heavily distinguishes pitch registers across male/female/different voices)
+        out[48] = ((ln(f0Med.toDouble()) - ln(150.0)) / 0.30).toFloat() * 2.55f
         // [49]: centered normalized F0 IQR
         out[49] = (((f0Q75 - f0Q25) / max(f0Med, 60f)) - 0.06f) * 0.55f
 
@@ -572,16 +573,16 @@ object SpeakerEmbeddingExtractor : SpeakerEmbedder {
 
         out[50] = ((voicingSum / n) - 0.70f) * 0.45f
         out[51] = ((voicedIndices.size / n) - 0.75f) * 0.35f
-        out[52] = ((centroidSum / n) - 0.28f) * 0.95f
-        out[53] = ((rolloffSum / n) - 0.30f) * 0.85f
-        out[54] = ((bandMean[0] / n) - 0.20f) * 1.15f
-        out[55] = ((bandMean[1] / n) - 0.45f) * 1.15f
-        out[56] = ((bandMean[2] / n) - 0.25f) * 1.15f
-        out[57] = ((bandMean[3] / n) - 0.10f) * 1.15f
+        out[52] = ((centroidSum / n) - 0.28f) * 1.10f
+        out[53] = ((rolloffSum / n) - 0.30f) * 0.95f
+        out[54] = ((bandMean[0] / n) - 0.20f) * 1.25f
+        out[55] = ((bandMean[1] / n) - 0.45f) * 1.25f
+        out[56] = ((bandMean[2] / n) - 0.25f) * 1.25f
+        out[57] = ((bandMean[3] / n) - 0.10f) * 1.25f
         out[58] = (zcrMean - 0.08f) * 0.65f
-        out[59] = sqrt(zcrVar / n) * 0.40f
-        out[60] = (fluxSum / max(1f, n - 1f)) * 0.40f
-        out[61] = (tiltSum / n) * 0.95f
+        out[59] = (sqrt(zcrVar / n) - 0.03f) * 0.38f
+        out[60] = ((fluxSum / max(1f, n - 1f)) - 0.08f) * 0.38f
+        out[61] = (tiltSum / n) * 1.10f
         out[62] = (((f0P90 - f0P10) / max(f0Med, 60f)) - 0.12f) * 0.50f
         out[63] = (speechRatio - 0.70f) * 0.15f
 
@@ -714,18 +715,28 @@ object SpeakerEmbeddingExtractor : SpeakerEmbedder {
         return FloatArray(v.size) { v[it] / norm }
     }
 
-    fun cosineSimilarity(a: FloatArray, b: FloatArray): Float {
-        if (a.size != b.size || a.isEmpty()) return 0f
+    fun cosineSimilarity(a: FloatArray, b: FloatArray): Float =
+        cosineSimilarityRange(a, b, 0, min(a.size, b.size))
+
+    fun cosineSimilarityRange(a: FloatArray, b: FloatArray, start: Int, endExclusive: Int): Float {
+        val hi = min(endExclusive, min(a.size, b.size))
+        if (a.size != b.size || start >= hi) return 0f
         var dot = 0.0
         var normA = 0.0
         var normB = 0.0
-        for (i in a.indices) {
+        for (i in start until hi) {
             dot += a[i] * b[i]
             normA += a[i] * a[i]
             normB += b[i] * b[i]
         }
         val denom = sqrt(normA * normB)
         return if (denom > 1e-12) (dot / denom).toFloat().coerceIn(-1f, 1f) else 0f
+    }
+
+    /** Pitch gap in musical semitones (12 semitones = 1 octave); 0 if either pitch is unavailable. */
+    fun semitoneDifference(pitchA: Float, pitchB: Float): Float {
+        if (pitchA <= 0f || pitchB <= 0f) return 0f
+        return abs(12.0 * (ln(pitchA.toDouble() / pitchB.toDouble()) / ln(2.0))).toFloat()
     }
 
     private fun medianOf(values: List<Float>): Float {

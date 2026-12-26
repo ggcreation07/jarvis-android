@@ -102,13 +102,14 @@ class SpeakerRecognitionTest {
         instructions: String = "",
         scope: SpeakerMemoryScope = SpeakerMemoryScope.PERSONAL_AND_SHARED,
     ): SpeakerProfile {
-        val embeddings = (1..3).map { v ->
+        val extracted = (1..3).map { v ->
             val audio = synthVoice(durationSec = 2.0f, f0Hz = f0, formantsHz = formants, variantSeed = v)
             val ext = SpeakerEmbeddingExtractor.extract(audio)
             assertEquals(UtteranceQuality.CLEAR, ext.quality)
             assertNotNull(ext.embedding)
-            ext.embedding!!
+            ext
         }
+        val avgPitch = extracted.map { it.pitchHzMedian }.filter { it > 0f }.average().toFloat()
         return SpeakerProfileCodec.createProfile(
             id = id,
             displayName = name,
@@ -118,7 +119,8 @@ class SpeakerRecognitionTest {
             customInstructions = instructions,
             memoryScope = scope,
             consentGranted = true,
-            sampleEmbeddings = embeddings,
+            sampleEmbeddings = extracted.map { it.embedding!! },
+            pitchHzMedian = avgPitch,
         )
     }
 
@@ -420,6 +422,7 @@ class SpeakerRecognitionTest {
                 consentGranted = true,
                 sampleEmbeddings = listOf(emb),
                 isPrimary = true,
+                pitchHzMedian = autoEngine.recentPitchHz(),
             )
             storeList += p
             p
@@ -442,6 +445,7 @@ class SpeakerRecognitionTest {
                 consentGranted = true,
                 sampleEmbeddings = embs,
                 isPrimary = false,
+                pitchHzMedian = autoEngine.recentPitchHz(),
             )
             storeList.removeAll { it.id == p.id }
             storeList += p
@@ -516,5 +520,45 @@ class SpeakerRecognitionTest {
         // 4. Primary owner speaks again -> switches smoothly back to Primary Owner
         val ownerReturn = streamUtterance(synthVoice(1.4f, 108f, Triple(480f, 1180f, 2450f), variantSeed = 35))
         assertTrue(ownerReturn.any { it.isPrimarySpeaker && it.speakerSwitched })
+    }
+
+    @Test
+    fun distinctVoicesWithSimilarPitchOrFormantsNeverCollideAndCodecPreservesPitch() {
+        val ownerMale = enrollSpeaker("spk_owner", "Owner", 108f, Triple(470f, 1180f, 2450f))
+        val friendMaleDiffPitch = synthVoice(1.8f, 146f, Triple(480f, 1210f, 2470f), variantSeed = 41)
+        val friendMaleSamePitchDiffTimbre = synthVoice(1.8f, 109f, Triple(690f, 1850f, 2900f), variantSeed = 42)
+        val female1 = enrollSpeaker("spk_f1", "Priya", 204f, Triple(710f, 1920f, 2920f))
+        val female2DiffPitch = synthVoice(1.8f, 260f, Triple(760f, 2080f, 3050f), variantSeed = 43)
+
+        val matcher = SpeakerMatcher()
+
+        // Different male pitch register (> 4 semitones) must NOT match owner
+        val resDiffPitch = matcher.identifyAudio(friendMaleDiffPitch, listOf(ownerMale))
+        assertNotEqualsOrNull(ownerMale.id, resDiffPitch)
+
+        // Same pitch (~109 Hz) but different vocal-tract formants must NOT match owner
+        val resDiffTimbre = matcher.identifyAudio(friendMaleSamePitchDiffTimbre, listOf(ownerMale))
+        assertNotEqualsOrNull(ownerMale.id, resDiffTimbre)
+
+        // Different female speaker must NOT match Priya
+        val resFemale2 = matcher.identifyAudio(female2DiffPitch, listOf(female1))
+        assertNotEqualsOrNull(female1.id, resFemale2)
+
+        // Pitch semitone math check
+        assertEquals(12.0f, SpeakerEmbeddingExtractor.semitoneDifference(110f, 220f), 0.1f)
+        assertTrue(SpeakerEmbeddingExtractor.semitoneDifference(108f, 146f) > 4.0f)
+
+        // Codec round-trip preserves pitchHzMedian & featureVersion
+        val encoded = SpeakerProfileCodec.encode(listOf(ownerMale))
+        val decoded = SpeakerProfileCodec.decode(encoded)
+        assertEquals(ownerMale.pitchHzMedian, decoded[0].pitchHzMedian, 0.5f)
+        assertEquals(SpeakerEmbeddingExtractor.FEATURE_VERSION, decoded[0].featureVersion)
+    }
+
+    private fun assertNotEqualsOrNull(forbiddenId: String, result: SpeakerMatchResult) {
+        assertTrue(
+            "Expected speaker NOT to match $forbiddenId, got ${result.status} (${result.speaker?.id}, conf=${result.confidence})",
+            result.status != RecognitionStatus.IDENTIFIED && result.speaker?.id != forbiddenId,
+        )
     }
 }

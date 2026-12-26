@@ -71,8 +71,13 @@ class SpeakerMatcher(
             atMillis = atMillis,
         )
 
+        val probePitch = extraction.pitchHzMedian
         val scored = profiles
-            .filter { it.consentGranted && it.centroid.size == probe.size }
+            .filter {
+                it.consentGranted &&
+                    it.centroid.size == probe.size &&
+                    it.featureVersion == SpeakerEmbeddingExtractor.FEATURE_VERSION
+            }
             .map { profile ->
                 val centroidScore = SpeakerEmbeddingExtractor.cosineSimilarity(probe, profile.centroid)
                 val bestSampleScore = if (profile.embeddings.isNotEmpty()) {
@@ -80,8 +85,22 @@ class SpeakerMatcher(
                 } else {
                     centroidScore
                 }
-                val blended = CENTROID_WEIGHT * centroidScore + SAMPLE_WEIGHT * bestSampleScore
-                profile to blended
+                val baseBlended = CENTROID_WEIGHT * centroidScore + SAMPLE_WEIGHT * bestSampleScore
+                val timbreSim = SpeakerEmbeddingExtractor.cosineSimilarityRange(probe, profile.centroid, 0, TIMBRE_SLICE_END)
+                val formantSim = SpeakerEmbeddingExtractor.cosineSimilarityRange(probe, profile.centroid, FORMANT_SLICE_START, TIMBRE_SLICE_END)
+                val semitoneGap = SpeakerEmbeddingExtractor.semitoneDifference(probePitch, profile.pitchHzMedian)
+                val pitchAdjusted = when {
+                    semitoneGap >= PITCH_HARD_REJECT_SEMITONES -> minOf(baseBlended, lowConfidenceFloor - 0.12f)
+                    semitoneGap > PITCH_SOFT_PENALTY_START ->
+                        baseBlended - ((semitoneGap - PITCH_SOFT_PENALTY_START) * PITCH_PENALTY_PER_SEMITONE)
+                    else -> baseBlended
+                }
+                val finalScore = if (timbreSim < MIN_TIMBRE_COSINE || formantSim < MIN_FORMANT_COSINE) {
+                    minOf(pitchAdjusted, acceptThreshold - 0.12f)
+                } else {
+                    pitchAdjusted
+                }
+                profile to finalScore.coerceIn(-1f, 1f)
             }
             .sortedByDescending { it.second }
 
@@ -175,11 +194,18 @@ class SpeakerMatcher(
     }
 
     companion object {
-        const val DEFAULT_ACCEPT_THRESHOLD = 0.89f
-        const val DEFAULT_LOW_CONFIDENCE_FLOOR = 0.76f
-        const val DEFAULT_MIN_MARGIN = 0.050f
+        const val DEFAULT_ACCEPT_THRESHOLD = 0.90f
+        const val DEFAULT_LOW_CONFIDENCE_FLOOR = 0.78f
+        const val DEFAULT_MIN_MARGIN = 0.055f
         private const val CENTROID_WEIGHT = 0.65f
         private const val SAMPLE_WEIGHT = 0.35f
+        private const val FORMANT_SLICE_START = 1
+        private const val TIMBRE_SLICE_END = 19
+        private const val MIN_TIMBRE_COSINE = 0.89f
+        private const val MIN_FORMANT_COSINE = 0.84f
+        private const val PITCH_SOFT_PENALTY_START = 2.2f
+        private const val PITCH_HARD_REJECT_SEMITONES = 3.8f
+        private const val PITCH_PENALTY_PER_SEMITONE = 0.055f
     }
 }
 
@@ -202,6 +228,7 @@ class SpeakerSessionTracker(
     private var lastIdentifiedSpeakerId: String? = null
     private var lastResult: SpeakerMatchResult? = null
     private val recentEmbeddings = ArrayDeque<FloatArray>()
+    private val recentPitches = ArrayDeque<Float>()
     private var lastQuality = UtteranceQuality.TOO_SHORT
 
     fun reset() = synchronized(lock) {
@@ -212,12 +239,20 @@ class SpeakerSessionTracker(
         lastIdentifiedSpeakerId = null
         lastResult = null
         recentEmbeddings.clear()
+        recentPitches.clear()
         lastQuality = UtteranceQuality.TOO_SHORT
     }
 
     fun markIdentified(speakerId: String, result: SpeakerMatchResult) = synchronized(lock) {
         lastIdentifiedSpeakerId = speakerId
         lastResult = result
+    }
+
+    /** Returns median pitch (Hz) across the most recent clear speech samples captured in RAM. */
+    fun recentPitchHz(): Float = synchronized(lock) {
+        if (recentPitches.isEmpty()) return 0f
+        val sorted = recentPitches.sorted()
+        sorted[sorted.size / 2]
     }
 
     /**
@@ -230,17 +265,23 @@ class SpeakerSessionTracker(
             val ext = embedder.extract(snapshot)
             lastQuality = ext.quality
             if (ext.quality == UtteranceQuality.CLEAR && ext.embedding != null) {
-                rememberEmbeddingLocked(ext.embedding)
+                rememberEmbeddingLocked(ext.embedding, ext.pitchHzMedian)
             }
         }
         lastQuality to recentEmbeddings.toList()
     }
 
-    private fun rememberEmbeddingLocked(vec: FloatArray) {
+    private fun rememberEmbeddingLocked(vec: FloatArray, pitchHz: Float) {
         if (recentEmbeddings.size >= MAX_RECENT_EMBEDDINGS) {
             recentEmbeddings.removeFirst()
         }
         recentEmbeddings.addLast(vec)
+        if (pitchHz > 0f) {
+            if (recentPitches.size >= MAX_RECENT_EMBEDDINGS) {
+                recentPitches.removeFirst()
+            }
+            recentPitches.addLast(pitchHz)
+        }
     }
 
     fun currentResult(): SpeakerMatchResult? = synchronized(lock) { lastResult }
@@ -304,7 +345,7 @@ class SpeakerSessionTracker(
         if (extracted.quality == UtteranceQuality.TOO_SHORT && readyMidUtterance) return null
         lastQuality = extracted.quality
         if (extracted.quality == UtteranceQuality.CLEAR && extracted.embedding != null) {
-            rememberEmbeddingLocked(extracted.embedding)
+            rememberEmbeddingLocked(extracted.embedding, extracted.pitchHzMedian)
         }
         if (profiles.isEmpty()) {
             return null
@@ -342,7 +383,7 @@ class SpeakerSessionTracker(
         val extracted = embedder.extract(snapshot)
         lastQuality = extracted.quality
         if (extracted.quality == UtteranceQuality.CLEAR && extracted.embedding != null) {
-            rememberEmbeddingLocked(extracted.embedding)
+            rememberEmbeddingLocked(extracted.embedding, extracted.pitchHzMedian)
         }
         if (profiles.isEmpty()) return null
         val result = matcher.match(

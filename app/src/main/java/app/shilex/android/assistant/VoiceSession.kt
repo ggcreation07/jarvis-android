@@ -15,6 +15,7 @@ import app.shilex.android.control.LockedUse
 import app.shilex.android.control.ScreenShare
 import app.shilex.android.control.ScreenShareIntent
 import app.shilex.android.audio.Speaker
+import app.shilex.android.audio.SpeechExpressionBus
 import app.shilex.android.audio.VOICE_LEVEL
 import app.shilex.android.audio.headphonesConnected
 import app.shilex.android.audio.pcmLevel
@@ -41,6 +42,7 @@ import app.shilex.android.speaker.SpeakerContextBuilder
 import app.shilex.android.speaker.SpeakerMatchResult
 import app.shilex.android.speaker.SpeakerMemoryScope
 import app.shilex.android.speaker.SpeakerRecognitionCoordinator
+import app.shilex.android.speaker.UtteranceQuality
 import app.shilex.android.task.TaskTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -125,6 +127,12 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 BusyCallManager.onSpeakerTrackRouted(app, devType)
             }
         }
+        speaker.onAudioBatchPlayed = { pcm, sampleRate ->
+            SpeechExpressionBus.onGeminiPcmPlayed(pcm, sampleRate)
+        }
+        speaker.onAudioFlushed = {
+            SpeechExpressionBus.onInterrupted()
+        }
         BusyCallManager.hydrate(app)
         speakerRecognition.refreshIdleStatus()
         val savedLines = runCatching { memory.recentTranscript() }.getOrDefault(emptyList())
@@ -168,6 +176,8 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     @Volatile private var inActiveCall = false
     @Volatile private var busyCallActive = false
     @Volatile private var busyCallInstruction: String? = null
+    @Volatile private var busyRecentUserText = ""
+    @Volatile private var busyOwnerMatchStreak = 0
     private var retries = 0
     private var reconnectJob: Job? = null
     private var micRetryJob: Job? = null
@@ -303,6 +313,8 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             assistantCategory = assistantCategory,
         )
         busyCallActive = true
+        busyRecentUserText = ""
+        busyOwnerMatchStreak = 0
         speaker.preferredCallDevice = CallAudioBridge.findBuiltInSpeaker(app)
         speaker.aecSafeVolume = aecSafeMode
         speaker.callOutputBoost = true
@@ -350,12 +362,41 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         val wasBusy = busyCallActive
         busyCallActive = false
         busyCallInstruction = null
+        busyRecentUserText = ""
+        busyOwnerMatchStreak = 0
         speaker.callOutputBoost = false
         speaker.aecSafeVolume = false
         speaker.preferredCallDevice = null
         if (stopSession && wasBusy && wanted) {
             stop("busy call ended")
         }
+    }
+
+    /**
+     * Immediately exits caller persona and reconnects Gemini Live with normal owner instructions
+     * so JARVIS talks to the phone owner instead of treating them as a caller.
+     */
+    fun exitBusyCallToOwner(noteForOwner: String) {
+        if (!busyCallActive && !wanted) return
+        val wasBusy = busyCallActive
+        busyCallActive = false
+        busyCallInstruction = null
+        busyRecentUserText = ""
+        busyOwnerMatchStreak = 0
+        speaker.callOutputBoost = false
+        speaker.aecSafeVolume = false
+        speaker.preferredCallDevice = null
+        if (!wasBusy) return
+        Diag.w("session: exiting busy-call mode back to owner")
+        speaker.flush()
+        transcript.endTurn()
+        if (!wanted) return
+        pendingText = "[Note from the app, not the user: $noteForOwner]"
+        resumeHandle = null
+        socketReady = false
+        client.close()
+        connect()
+        ensureMicStarted()
     }
 
     /** True while Gemini speech is actively playing out of the speaker. */
@@ -371,6 +412,8 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         socketReady = false
         busyCallActive = false
         busyCallInstruction = null
+        busyRecentUserText = ""
+        busyOwnerMatchStreak = 0
         speaker.callOutputBoost = false
         speaker.aecSafeVolume = false
         speaker.preferredCallDevice = null
@@ -392,6 +435,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         persistConversationMemory()
         speakerRecognition.resetSession()
         VoiceService.stop(app)
+        SpeechExpressionBus.onSessionIdle()
         _state.update { it.copy(phase = Phase.Off, micActive = false) }
         _level.value = 0f
     }
@@ -427,6 +471,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         replyStarted = false
         speaker.flush()
         transcript.endTurn()
+        SpeechExpressionBus.onInterrupted()
         _state.update { it.copy(phase = Phase.Listening) }
     }
 
@@ -715,6 +760,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             }
             is LiveEvent.UserText -> {
                 lastActivity = SystemClock.elapsedRealtime()
+                SpeechExpressionBus.onUserText(event.text)
                 if (droppingReply && interruptedByVoice) {
                     // Gemini already received the interrupting utterance; let its upcoming reply play.
                     droppingReply = false
@@ -726,6 +772,17 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 }
                 heardUser = true
                 if (busyCallActive) {
+                    val combined = "$busyRecentUserText ${event.text}".trim().takeLast(240)
+                    busyRecentUserText = combined
+                    if (BusyCallManager.isOwnerTakeoverOrUnansweredPhrase(combined)) {
+                        Diag.w("session: owner/unanswered phrase detected during busy-call — dropping caller mode")
+                        BusyCallManager.abortBusyModeToOwner(app, "Owner interrupted / call was not answered.")
+                        _state.update { it.copy(lines = transcript.add(fromUser = true, event.text)) }
+                        exitBusyCallToOwner(
+                            "The user said they are the phone owner or that the call was NOT actually answered/picked up. Immediately stop talking like you're on a call, apologize honestly in one short sentence, and reply normally to your owner.",
+                        )
+                        return
+                    }
                     BusyCallManager.recordSpokenLine(fromCaller = true, event.text)
                     _state.update { it.copy(lines = transcript.add(fromUser = true, event.text)) }
                 } else {
@@ -746,6 +803,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             }
             is LiveEvent.AssistantText -> if (!droppingReply) {
                 lastActivity = SystemClock.elapsedRealtime()
+                SpeechExpressionBus.onAssistantText(event.text)
                 if (busyCallActive) {
                     BusyCallManager.recordSpokenLine(fromCaller = false, event.text)
                 }
@@ -759,6 +817,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 interruptedByVoice = false
                 replyStarted = false
                 speaker.flush()
+                SpeechExpressionBus.onInterrupted()
                 transcript.endTurn()
                 _state.update { if (it.phase == Phase.Speaking) it.copy(phase = Phase.Listening) else it }
             }
@@ -768,10 +827,12 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 droppingReply = false
                 interruptedByVoice = false
                 transcript.endTurn()
+                busyRecentUserText = ""
                 if (!busyCallActive) persistConversationMemory()
                 scope.launch {
                     while (speaker.isAudible(tailMs = 0)) delay(100)
                     wave.watch(false)
+                    SpeechExpressionBus.onGeminiTurnEnded()
                     if (wanted && _state.value.phase == Phase.Speaking) {
                         _state.update { it.copy(phase = Phase.Listening) }
                     }
@@ -864,15 +925,35 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         }
         val level = pcmLevel(pcm)
         _level.value = loudness(level)
+        if (_state.value.phase == Phase.Listening) {
+            SpeechExpressionBus.onListeningMicPcm(pcm, 16_000)
+        }
         if (level > loudest) loudest = level
         if (!replyStarted && level >= VOICE_LEVEL) {
             val now = SystemClock.elapsedRealtime()
             voiceAt = now
             lastActivity = now
         }
-        // Always run on-device acoustic speaker identification locally, even offline or before socketReady.
-        if (!busyCallActive) {
-            speakerRecognition.processPcmBytes(pcm)?.let { match ->
+        // Always run on-device acoustic speaker identification on RAW mic PCM (SpeexDSP alters formants),
+        // even offline, before socketReady, and during busy calls (for primary-owner safety override).
+        speakerRecognition.processPcmBytes(raw)?.let { match ->
+            if (busyCallActive) {
+                val strongOwner = match.isPrimarySpeaker &&
+                    match.quality == UtteranceQuality.CLEAR &&
+                    match.confidence >= OWNER_OVERRIDE_CONFIDENCE
+                if (strongOwner) {
+                    busyOwnerMatchStreak++
+                    if (busyOwnerMatchStreak >= 2 || match.confidence >= OWNER_SINGLE_SHOT_OVERRIDE) {
+                        Diag.w("session: primary owner voice detected (conf=${match.confidence}) during busy-call — exiting caller mode")
+                        BusyCallManager.abortBusyModeToOwner(app, "Owner voice detected — returned to normal mode.")
+                        exitBusyCallToOwner(
+                            "Voice detection identified the primary phone owner speaking right into the mic. Drop caller mode immediately, apologize briefly if no call was active, and talk normally to the owner.",
+                        )
+                    }
+                } else {
+                    busyOwnerMatchStreak = 0
+                }
+            } else {
                 _state.update {
                     it.copy(lines = transcript.retagOpenUserLine(match.activeSpeakerId, match.tagLabel))
                 }
@@ -942,6 +1023,8 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         private const val DEFAULT_ECHO_TAIL_MS = 300L
         private const val BUSY_CALL_ECHO_TAIL_MS = 160L
         private const val LOUD_LEVEL = 3_000f // a clear voice near the phone
+        private const val OWNER_OVERRIDE_CONFIDENCE = 0.91f
+        private const val OWNER_SINGLE_SHOT_OVERRIDE = 0.95f
 
         @Volatile private var instance: VoiceSession? = null
 

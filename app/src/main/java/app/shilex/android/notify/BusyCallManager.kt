@@ -123,7 +123,9 @@ object BusyCallManager {
                 return@Runnable
             }
             Diag.i("busy-call: auto-answering saved contact call from $callerName")
-            handleCall(appCtx, answerFirst = true, requireSavedContact = true)
+            Thread({
+                handleCall(appCtx, answerFirst = true, requireSavedContact = true)
+            }, "jarvis-busy-auto-answer").apply { isDaemon = true }.start()
         }
         synchronized(lock) { pendingAutoHandle = task }
         main.postDelayed(task, AUTO_ANSWER_DELAY_MS)
@@ -297,6 +299,73 @@ object BusyCallManager {
         finishInternal(appCtx, reasonLabel = "You took over the call.", announceSummary = false)
         VoiceSession.get(appCtx).setInActiveCall(IncomingMonitor.callPhase == IncomingMonitor.CallPhase.ACTIVE)
     }
+
+    /**
+     * Immediately drops Busy Call mode back to normal owner assistant mode (e.g. when the owner
+     * interrupts or reports that the call was never actually answered). Does NOT claim a call was
+     * handled or save a fake busy-call summary.
+     */
+    fun abortBusyModeToOwner(context: Context, reason: String) {
+        cancelAutoHandle()
+        val appCtx = context.applicationContext
+        if (!isHandlingCall) return
+        Diag.w("busy-call: aborted back to owner mode ($reason)")
+        synchronized(lock) {
+            pendingSpeakGreeting?.let(main::removeCallbacks)
+            pendingSpeakGreeting = null
+            pendingSpeakerReengages.forEach(main::removeCallbacks)
+            pendingSpeakerReengages.clear()
+            currentCallerLines.clear()
+            currentAssistantLines.clear()
+            currentAecSafe = false
+            currentExternalHeadset = false
+            currentSpeakerRouted = true
+            currentUplinkSilenced = false
+            currentRoutedDeviceLabel = ""
+        }
+        CallAudioBridge.restore(appCtx)
+        _state.update {
+            it.copy(
+                active = false,
+                callerName = "",
+                statusText = reason,
+                callerMessages = emptyList(),
+                uplinkSilenced = false,
+                speakerRouted = true,
+                routedDeviceLabel = "",
+                aecSafeMode = false,
+            )
+        }
+    }
+
+    /**
+     * Pure detector for Hindi/Hinglish/Marathi/English utterances where the phone owner says
+     * they are the owner, that the call wasn't actually answered, or asks JARVIS to stop caller mode.
+     */
+    fun isOwnerTakeoverOrUnansweredPhrase(text: String): Boolean {
+        val t = text.trim().lowercase().replace(Regex("\\s+"), " ")
+        if (t.isEmpty()) return false
+        return OWNER_ESCAPE_PATTERNS.any { it.containsMatchIn(t) }
+    }
+
+    private val OWNER_ESCAPE_PATTERNS = listOf(
+        // Owner identifying themselves (Hinglish / Hindi / Marathi / English)
+        Regex("""\b(main|me|mein|mai)\s+(tera|tumhara|aapka|apka)?\s*(owner|malik|boss|user|creator)\b"""),
+        Regex("""\bi\s*(am|'m)\s+(the\s+|your\s+)?(owner|boss|user|creator)\b"""),
+        Regex("""\b(मी|मि)\s+(तुझा|मालक|ओनर|बॉस)\b"""),
+        Regex("""\b(मैं|मै|मे)\s+(तेरा|तुम्हारा|आपका)?\s*(ओनर|मालिक|बॉस)\b"""),
+        // Reporting that the call was NOT actually answered / picked up / connected
+        Regex("""\bcall\s+(ab\s+tak\s+|abhi\s+tak\s+|abhi\s+)?(uthai|utha|uthaya|pick|answer|connect|receive|uchalla|ghetla|lagla)\s*(hi\s+)?(nahi|nhi|na|nai)\b"""),
+        Regex("""\bcall\s+(nahi|nhi|na|nai|not)\s+(uthai|utha|uthaya|picked|answered|connected|received|uchalla|ghetla)\b"""),
+        Regex("""\b(uthai|utha|uthaya|pick|answer|connect)\s+(hi\s+)?(nahi|nhi|na)\s+(hai|he|hua|hui|kiya|kela|paya)\b"""),
+        Regex("""\b(didn't|did\s+not|haven't|have\s+not|wasn't|was\s+not|never)\s+(answer|answered|pick\s+up|picked\s+up|connect|connected)\b"""),
+        Regex("""\bnot\s+answered\b|\bno\s+call\s+connected\b|\bcaller\s+nahi\b|\bnot\s+the\s+caller\b|\bcall\s+nahi\s+laga\b"""),
+        Regex("""कॉल\s*(अभी\s*तक\s*)?(नहीं|नाही|उठाई\s*नहीं|उठला\s*नाही|उचलला\s*नाही)"""),
+        // Direct takeover / exit caller mode commands
+        Regex("""\b(take\s+over|stop\s+talking\s+to\s+caller|exit\s+busy\s+(call|mode)|busy\s+mode\s+(band|off))\b"""),
+        Regex("""\b(main|me|mein|mai)\s+(baat|bat)\s+(karta|karti|karunga|karungi|kar\s+raha|kar\s+rahi)\b"""),
+        Regex("""\b(call\s+mode|caller\s+mode)\s+(band|off|stop)\b"""),
+    )
 
     fun onCallEnded(context: Context) {
         cancelAutoHandle()

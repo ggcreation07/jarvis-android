@@ -32,6 +32,8 @@ object SpeakerProfileCodec {
                 .put("createdAtMillis", p.createdAtMillis)
                 .put("updatedAtMillis", p.updatedAtMillis)
                 .put("isPrimary", p.isPrimary)
+                .put("pitchHzMedian", p.pitchHzMedian.toDouble())
+                .put("featureVersion", p.featureVersion)
                 .put("centroid", floatArrayToJson(p.centroid))
                 .put(
                     "embeddings",
@@ -84,6 +86,8 @@ object SpeakerProfileCodec {
                 createdAtMillis = o.optLong("createdAtMillis", 0L),
                 updatedAtMillis = o.optLong("updatedAtMillis", 0L),
                 isPrimary = o.optBoolean("isPrimary", false),
+                pitchHzMedian = o.optDouble("pitchHzMedian", 0.0).toFloat(),
+                featureVersion = o.optInt("featureVersion", 1),
             )
         }
         out
@@ -101,6 +105,7 @@ object SpeakerProfileCodec {
         nowMillis: Long = System.currentTimeMillis(),
         id: String = UUID.randomUUID().toString(),
         isPrimary: Boolean = false,
+        pitchHzMedian: Float = 0f,
     ): SpeakerProfile {
         require(consentGranted) { "Explicit speaker voiceprint consent is required before saving an enrollment." }
         val cleanName = displayName.trim().take(48)
@@ -126,6 +131,8 @@ object SpeakerProfileCodec {
             createdAtMillis = nowMillis,
             updatedAtMillis = nowMillis,
             isPrimary = isPrimary,
+            pitchHzMedian = pitchHzMedian.coerceAtLeast(0f),
+            featureVersion = SpeakerEmbeddingExtractor.FEATURE_VERSION,
         )
     }
 
@@ -180,6 +187,7 @@ class SpeakerProfileStore private constructor(context: Context) {
         consentGranted: Boolean,
         sampleEmbeddings: List<FloatArray>,
         isPrimary: Boolean = false,
+        pitchHzMedian: Float = 0f,
     ): SpeakerProfile {
         val created = SpeakerProfileCodec.createProfile(
             displayName = displayName,
@@ -191,6 +199,7 @@ class SpeakerProfileStore private constructor(context: Context) {
             consentGranted = consentGranted,
             sampleEmbeddings = sampleEmbeddings,
             isPrimary = isPrimary,
+            pitchHzMedian = pitchHzMedian,
         )
         val base = if (isPrimary) _profiles.value.map { it.copy(isPrimary = false) } else _profiles.value
         val next = (base + created).takeLast(SpeakerProfileCodec.MAX_PROFILES)
@@ -242,7 +251,12 @@ class SpeakerProfileStore private constructor(context: Context) {
     }
 
     @Synchronized
-    fun replaceVoiceSamples(id: String, consentGranted: Boolean, sampleEmbeddings: List<FloatArray>): SpeakerProfile? {
+    fun replaceVoiceSamples(
+        id: String,
+        consentGranted: Boolean,
+        sampleEmbeddings: List<FloatArray>,
+        pitchHzMedian: Float = 0f,
+    ): SpeakerProfile? {
         require(consentGranted) { "Explicit consent is required to re-enroll voice samples." }
         val normalized = sampleEmbeddings
             .filter { it.size == SpeakerEmbeddingExtractor.EMBEDDING_DIM }
@@ -254,11 +268,14 @@ class SpeakerProfileStore private constructor(context: Context) {
         val index = current.indexOfFirst { it.id == id }
         if (index < 0) return null
         val now = System.currentTimeMillis()
-        val updated = current[index].copy(
+        val existing = current[index]
+        val updated = existing.copy(
             consentGranted = true,
             consentAtMillis = now,
             embeddings = normalized,
             centroid = SpeakerEmbeddingExtractor.averageAndNormalize(normalized),
+            pitchHzMedian = if (pitchHzMedian > 0f) pitchHzMedian else existing.pitchHzMedian,
+            featureVersion = SpeakerEmbeddingExtractor.FEATURE_VERSION,
             updatedAtMillis = now,
         )
         current[index] = updated
@@ -267,7 +284,12 @@ class SpeakerProfileStore private constructor(context: Context) {
     }
 
     @Synchronized
-    fun appendVoiceSamples(id: String, consentGranted: Boolean, newEmbeddings: List<FloatArray>): SpeakerProfile? {
+    fun appendVoiceSamples(
+        id: String,
+        consentGranted: Boolean,
+        newEmbeddings: List<FloatArray>,
+        pitchHzMedian: Float = 0f,
+    ): SpeakerProfile? {
         require(consentGranted) { "Explicit consent is required to add voice samples." }
         val normalized = newEmbeddings
             .filter { it.size == SpeakerEmbeddingExtractor.EMBEDDING_DIM }
@@ -277,13 +299,22 @@ class SpeakerProfileStore private constructor(context: Context) {
         val current = _profiles.value.toMutableList()
         val index = current.indexOfFirst { it.id == id }
         if (index < 0) return null
-        val combined = (current[index].embeddings + normalized).takeLast(SpeakerProfileCodec.MAX_SAMPLES_PER_PROFILE)
+        val existing = current[index]
+        val combined = (existing.embeddings + normalized).takeLast(SpeakerProfileCodec.MAX_SAMPLES_PER_PROFILE)
+        val mergedPitch = when {
+            existing.pitchHzMedian > 0f && pitchHzMedian > 0f ->
+                existing.pitchHzMedian * 0.78f + pitchHzMedian * 0.22f
+            pitchHzMedian > 0f -> pitchHzMedian
+            else -> existing.pitchHzMedian
+        }
         val now = System.currentTimeMillis()
-        val updated = current[index].copy(
+        val updated = existing.copy(
             consentGranted = true,
             consentAtMillis = now,
             embeddings = combined,
             centroid = SpeakerEmbeddingExtractor.averageAndNormalize(combined),
+            pitchHzMedian = mergedPitch,
+            featureVersion = SpeakerEmbeddingExtractor.FEATURE_VERSION,
             updatedAtMillis = now,
         )
         current[index] = updated
@@ -305,8 +336,15 @@ class SpeakerProfileStore private constructor(context: Context) {
         persist(emptyList())
     }
 
-    private fun loadFromPrefs(): List<SpeakerProfile> =
-        SpeakerProfileCodec.decode(prefs.getString(KEY_PROFILES, "[]") ?: "[]")
+    private fun loadFromPrefs(): List<SpeakerProfile> {
+        val loaded = SpeakerProfileCodec.decode(prefs.getString(KEY_PROFILES, "[]") ?: "[]")
+        // Auto-refresh legacy v1 primary anchors (which may have been poisoned under uncentered cosine).
+        val upgraded = loaded.filterNot { it.isPrimary && it.featureVersion < SpeakerEmbeddingExtractor.FEATURE_VERSION }
+        if (upgraded.size != loaded.size) {
+            prefs.edit().putString(KEY_PROFILES, SpeakerProfileCodec.encode(upgraded)).apply()
+        }
+        return upgraded
+    }
 
     private fun persist(list: List<SpeakerProfile>) {
         prefs.edit().putString(KEY_PROFILES, SpeakerProfileCodec.encode(list)).apply()

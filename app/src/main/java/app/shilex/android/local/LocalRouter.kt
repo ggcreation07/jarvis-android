@@ -363,15 +363,20 @@ object LocalRouter {
 
     private fun callCommand(s: String): LocalCommand? {
         val hasCallWord = has(s, "call", "phone", "incoming")
+        val hasNegation = has(s, "nahi", "nhi", "nai", "not", "mat", "never", "didnt", "havent", "wasnt", "na", "uchalla", "ghetla") &&
+            has(s, "nahi", "nhi", "nai", "not", "mat", "never", "didnt", "havent", "wasnt", "na")
+        if (hasNegation && hasCallWord && has(s, "utha", "uthai", "uthaya", "uthao", "uthalo", "answer", "pick", "receive", "connect", "uchalla", "ghetla")) {
+            return null
+        }
         val hasTalkIntent = has(s, "baat", "bat", "talk", "speak", "bol", "bolo", "bolna", "handle", "attend")
-        if (hasTalkIntent && (hasCallWord || has(s, "busy", "bussy", "utha", "uthao", "uthalo", "answer", "pick", "caller"))) {
+        if (hasTalkIntent && !hasNegation && (hasCallWord || has(s, "busy", "bussy", "utha", "uthao", "uthalo", "answer", "pick", "caller"))) {
             return LocalCommand.HandleBusyCall
         }
         if (!hasCallWord && s !in setOf("pick up", "hang up", "hangup", "uthao", "utha lo")) return null
-        if (hasCallWord && has(s, "busy", "bussy")) {
+        if (hasCallWord && has(s, "busy", "bussy") && !hasNegation) {
             return LocalCommand.HandleBusyCall
         }
-        if (has(s, "uthao", "utha", "uthalo", "answer", "pick", "receive", "accept")) {
+        if (!hasNegation && has(s, "uthao", "utha", "uthalo", "answer", "pick", "receive", "accept")) {
             return LocalCommand.CallControl(accept = true)
         }
         if (has(s, "reject", "decline", "cut", "kaat", "kat", "kato", "end", "hang", "hangup", "band", "dismiss", "disconnect")) {

@@ -16,7 +16,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -25,23 +24,29 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.shilex.android.R
 import app.shilex.android.assistant.Phase
+import app.shilex.android.audio.SpeechExpressionBus
+import app.shilex.android.audio.SpeechSignal
 import app.shilex.android.data.AssistantCategory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-/** Pure math helper driving realistic syllable-accurate anime lip-sync & shape modulation. */
+/** Pure math helper driving real-time audio-synced multi-viseme anime lip-sync & shape modulation. */
 internal object AnimeMouthSync {
     data class MouthFrame(
         val open: Float,
@@ -49,18 +54,59 @@ internal object AnimeMouthSync {
         val widthMod: Float,
     )
 
+    data class MouthTarget(
+        val open: Float,
+        val jawDropNorm: Float,
+        val widthMod: Float,
+    )
+
     /**
-     * Returns target mouth-open amount in `[0f, 1f]`.
-     * Combines real-time audio [level] (Gemini Live) with a multi-harmonic phonetic syllable cadence
-     * including natural consonant closures so speech matches realistic mouth openings rather than
-     * staying half-open continuously.
+     * Real-time audio-driven lip-sync target integrating Gemini PCM / Android TTS envelope,
+     * pitch/brightness formant balance, speech speed, syllable onset bursts, and pauses.
+     * Returns strictly closed (`0f`) outside [Phase.Speaking] or during silent mid-speech pauses.
+     */
+    fun targetMouth(
+        phase: Phase,
+        signal: SpeechSignal,
+        fallbackLevel: Float,
+        clockSeconds: Float,
+    ): MouthTarget {
+        if (phase != Phase.Speaking) {
+            return MouthTarget(open = 0f, jawDropNorm = 0f, widthMod = 1f)
+        }
+        if (signal.hasLiveAudio) {
+            if (signal.speakingPaused || signal.speakingEnvelope <= 0.04f) {
+                return MouthTarget(open = 0f, jawDropNorm = 0f, widthMod = 1f)
+            }
+            val env = signal.speakingEnvelope.coerceIn(0f, 1f)
+            val rate = signal.speakingRate.coerceIn(0.65f, 1.85f)
+            val pulse = signal.syllablePulse.coerceIn(0f, 1f)
+            val pitch = signal.speakingPitch.coerceIn(0f, 1f)
+
+            // Live micro-articulation scaled strictly by actual audio loudness & speaking cadence.
+            val microArticulation = 0.72f + 0.28f * (sin(clockSeconds * (12.5f * rate)) * 0.5f + 0.5f)
+            val drivenOpen = ((env * 0.78f + pulse * 0.28f) * microArticulation).coerceIn(0f, 1f)
+
+            // Brighter high-pitch vowels ("ee"/"aa") widen slightly; deeper tones ("oo"/"oh") round subtly.
+            val widthMod = (0.93f + pitch * 0.13f + 0.02f * pulse).coerceIn(0.91f, 1.07f)
+            val jawDrop = (drivenOpen * (0.90f + 0.18f * pulse + (1f - pitch) * 0.08f)).coerceIn(0f, 1.15f)
+            return MouthTarget(open = drivenOpen, jawDropNorm = jawDrop, widthMod = widthMod)
+        }
+
+        val open = targetOpen(phase, fallbackLevel, clockSeconds)
+        val frame = mouthFrame(phase, open, clockSeconds)
+        return MouthTarget(open = frame.open, jawDropNorm = frame.jawDropNorm, widthMod = frame.widthMod)
+    }
+
+    /**
+     * Backwards-compatible phonetic fallback target mouth-open in `[0f, 1f]`.
+     * Strictly `0f` outside [Phase.Speaking].
      */
     fun targetOpen(phase: Phase, level: Float, clockSeconds: Float): Float {
         if (phase != Phase.Speaking) return 0f
         val safeLevel = level.coerceIn(0f, 1f)
         val syllable = (sin(clockSeconds * 15.8f) * 0.5f + 0.5f)
         val secondary = (sin(clockSeconds * 8.9f + 1.2f) * 0.5f + 0.5f)
-        // Brief consonant/word-boundary closures make talking look genuinely spoken.
         val phraseGate = sin(clockSeconds * 2.4f + 0.4f)
         val breathPause = if (phraseGate < -0.74f) 0.05f else 1f
         val consonantDip = if (sin(clockSeconds * 21.5f) < -0.82f) 0.14f else 1f
@@ -79,7 +125,7 @@ internal object AnimeMouthSync {
         if (phase != Phase.Speaking || mouthOpen <= 0.04f) {
             return MouthFrame(open = 0f, jawDropNorm = 0f, widthMod = 1f)
         }
-        val visemeCycle = sin(clockSeconds * 7.4f + 0.6f) // -1 (rounded 'oo') .. +1 (wider 'aa'/'ee')
+        val visemeCycle = sin(clockSeconds * 7.4f + 0.6f)
         val widthMod = (1f + visemeCycle * 0.08f * mouthOpen).coerceIn(0.88f, 1.12f)
         val jawDropNorm = (mouthOpen * (0.85f + 0.30f * (sin(clockSeconds * 11.2f) * 0.5f + 0.5f))).coerceIn(0f, 1.2f)
         return MouthFrame(open = mouthOpen, jawDropNorm = jawDropNorm, widthMod = widthMod)
@@ -127,12 +173,12 @@ internal object AnimeMouthSync {
 }
 
 /**
- * Transparent floating anime assistant avatar with zero-doubling articulated body parts:
- * - Separate steady chest core + independent left & right shoulder breathing/reactions
- * - Independent neck-pivoted head & face articulation with tight feathered neck blend (zero double image)
- * - Soft ambient radial mist (no offset duplicated silhouette halo)
- * - Automatic chat-driven facial expressions (Funny, Happy, Sad, Crying, Wow, Thinking, Attentive Listening)
- * - Pixel-locked 1:1 lip-sync mouth & crisp eye blink crossfades (zero ghosted double lips/lashes)
+ * Interactive live anime companion renderer supporting ALL catalog characters across Home, Default Assistant
+ * dock, and Floating Overlay while strictly preserving original face, hair, eyes, outfit & proportions:
+ * - Split-rig chest/shoulders + neck-pivoted head + partitioned outer hair follow-through sway
+ * - Non-repeating real-time procedural motion driven by voice speed, pitch, volume, pauses & interruptions
+ * - Live Gemini PCM & Android TextToSpeech synchronized multi-viseme lip-sync (strictly closed while listening)
+ * - Automatic Hindi/Hinglish/Marathi/English + prosody emotions (Happy, Curiosity, Surprise, Thinking, Confusion, Listening, Sad, Crying, Funny)
  */
 @Composable
 fun AnimeTalkingAvatar(
@@ -144,6 +190,7 @@ fun AnimeTalkingAvatar(
     latestReply: String = "",
     latestUserMessage: String = "",
     emotionOverride: AnimeEmotion? = null,
+    speechSignal: SpeechSignal? = null,
     contentDescription: String? = null,
 ) {
     val context = LocalContext.current
@@ -161,11 +208,25 @@ fun AnimeTalkingAvatar(
         }
     }
 
-    val emotion = emotionOverride ?: remember(latestReply, latestUserMessage, phase) {
+    val liveSignal by SpeechExpressionBus.signal.collectAsStateWithLifecycle()
+    val effectiveSignal = speechSignal ?: liveSignal
+
+    val emotion = emotionOverride ?: remember(
+        latestReply,
+        latestUserMessage,
+        phase,
+        effectiveSignal.spokenEmotionHintText,
+        effectiveSignal.userEmotionHintText,
+        effectiveSignal.speakingPaused,
+        effectiveSignal.speakingPitch,
+        effectiveSignal.listeningPitch,
+        effectiveSignal.listeningEnvelope,
+    ) {
         AnimeEmotionDetector.detect(
             latestReply = latestReply,
             phase = phase,
             latestUserMessage = latestUserMessage,
+            signal = effectiveSignal,
         )
     }
     val glowPalette = remember(category, emotion, spec.id) {
@@ -181,13 +242,22 @@ fun AnimeTalkingAvatar(
     val latestLevel by rememberUpdatedState(level)
     val latestEmotion by rememberUpdatedState(emotion)
     val latestCategory by rememberUpdatedState(category)
+    val latestSignal by rememberUpdatedState(effectiveSignal)
 
+    val rig = remember { ProceduralAnimeRig() }
     var clock by remember { mutableFloatStateOf(0f) }
     var voice by remember { mutableFloatStateOf(0f) }
     var mouthOpen by remember { mutableFloatStateOf(0f) }
+    var mouthWidth by remember { mutableFloatStateOf(1f) }
+    var mouthJawDrop by remember { mutableFloatStateOf(0f) }
     var blink by remember { mutableFloatStateOf(0f) }
+    var pose by remember {
+        mutableStateOf(
+            AnimeMotionEngine.pose(phase, category, emotion, 0f, 0f, 0f),
+        )
+    }
 
-    // Smooth 60/120fps articulation clock for hair sway, blinking, listening nods, and lip-sync.
+    // Smooth frame-synchronized procedural rig & real-time lip-sync loop (Android 9-16 compatible).
     LaunchedEffect(Unit) {
         var lastNs = 0L
         while (true) {
@@ -196,28 +266,55 @@ fun AnimeTalkingAvatar(
                 lastNs = frameNs
                 continue
             }
-            val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
+            val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
             lastNs = frameNs
             clock = (clock + dt) % 10_000f
 
             val curPhase = latestPhase
             val curEmotion = latestEmotion
             val curCat = latestCategory
-            val targetV = latestLevel.coerceIn(0f, 1f)
-            val targetMouth = AnimeMouthSync.targetOpen(curPhase, targetV, clock)
-            val targetBlink = AnimeMotionEngine.blinkAmount(clock, curCat, curEmotion, targetMouth)
+            val sig = latestSignal
+            val fallbackV = latestLevel.coerceIn(0f, 1f)
 
-            voice += (targetV - voice) * (1f - exp(-13f * dt))
-            // Snappier open/close curves eliminate ghosted double-mouth mid-transitions.
-            val mouthBlend = if (targetMouth > mouthOpen) 1f - exp(-30f * dt) else 1f - exp(-22f * dt)
-            mouthOpen += (targetMouth - mouthOpen) * mouthBlend
-            blink += (targetBlink - blink) * (1f - exp(-28f * dt))
+            val targetV = when {
+                curPhase == Phase.Speaking && sig.hasLiveAudio ->
+                    if (sig.speakingPaused) 0.04f else sig.speakingEnvelope
+                curPhase == Phase.Listening ->
+                    max(sig.listeningEnvelope, fallbackV)
+                curPhase == Phase.Speaking -> fallbackV
+                else -> 0f
+            }.coerceIn(0f, 1f)
+
+            val mouthTarget = AnimeMouthSync.targetMouth(curPhase, sig, fallbackV, clock)
+            voice += (targetV - voice) * (1f - exp(-14f * dt))
+
+            // Snappier open/close transitions stop lip motion cleanly right on speech pause/interruption.
+            val mouthBlend = if (mouthTarget.open > mouthOpen) 1f - exp(-34f * dt) else 1f - exp(-28f * dt)
+            mouthOpen += (mouthTarget.open - mouthOpen) * mouthBlend
+            mouthWidth += (mouthTarget.widthMod - mouthWidth) * (1f - exp(-22f * dt))
+            mouthJawDrop += (mouthTarget.jawDropNorm - mouthJawDrop) * (1f - exp(-24f * dt))
+
+            pose = rig.step(
+                dtSeconds = dt,
+                phase = curPhase,
+                category = curCat,
+                emotion = curEmotion,
+                signal = sig,
+                mouthOpen = mouthOpen,
+                fallbackLevel = fallbackV,
+            )
+            blink = rig.currentBlink()
         }
     }
 
     val loaded = assets
-    val pose = AnimeMotionEngine.pose(phase, category, emotion, clock, voice, mouthOpen)
-    val mouthFrame = AnimeMouthSync.mouthFrame(phase, mouthOpen, clock)
+    val mouthFrame = remember(phase, mouthOpen, mouthWidth, mouthJawDrop) {
+        if (phase != Phase.Speaking || mouthOpen <= 0.04f) {
+            AnimeMouthSync.MouthFrame(0f, 0f, 1f)
+        } else {
+            AnimeMouthSync.MouthFrame(mouthOpen, mouthJawDrop, mouthWidth)
+        }
+    }
 
     val semanticsMod = if (contentDescription != null) {
         modifier.semantics { this.contentDescription = contentDescription }
@@ -240,7 +337,7 @@ fun AnimeTalkingAvatar(
             val topY = (size.height - drawH) * 0.65f
 
             // Subtle chest-only breathing anchored low so collar stays rock-steady.
-            val bodyScale = pose.torsoBreathScale
+            val bodyScale = pose.torsoBreathScale * pose.upperBodyLeanScale
             val bodyLeft = sidePad - drawW * (bodyScale - 1f) * 0.5f
             val bodyTop = topY - drawH * (bodyScale - 1f) * 0.90f + pose.torsoShiftY * density
             val bodyW = drawW * bodyScale
@@ -261,11 +358,23 @@ fun AnimeTalkingAvatar(
                 x = bodyLeft + bodyW * spec.neckPivotX,
                 y = bodyTop + bodyH * (spec.neckJointY + 0.012f).coerceAtMost(0.75f),
             )
+            val leftHairPivot = Offset(
+                x = bodyLeft + bodyW * (if (spec.hairLayout == HairLayout.CyberLeftFlow) 0.34f else 0.30f),
+                y = bodyTop + bodyH * 0.20f,
+            )
+            val rightHairPivot = Offset(
+                x = bodyLeft + bodyW * 0.70f,
+                y = bodyTop + bodyH * 0.20f,
+            )
+            val topHairPivot = Offset(
+                x = bodyLeft + bodyW * spec.neckPivotX,
+                y = bodyTop + bodyH * 0.22f,
+            )
 
-            // Soft ambient radial mist behind avatar (zero duplicated rotating silhouette copy!).
+            // Soft ambient radial mist behind avatar.
             val rimAlpha = when (phase) {
                 Phase.Listening -> (0.20f + 0.14f * voice).coerceIn(0f, 0.34f)
-                Phase.Speaking -> (0.18f + 0.12f * voice).coerceIn(0f, 0.32f)
+                Phase.Speaking -> (0.18f + 0.14f * voice).coerceIn(0f, 0.34f)
                 Phase.Connecting -> 0.22f
                 Phase.Off -> 0.14f
             }
@@ -284,7 +393,7 @@ fun AnimeTalkingAvatar(
                 dstSize = dstSize,
             )
 
-            // 2. Independent left shoulder & sleeve (subtle breathing/reaction motion around left joint).
+            // 2. Independent left shoulder & sleeve.
             translate(top = (pose.leftShoulderShiftY - pose.torsoShiftY) * density) {
                 rotate(degrees = pose.shoulderTiltDeg * 0.55f, pivot = leftShoulderPivot) {
                     drawImage(
@@ -295,7 +404,7 @@ fun AnimeTalkingAvatar(
                 }
             }
 
-            // 3. Independent right shoulder & sleeve (subtle phase-offset breathing/reaction motion around right joint).
+            // 3. Independent right shoulder & sleeve.
             translate(top = (pose.rightShoulderShiftY - pose.torsoShiftY) * density) {
                 rotate(degrees = -pose.shoulderTiltDeg * 0.55f, pivot = rightShoulderPivot) {
                     drawImage(
@@ -306,18 +415,40 @@ fun AnimeTalkingAvatar(
                 }
             }
 
-            // 4. Independent neck-pivoted head + pixel-locked 1:1 eye blink & lip-sync mouth (ZERO doubling!).
+            // 4. Independent neck-pivoted head + articulated outer hair + pixel-locked eye blink & lip-sync.
             translate(left = pose.headShiftX * density, top = pose.headNodY * density) {
                 rotate(degrees = pose.headTiltDegrees, pivot = neckPivot) {
+                    // Articulated outer hair strands rotating gracefully around temple/crown roots (zero double seam).
+                    loaded.leftHair?.let { slice ->
+                        rotate(degrees = pose.leftHairSwayDeg, pivot = leftHairPivot) {
+                            drawCutoutSlice(slice, bodyLeft, bodyTop, bodyW, bodyH)
+                        }
+                    }
+                    loaded.rightHair?.let { slice ->
+                        rotate(degrees = -pose.rightHairSwayDeg, pivot = rightHairPivot) {
+                            drawCutoutSlice(slice, bodyLeft, bodyTop, bodyW, bodyH)
+                        }
+                    }
+
+                    // Original face, eyes, hair interior, bangs & neck preserved 100% untouched.
                     drawImage(
                         image = loaded.headFeathered,
                         dstOffset = dstOffset,
                         dstSize = dstSize,
                     )
 
-                    // Crisp 1:1 pixel-locked blinking eyes with snapped curve to avoid lingering double lashes.
-                    val blinkAlpha = ((blink - 0.10f) / 0.80f).coerceIn(0f, 1f)
-                    if (blinkAlpha > 0.02f && mouthOpen < 0.72f) {
+                    loaded.topHair?.let { slice ->
+                        translate(left = pose.topHairShiftDp * density, top = abs(pose.topHairShiftDp) * 0.14f * density) {
+                            rotate(degrees = pose.hairLagDeg * 0.35f, pivot = topHairPivot) {
+                                drawCutoutSlice(slice, bodyLeft, bodyTop, bodyW, bodyH)
+                            }
+                        }
+                    }
+
+                    // Crisp 1:1 pixel-locked blinking eyes + subtle happy/confusion half-lid softening.
+                    val softLid = if (pose.eyeSquint > 0.18f) pose.eyeSquint * 0.34f else 0f
+                    val blinkAlpha = max(((blink - 0.08f) / 0.82f).coerceIn(0f, 1f), softLid)
+                    if (blinkAlpha > 0.02f) {
                         val er = loaded.blinkEyesRect
                         drawImage(
                             image = loaded.blinkEyesFeathered,
@@ -333,7 +464,7 @@ fun AnimeTalkingAvatar(
                         )
                     }
 
-                    // Crisp 1:1 pixel-locked lip-sync mouth (zero stretch shift = zero ghosted double lips/chin!).
+                    // Crisp 1:1 pixel-locked multi-viseme lip-sync mouth (stops immediately on pause/listening).
                     if (mouthFrame.open > 0.04f) {
                         drawCrispLipSyncMouth(
                             featheredMouth = loaded.talkMouthFeathered,
@@ -346,7 +477,7 @@ fun AnimeTalkingAvatar(
                         )
                     }
 
-                    // Expressive brows, warm blush, happy squint & crying tears locked to the head layer.
+                    // Gaze shimmer, harmonized asymmetric brows, warm blush, happy squint & tears.
                     drawRealisticExpressionOverlay(
                         left = bodyLeft,
                         top = bodyTop,
@@ -361,7 +492,7 @@ fun AnimeTalkingAvatar(
                 }
             }
 
-            // 5. Soft glowing status accents (smooth circular pulse orbs & mist drops).
+            // 5. Soft glowing status accents reacting to mood & live voice.
             drawLightweightStatusAccents(
                 phase = phase,
                 emotion = emotion,
@@ -372,6 +503,26 @@ fun AnimeTalkingAvatar(
             )
         }
     }
+}
+
+private fun DrawScope.drawCutoutSlice(
+    slice: CutoutSlice,
+    left: Float,
+    top: Float,
+    width: Float,
+    height: Float,
+) {
+    drawImage(
+        image = slice.bitmap,
+        dstOffset = IntOffset(
+            (left + width * slice.left).roundToInt(),
+            (top + height * slice.top).roundToInt(),
+        ),
+        dstSize = IntSize(
+            (width * (slice.right - slice.left)).roundToInt().coerceAtLeast(1),
+            (height * (slice.bottom - slice.top)).roundToInt().coerceAtLeast(1),
+        ),
+    )
 }
 
 /** Very subtle airy haze under the fading chest edge (smooth multi-stop blend, zero sharp halo rings). */
@@ -402,9 +553,8 @@ private fun DrawScope.drawLightweightMist(
 }
 
 /**
- * Renders the open/talking mouth sprite 1:1 pixel-locked to the exact cropped coordinates inside
- * [headFeathered], using a crisp smoothstep crossfade with zero scaling shift so lips and chin
- * never double or ghost against the idle face.
+ * Renders the open/talking mouth sprite 1:1 pixel-locked inside [headFeathered], applying subtle
+ * focal multi-viseme width & jaw-drop modulation around lip center with zero ghosting or double chin.
  */
 private fun DrawScope.drawCrispLipSyncMouth(
     featheredMouth: ImageBitmap,
@@ -415,7 +565,7 @@ private fun DrawScope.drawCrispLipSyncMouth(
     rect: MouthOverlayRect,
     frame: AnimeMouthSync.MouthFrame,
 ) {
-    val raw = ((frame.open - 0.05f) / 0.65f).coerceIn(0f, 1f)
+    val raw = ((frame.open - 0.04f) / 0.56f).coerceIn(0f, 1f)
     val crispAlpha = raw * raw * (3f - 2f * raw)
     if (crispAlpha <= 0.01f) return
     val dx = (left + width * rect.left).roundToInt()
@@ -423,20 +573,26 @@ private fun DrawScope.drawCrispLipSyncMouth(
     val boxW = (width * (rect.right - rect.left)).roundToInt().coerceAtLeast(1)
     val boxH = (height * (rect.bottom - rect.top)).roundToInt().coerceAtLeast(1)
 
-    drawImage(
-        image = featheredMouth,
-        dstOffset = IntOffset(dx, dy),
-        dstSize = IntSize(boxW, boxH),
-        alpha = crispAlpha,
-    )
+    val lipCenter = Offset(dx + boxW * 0.5f, dy + boxH * 0.5f)
+    val scaleX = frame.widthMod.coerceIn(0.91f, 1.07f)
+    val scaleY = (0.89f + frame.jawDropNorm * 0.19f).coerceIn(0.88f, 1.10f)
+
+    scale(scaleX = scaleX, scaleY = scaleY, pivot = lipCenter) {
+        drawImage(
+            image = featheredMouth,
+            dstOffset = IntOffset(dx, dy),
+            dstSize = IntSize(boxW, boxH),
+            alpha = crispAlpha,
+        )
+    }
 }
 
 /**
- * Adds subtle, lifelike anime facial expression overlays calibrated to each character's eye & mouth positions:
- * - Animated eyebrows lifting (Happy/Funny/Surprised/Listening) or angling worriedly (Sad/Crying)
- * - Soft warm cheek blush ovals when happy, laughing, or warmly listening
- * - Gentle joyful eye-corner smile curves during Funny/Happy
- * - Glistening falling teardrops when Crying
+ * Subtle character-harmonized facial expression overlays calibrated per character:
+ * - Soft eye gaze catchlight micro-shift reflecting thinking, curiosity, confusion & focused listening
+ * - Warm cheek blush (Happy, Funny, Curiosity, Listening)
+ * - Asymmetric eyebrow nuances (Curiosity arch, Confusion furrow, Surprised lift, Sad/Crying worry)
+ * - Joyful eye-corner curve (Funny) & teardrops (Crying)
  */
 private fun DrawScope.drawRealisticExpressionOverlay(
     left: Float,
@@ -454,7 +610,22 @@ private fun DrawScope.drawRealisticExpressionOverlay(
     val rightEyeX = left + width * spec.rightEyeX
     val eyeSpan = abs(rightEyeX - leftEyeX).coerceAtLeast(width * 0.10f)
 
-    // 1. Soft warm cheek blush ovals (gives genuine anime warmth during Happy, Funny, Listening).
+    // 0. Delicate living iris catchlight micro-shift (enhances gaze life without covering original irises).
+    if (blink < 0.35f) {
+        val gazeShiftX = pose.eyeGazeX * eyeSpan * 0.045f
+        val gazeShiftY = pose.eyeGazeY * height * 0.008f
+        val glintAlpha = ((1f - blink / 0.35f) * 0.26f).coerceIn(0f, 0.26f)
+        val glintR = (width * 0.0068f).coerceAtLeast(1.1f * density)
+        listOf(leftEyeX, rightEyeX).forEach { ex ->
+            drawCircle(
+                color = Color.White.copy(alpha = glintAlpha),
+                radius = glintR,
+                center = Offset(ex + gazeShiftX - eyeSpan * 0.025f, eyeY + gazeShiftY - height * 0.008f),
+            )
+        }
+    }
+
+    // 1. Soft warm cheek blush ovals.
     if (pose.blushAlpha > 0.01f) {
         val blushY = eyeY + height * 0.055f
         val blushColor = Color(0xFFFF7AA8)
@@ -472,36 +643,40 @@ private fun DrawScope.drawRealisticExpressionOverlay(
         }
     }
 
-    // 2. Subtle expressive eyebrow tilt/lift accent when non-Neutral (Sad/Crying furrow, Surprised arch, Funny bounce).
-    if (abs(pose.browLift) > 0.18f && blink < 0.7f) {
-        val browY = eyeY - height * 0.052f - pose.browLift * height * 0.012f
-        val innerDrop = if (pose.browLift < 0f) abs(pose.browLift) * height * 0.014f else 0f
-        val outerDrop = if (pose.browLift > 0.4f) -pose.browLift * height * 0.008f else 0f
-        val browWidth = eyeSpan * 0.46f
-        val browColor = Color(0xFF1F2430).copy(alpha = (abs(pose.browLift) * 0.55f).coerceIn(0f, 0.58f))
-        val strokeW = (width * 0.011f).coerceAtLeast(1.4f * density)
+    // 2. Refined, character-harmonized asymmetric eyebrow accent curves.
+    val browSignal = max(abs(pose.leftBrowLift), max(abs(pose.rightBrowLift), abs(pose.browAsymmetryDeg)))
+    if (browSignal > 0.20f && blink < 0.72f) {
+        val browColor = Color(0xFF4A3B36).copy(alpha = (browSignal * 0.40f).coerceIn(0f, 0.42f))
+        val strokeW = (width * 0.0095f).coerceAtLeast(1.2f * density)
+        val browWidth = eyeSpan * 0.44f
 
         // Left eyebrow
+        val lBaseY = eyeY - height * 0.052f - pose.leftBrowLift * height * 0.013f
+        val lInnerDrop = if (pose.leftBrowLift < 0f) abs(pose.leftBrowLift) * height * 0.014f else 0f
+        val lOuterDrop = if (pose.leftBrowLift > 0.35f) -pose.leftBrowLift * height * 0.007f else 0f
         val leftPath = Path().apply {
-            moveTo(leftEyeX - browWidth * 0.55f, browY + outerDrop + innerDrop * 0.5f)
-            quadraticTo(leftEyeX, browY - height * 0.010f, leftEyeX + browWidth * 0.5f, browY - innerDrop)
+            moveTo(leftEyeX - browWidth * 0.55f, lBaseY + lOuterDrop + lInnerDrop * 0.45f)
+            quadraticTo(leftEyeX, lBaseY - height * 0.010f, leftEyeX + browWidth * 0.50f, lBaseY - lInnerDrop)
         }
         drawPath(leftPath, color = browColor, style = Stroke(width = strokeW, cap = StrokeCap.Round))
 
-        // Right eyebrow
+        // Right eyebrow (supports independent Curiosity arch & Confusion asymmetry)
+        val rBaseY = eyeY - height * 0.052f - pose.rightBrowLift * height * 0.013f
+        val rInnerDrop = if (pose.rightBrowLift < 0f) abs(pose.rightBrowLift) * height * 0.014f else 0f
+        val rOuterDrop = if (pose.rightBrowLift > 0.35f) -pose.rightBrowLift * height * 0.007f else 0f
         val rightPath = Path().apply {
-            moveTo(rightEyeX - browWidth * 0.5f, browY - innerDrop)
-            quadraticTo(rightEyeX, browY - height * 0.010f, rightEyeX + browWidth * 0.55f, browY + outerDrop + innerDrop * 0.5f)
+            moveTo(rightEyeX - browWidth * 0.50f, rBaseY - rInnerDrop)
+            quadraticTo(rightEyeX, rBaseY - height * 0.010f, rightEyeX + browWidth * 0.55f, rBaseY + rOuterDrop + rInnerDrop * 0.45f)
         }
         drawPath(rightPath, color = browColor, style = Stroke(width = strokeW, cap = StrokeCap.Round))
     }
 
     // 3. Cheerful squint highlight under eyes when laughing (Funny).
     if (emotion == AnimeEmotion.Funny && blink < 0.5f) {
-        val squintColor = Color(0xFF2B2230).copy(alpha = 0.32f)
+        val squintColor = Color(0xFF4A3B36).copy(alpha = 0.28f)
         val w = eyeSpan * 0.36f
         val sy = eyeY + height * 0.025f
-        val strokeW = (width * 0.010f).coerceAtLeast(1.2f * density)
+        val strokeW = (width * 0.009f).coerceAtLeast(1.1f * density)
         listOf(leftEyeX, rightEyeX).forEach { ex ->
             val p = Path().apply {
                 moveTo(ex - w, sy)
@@ -549,7 +724,7 @@ private fun DrawScope.drawAnimeTears(
     }
 }
 
-/** Smooth circular glow status accents (listening pulse orbs, mood sparkles, soft mist drops — zero stray lines). */
+/** Smooth circular glow status accents reacting to emotion & voice activity. */
 private fun DrawScope.drawLightweightStatusAccents(
     phase: Phase,
     emotion: AnimeEmotion,
@@ -560,7 +735,7 @@ private fun DrawScope.drawLightweightStatusAccents(
 ) {
     val cx = size.width / 2f
     val sideR = size.minDimension * 0.42f
-    if (phase == Phase.Listening) {
+    if (phase == Phase.Listening && emotion == AnimeEmotion.Listening) {
         val bx = cx + sideR * 0.88f
         val by = size.height * 0.34f
         val dotAlpha = (0.35f + 0.45f * voice).coerceIn(0.25f, 0.80f)
@@ -602,6 +777,44 @@ private fun DrawScope.drawLightweightStatusAccents(
                     center = Offset(sx, sy),
                     radius = 3.2f * density,
                     color = primary.copy(alpha = twinkle * 0.68f),
+                )
+            }
+        }
+        AnimeEmotion.Curiosity -> {
+            repeat(2) { i ->
+                val rise = sin(clock * 2.8f + i * 1.1f) * 3.2f * density
+                val sx = cx + sideR * (0.82f + i * 0.11f)
+                val sy = size.height * (0.28f - i * 0.06f) + rise
+                drawFourPointStar(
+                    center = Offset(sx, sy),
+                    radius = (2.8f + i * 1.0f) * density,
+                    color = secondary.copy(alpha = 0.52f + 0.18f * voice),
+                )
+            }
+        }
+        AnimeEmotion.Confusion -> {
+            val sx = cx - sideR * 0.82f
+            val sy = size.height * 0.25f + sin(clock * 3.2f) * 2.2f * density
+            drawCircle(
+                color = secondary.copy(alpha = 0.44f),
+                radius = 3.2f * density,
+                center = Offset(sx, sy),
+                style = Stroke(width = 1.4f * density),
+            )
+            drawCircle(
+                color = primary.copy(alpha = 0.40f),
+                radius = 2.0f * density,
+                center = Offset(sx - 6f * density, sy - 6f * density),
+            )
+        }
+        AnimeEmotion.Surprised -> {
+            repeat(2) { i ->
+                val side = if (i == 0) -1f else 1f
+                val pulse = 0.5f + 0.5f * sin(clock * 6.0f + i)
+                drawFourPointStar(
+                    center = Offset(cx + side * sideR * 0.88f, size.height * 0.24f),
+                    radius = (3.4f + pulse * 1.4f) * density,
+                    color = primary.copy(alpha = 0.65f),
                 )
             }
         }

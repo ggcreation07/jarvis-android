@@ -15,7 +15,16 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-/** Transparent anime cutout layers for clean zero-doubling articulated body-part animation. */
+/** Cropped feathered cutout slice positioned inside `[0f, 1f]` character space. */
+internal data class CutoutSlice(
+    val bitmap: ImageBitmap,
+    val left: Float,
+    val right: Float,
+    val top: Float,
+    val bottom: Float,
+)
+
+/** Transparent anime cutout layers for clean zero-doubling articulated body-part and hair animation. */
 internal data class AnimeCutoutAssets(
     val idle: ImageBitmap,
     val headFeathered: ImageBitmap,
@@ -26,6 +35,9 @@ internal data class AnimeCutoutAssets(
     val talkMouthRect: MouthOverlayRect,
     val blinkEyesFeathered: ImageBitmap,
     val blinkEyesRect: EyesOverlayRect,
+    val leftHair: CutoutSlice? = null,
+    val rightHair: CutoutSlice? = null,
+    val topHair: CutoutSlice? = null,
 )
 
 /**
@@ -47,7 +59,12 @@ internal object AnimeCutoutProcessor {
         val talkBmp = processCutout(context, spec.talkRes)
         val blinkBmp = processCutout(context, spec.blinkRes)
 
-        val headBmp = buildHeadFeathered(idleBmp, spec.neckJointY)
+        val rawHeadBmp = buildHeadFeathered(idleBmp, spec.neckJointY)
+        val (headCoreBmp, leftHairSlice, rightHairSlice, topHairSlice) = buildArticulatedHeadAndHairParts(
+            headSource = rawHeadBmp,
+            spec = spec,
+        )
+        rawHeadBmp.recycle()
         val torsoBmp = buildTorsoFeathered(idleBmp, spec.neckJointY)
 
         val (torsoCenterBmp, leftShoulderBmp, rightShoulderBmp) = buildArticulatedTorsoParts(torsoBmp)
@@ -78,7 +95,7 @@ internal object AnimeCutoutProcessor {
 
         return AnimeCutoutAssets(
             idle = idleBmp.asImageBitmap(),
-            headFeathered = headBmp.asImageBitmap(),
+            headFeathered = headCoreBmp.asImageBitmap(),
             torsoCenter = torsoCenterBmp.asImageBitmap(),
             leftShoulder = leftShoulderBmp.asImageBitmap(),
             rightShoulder = rightShoulderBmp.asImageBitmap(),
@@ -86,6 +103,9 @@ internal object AnimeCutoutProcessor {
             talkMouthRect = mouthRect,
             blinkEyesFeathered = eyesBmp.asImageBitmap(),
             blinkEyesRect = eyesRect,
+            leftHair = leftHairSlice,
+            rightHair = rightHairSlice,
+            topHair = topHairSlice,
         ).also { cache.put(spec.id, it) }
     }
 
@@ -185,6 +205,67 @@ internal object AnimeCutoutProcessor {
         val right = if (xNorm >= 0.76f) 0f else if (xNorm <= 0.71f) 1f else 1f - smoothstep((xNorm - 0.71f) / 0.05f)
         return min(left, right)
     }
+
+    /** Outer left hair strand mask in `[0f, 1f]` tailored to [HairLayout] so face/ears stay 100% untouched. */
+    internal fun leftHairMask(xNorm: Float, yNorm: Float, spec: AnimeCharacterSpec): Float {
+        val xLimit = when (spec.hairLayout) {
+            HairLayout.SymmetricLongHair -> 0.31f
+            HairLayout.CyberLeftFlow -> 0.35f
+            HairLayout.UpperHairTufts -> return 0f
+        }
+        val xSolid = xLimit - 0.07f
+        val xFactor = when {
+            xNorm <= xSolid -> 1f
+            xNorm >= xLimit -> 0f
+            else -> 1f - smoothstep(((xNorm - xSolid) / (xLimit - xSolid)).coerceIn(0f, 1f))
+        }
+        if (xFactor <= 0f) return 0f
+        // Keep scalp crown center continuous; outer side strands begin smoothly below upper crown.
+        val vStart = 0.16f
+        val vFull = 0.26f
+        val yFactor = when {
+            yNorm <= vStart -> 0f
+            yNorm >= vFull -> 1f
+            else -> smoothstep(((yNorm - vStart) / (vFull - vStart)).coerceIn(0f, 1f))
+        }
+        return (xFactor * yFactor).coerceIn(0f, 1f)
+    }
+
+    /** Outer right hair strand mask in `[0f, 1f]` tailored to [HairLayout] so face/ears/raised hand stay 100% untouched. */
+    internal fun rightHairMask(xNorm: Float, yNorm: Float, spec: AnimeCharacterSpec): Float {
+        if (spec.hairLayout != HairLayout.SymmetricLongHair) return 0f
+        val xStart = 0.69f
+        val xSolid = 0.76f
+        val xFactor = when {
+            xNorm >= xSolid -> 1f
+            xNorm <= xStart -> 0f
+            else -> smoothstep(((xNorm - xStart) / (xSolid - xStart)).coerceIn(0f, 1f))
+        }
+        if (xFactor <= 0f) return 0f
+        val vStart = 0.16f
+        val vFull = 0.26f
+        val yFactor = when {
+            yNorm <= vStart -> 0f
+            yNorm >= vFull -> 1f
+            else -> smoothstep(((yNorm - vStart) / (vFull - vStart)).coerceIn(0f, 1f))
+        }
+        return (xFactor * yFactor).coerceIn(0f, 1f)
+    }
+
+    /** Upper windswept crown hair tufts mask in `[0f, 1f]` strictly above eyebrows/eyes for male characters. */
+    internal fun topHairMask(xNorm: Float, yNorm: Float, spec: AnimeCharacterSpec): Float {
+        if (spec.hairLayout != HairLayout.UpperHairTufts) return 0f
+        val yEnd = (spec.eyesOverlay.top - 0.045f).coerceIn(0.18f, 0.29f)
+        val ySolid = (yEnd - 0.065f).coerceAtLeast(0.08f)
+        if (yNorm <= ySolid) return 1f
+        if (yNorm >= yEnd) return 0f
+        return (1f - smoothstep(((yNorm - ySolid) / (yEnd - ySolid)).coerceIn(0f, 1f))).coerceIn(0f, 1f)
+    }
+
+    /** Strict partition-of-unity core head mask (`1 - leftHair - rightHair - topHair == 1` total sum). */
+    internal fun headCoreMask(xNorm: Float, yNorm: Float, spec: AnimeCharacterSpec): Float =
+        (1f - leftHairMask(xNorm, yNorm, spec) - rightHairMask(xNorm, yNorm, spec) - topHairMask(xNorm, yNorm, spec))
+            .coerceIn(0f, 1f)
 
     /**
      * Elliptical soft alpha mask in `[0f, 1f]` for mouth & eye overlays (`u, v in [0f, 1f]`).
@@ -440,5 +521,121 @@ internal object AnimeCutoutProcessor {
         val leftBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { setPixels(leftPx, 0, w, 0, 0, w, h) }
         val rightBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { setPixels(rightPx, 0, w, 0, 0, w, h) }
         return Triple(centerBmp, leftBmp, rightBmp)
+    }
+
+    private data class HeadAndHairBitmaps(
+        val headCore: Bitmap,
+        val leftHair: CutoutSlice?,
+        val rightHair: CutoutSlice?,
+        val topHair: CutoutSlice?,
+    )
+
+    private fun buildArticulatedHeadAndHairParts(
+        headSource: Bitmap,
+        spec: AnimeCharacterSpec,
+    ): HeadAndHairBitmaps {
+        val w = headSource.width
+        val h = headSource.height
+        val src = IntArray(w * h)
+        headSource.getPixels(src, 0, w, 0, 0, w, h)
+        val corePx = IntArray(w * h)
+        val invW = 1f / (w - 1).coerceAtLeast(1)
+        val invH = 1f / (h - 1).coerceAtLeast(1)
+
+        val needLeft = spec.hairLayout != HairLayout.UpperHairTufts
+        val needRight = spec.hairLayout == HairLayout.SymmetricLongHair
+        val needTop = spec.hairLayout == HairLayout.UpperHairTufts
+
+        val leftFull = if (needLeft) IntArray(w * h) else null
+        val rightFull = if (needRight) IntArray(w * h) else null
+        val topFull = if (needTop) IntArray(w * h) else null
+
+        for (y in 0 until h) {
+            val yNorm = y * invH
+            val rowOffset = y * w
+            for (x in 0 until w) {
+                val idx = rowOffset + x
+                val p = src[idx]
+                val a = (p ushr 24) and 0xFF
+                if (a == 0) continue
+                val rgb = p and 0x00FFFFFF
+                val xNorm = x * invW
+
+                val lm = leftHairMask(xNorm, yNorm, spec)
+                val rm = rightHairMask(xNorm, yNorm, spec)
+                val tm = topHairMask(xNorm, yNorm, spec)
+                val cm = (1f - lm - rm - tm).coerceIn(0f, 1f)
+
+                if (cm > 0.004f) {
+                    val ca = (a * cm).roundToInt().coerceIn(0, 255)
+                    corePx[idx] = (ca shl 24) or rgb
+                }
+                if (leftFull != null && lm > 0.004f) {
+                    val la = (a * lm).roundToInt().coerceIn(0, 255)
+                    leftFull[idx] = (la shl 24) or rgb
+                }
+                if (rightFull != null && rm > 0.004f) {
+                    val ra = (a * rm).roundToInt().coerceIn(0, 255)
+                    rightFull[idx] = (ra shl 24) or rgb
+                }
+                if (topFull != null && tm > 0.004f) {
+                    val ta = (a * tm).roundToInt().coerceIn(0, 255)
+                    topFull[idx] = (ta shl 24) or rgb
+                }
+            }
+        }
+
+        val coreBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { setPixels(corePx, 0, w, 0, 0, w, h) }
+        val bottomHairY = (spec.neckJointY + 0.055f).coerceAtMost(0.95f)
+        val leftSlice = leftFull?.let {
+            cropMaskedSlice(it, w, h, 0f, if (spec.hairLayout == HairLayout.CyberLeftFlow) 0.36f else 0.32f, 0.14f, bottomHairY)
+        }
+        val rightSlice = rightFull?.let {
+            cropMaskedSlice(it, w, h, 0.68f, 1f, 0.14f, bottomHairY)
+        }
+        val topSlice = topFull?.let {
+            val maxY = (spec.eyesOverlay.top - 0.04f).coerceIn(0.18f, 0.30f)
+            cropMaskedSlice(it, w, h, 0.08f, 0.92f, 0f, maxY)
+        }
+        return HeadAndHairBitmaps(coreBmp, leftSlice, rightSlice, topSlice)
+    }
+
+    private fun cropMaskedSlice(
+        fullPx: IntArray,
+        w: Int,
+        h: Int,
+        leftFrac: Float,
+        rightFrac: Float,
+        topFrac: Float,
+        bottomFrac: Float,
+    ): CutoutSlice? {
+        val sx = (w * leftFrac).roundToInt().coerceIn(0, w - 1)
+        val ex = (w * rightFrac).roundToInt().coerceIn(sx + 1, w)
+        val sy = (h * topFrac).roundToInt().coerceIn(0, h - 1)
+        val ey = (h * bottomFrac).roundToInt().coerceIn(sy + 1, h)
+        val cw = ex - sx
+        val ch = ey - sy
+        val cropped = IntArray(cw * ch)
+        var anyOpaque = false
+        for (row in 0 until ch) {
+            val srcRow = (sy + row) * w + sx
+            val dstRow = row * cw
+            for (col in 0 until cw) {
+                val p = fullPx[srcRow + col]
+                cropped[dstRow + col] = p
+                if (!anyOpaque && ((p ushr 24) and 0xFF) > 4) anyOpaque = true
+            }
+        }
+        if (!anyOpaque) return null
+        val bmp = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888).apply {
+            setPixels(cropped, 0, cw, 0, 0, cw, ch)
+        }
+        return CutoutSlice(
+            bitmap = bmp.asImageBitmap(),
+            left = sx.toFloat() / w.toFloat(),
+            right = ex.toFloat() / w.toFloat(),
+            top = sy.toFloat() / h.toFloat(),
+            bottom = ey.toFloat() / h.toFloat(),
+        )
     }
 }

@@ -50,6 +50,8 @@ class SpeakerAutoEngine(
 
     fun captureRecentEmbeddings(): Pair<UtteranceQuality, List<FloatArray>> = tracker.captureRecentEmbeddings()
 
+    fun recentPitchHz(): Float = tracker.recentPitchHz()
+
     fun recentOtherSpeakerEmbeddings(): List<FloatArray> = lastNonPrimaryEmbeddings
 
     fun markIdentified(profile: SpeakerProfile, prevId: String?): SpeakerMatchResult {
@@ -194,7 +196,18 @@ class SpeakerAutoEngine(
             RecognitionStatus.IDENTIFIED -> {
                 askedNameForCurrentUnknown = false
                 val spk = result.speaker
-                val finalProfile = if (spk != null && spk.isPrimary && spk.embeddings.size < 6 && result.confidence >= PRIMARY_REINFORCE_FLOOR) {
+                val latestPitch = tracker.recentPitchHz()
+                val pitchConsistent = spk?.pitchHzMedian?.let { base ->
+                    base <= 0f || latestPitch <= 0f || SpeakerEmbeddingExtractor.semitoneDifference(base, latestPitch) <= MAX_REINFORCE_SEMITONE_GAP
+                } ?: false
+                val finalProfile = if (
+                    spk != null &&
+                    spk.isPrimary &&
+                    spk.embeddings.size < 6 &&
+                    result.quality == UtteranceQuality.CLEAR &&
+                    result.confidence >= PRIMARY_REINFORCE_FLOOR &&
+                    pitchConsistent
+                ) {
                     val (_, recent) = tracker.captureRecentEmbeddings()
                     recent.lastOrNull()?.let { onReinforcePrimary(spk, it) } ?: spk
                 } else {
@@ -217,7 +230,8 @@ class SpeakerAutoEngine(
 
     companion object {
         private const val HANDOFF_TTL_MS = 5 * 60 * 1000L
-        private const val PRIMARY_REINFORCE_FLOOR = 0.935f
+        private const val PRIMARY_REINFORCE_FLOOR = 0.945f
+        private const val MAX_REINFORCE_SEMITONE_GAP = 1.8f
     }
 }
 
@@ -366,13 +380,19 @@ class SpeakerRecognitionCoordinator private constructor(private val context: Con
             consentGranted = true,
             sampleEmbeddings = listOf(embedding),
             isPrimary = true,
+            pitchHzMedian = engine.recentPitchHz(),
         )
-        Diag.i("speaker: silently anchored primary voice '${created.displayName}'")
+        Diag.i("speaker: silently anchored primary voice '${created.displayName}' (f0=${"%.0f".format(created.pitchHzMedian)}Hz)")
         return created
     }
 
     private fun reinforcePrimaryAnchor(existing: SpeakerProfile, embedding: FloatArray): SpeakerProfile =
-        store.appendVoiceSamples(existing.id, consentGranted = true, newEmbeddings = listOf(embedding)) ?: existing
+        store.appendVoiceSamples(
+            existing.id,
+            consentGranted = true,
+            newEmbeddings = listOf(embedding),
+            pitchHzMedian = engine.recentPitchHz(),
+        ) ?: existing
 
     private fun bindHandoffProfile(
         handoff: PendingSpeakerHandoff,
@@ -383,10 +403,11 @@ class SpeakerRecognitionCoordinator private constructor(private val context: Con
             .ifBlank { existingMatched?.displayName.orEmpty() }
             .ifBlank { handoff.relationshipLabel.trim() }
             .ifBlank { "Guest ${UUID.randomUUID().toString().take(4)}" }
+        val pitch = engine.recentPitchHz()
 
         val target = existingMatched ?: store.findByIdOrName(name)?.takeIf { !it.isPrimary }
         return if (target != null) {
-            val withSamples = store.appendVoiceSamples(target.id, consentGranted = true, newEmbeddings = embeddings) ?: target
+            val withSamples = store.appendVoiceSamples(target.id, consentGranted = true, newEmbeddings = embeddings, pitchHzMedian = pitch) ?: target
             store.editProfile(
                 id = withSamples.id,
                 displayName = name,
@@ -407,6 +428,7 @@ class SpeakerRecognitionCoordinator private constructor(private val context: Con
                 consentGranted = true,
                 sampleEmbeddings = embeddings,
                 isPrimary = false,
+                pitchHzMedian = pitch,
             )
         }
     }
@@ -447,9 +469,10 @@ class SpeakerRecognitionCoordinator private constructor(private val context: Con
             }
         }
 
+        val pitch = engine.recentPitchHz()
         val existing = store.findByIdOrName(cleanName)
         val saved = if (existing != null) {
-            val withSamples = store.appendVoiceSamples(existing.id, consentGranted = true, newEmbeddings = embeddings) ?: existing
+            val withSamples = store.appendVoiceSamples(existing.id, consentGranted = true, newEmbeddings = embeddings, pitchHzMedian = pitch) ?: existing
             store.editProfile(
                 id = withSamples.id,
                 displayName = cleanName,
@@ -470,6 +493,7 @@ class SpeakerRecognitionCoordinator private constructor(private val context: Con
                 consentGranted = true,
                 sampleEmbeddings = embeddings,
                 isPrimary = store.primaryProfile() == null,
+                pitchHzMedian = pitch,
             )
         }
 

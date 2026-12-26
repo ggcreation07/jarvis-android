@@ -343,4 +343,159 @@ class AnimeAvatarTest {
             assertTrue("${spec.id} padded eyes must stay within [0..1]", paddedEyes.top >= 0f && paddedEyes.bottom <= 1f)
         }
     }
+
+    @Test
+    fun curiosityAndConfusionEmotionsDetectedAcrossLanguagesAndProsody() {
+        assertEquals(
+            AnimeEmotion.Curiosity,
+            AnimeEmotionDetector.detect("Batao ye feature kaise kaam karta hai?", Phase.Speaking),
+        )
+        assertEquals(
+            AnimeEmotion.Curiosity,
+            AnimeEmotionDetector.detect("सांग ना हे कसं चालतं?", Phase.Speaking),
+        )
+        assertEquals(
+            AnimeEmotion.Confusion,
+            AnimeEmotionDetector.detect("Wait what? Mujhe samajh nahi aaya 🤔", Phase.Speaking),
+        )
+        assertEquals(
+            AnimeEmotion.Confusion,
+            AnimeEmotionDetector.detect("काय म्हणालास? मला काही कळलं नाही", Phase.Speaking),
+        )
+        assertEquals(
+            AnimeEmotion.Confusion,
+            AnimeEmotionDetector.detect("", Phase.Listening, latestUserMessage = "Kya matlab iska??"),
+        )
+
+        // Bright energetic user voice in listening raises engaged curiosity.
+        val acousticCuriosity = AnimeEmotionDetector.detect(
+            latestReply = "",
+            phase = Phase.Listening,
+            latestUserMessage = "",
+            signal = app.shilex.android.audio.SpeechSignal(
+                listeningEnvelope = 0.65f,
+                listeningPitch = 0.78f,
+            ),
+        )
+        assertEquals(AnimeEmotion.Curiosity, acousticCuriosity)
+    }
+
+    @Test
+    fun liveAudioMouthSyncRespectsListeningSilencePausesAndPitchVisemes() {
+        val loudMicSignal = app.shilex.android.audio.SpeechSignal(
+            hasLiveAudio = true,
+            speakingEnvelope = 0.85f,
+            listeningEnvelope = 0.90f,
+        )
+        // Listening phase NEVER allows unnecessary lip movement even if mic/signal is non-zero.
+        val listeningMouth = AnimeMouthSync.targetMouth(Phase.Listening, loudMicSignal, fallbackLevel = 0.9f, clockSeconds = 1.2f)
+        assertEquals(0f, listeningMouth.open, 0.0001f)
+
+        // Mid-utterance pause in speaking closes lips cleanly.
+        val pausedSignal = app.shilex.android.audio.SpeechSignal(
+            hasLiveAudio = true,
+            speakingEnvelope = 0.7f,
+            speakingPaused = true,
+        )
+        val pausedMouth = AnimeMouthSync.targetMouth(Phase.Speaking, pausedSignal, fallbackLevel = 0.7f, clockSeconds = 1.2f)
+        assertEquals(0f, pausedMouth.open, 0.0001f)
+
+        // Bright high-pitch audio opens wider than deep low-pitch audio at same loudness.
+        val highPitch = app.shilex.android.audio.SpeechSignal(
+            hasLiveAudio = true,
+            speakingEnvelope = 0.72f,
+            speakingPitch = 0.92f,
+            speakingRate = 1.25f,
+            syllablePulse = 0.75f,
+        )
+        val lowPitch = highPitch.copy(speakingPitch = 0.12f)
+        val highMouth = AnimeMouthSync.targetMouth(Phase.Speaking, highPitch, fallbackLevel = 0f, clockSeconds = 0.4f)
+        val lowMouth = AnimeMouthSync.targetMouth(Phase.Speaking, lowPitch, fallbackLevel = 0f, clockSeconds = 0.4f)
+        assertTrue("Expected live audio speech to open mouth (${highMouth.open})", highMouth.open > 0.45f)
+        assertTrue("Expected bright pitch to produce wider mouth viseme (${highMouth.widthMod} vs ${lowMouth.widthMod})", highMouth.widthMod > lowMouth.widthMod)
+    }
+
+    @Test
+    fun pcmAcousticAnalyzerMeasuresLoudnessAndPitchDifference() {
+        val silence = ByteArray(640)
+        val silentMetrics = app.shilex.android.audio.PcmAcousticAnalyzer.analyze16BitPcm(silence, 16_000)
+        assertEquals(0f, silentMetrics.amplitude, 0.001f)
+
+        fun synthWave(freqHz: Int, sampleRate: Int = 16_000, samples: Int = 800, amp: Int = 5_000): ByteArray {
+            val out = ByteArray(samples * 2)
+            for (i in 0 until samples) {
+                val v = (kotlin.math.sin(2.0 * kotlin.math.PI * freqHz * i / sampleRate) * amp).toInt()
+                out[2 * i] = (v and 0xFF).toByte()
+                out[2 * i + 1] = ((v ushr 8) and 0xFF).toByte()
+            }
+            return out
+        }
+
+        val lowTone = app.shilex.android.audio.PcmAcousticAnalyzer.analyze16BitPcm(synthWave(180), 16_000)
+        val highTone = app.shilex.android.audio.PcmAcousticAnalyzer.analyze16BitPcm(synthWave(1_400), 16_000)
+        assertTrue("Expected active speech amplitude > 0.4 (${lowTone.amplitude})", lowTone.amplitude > 0.4f)
+        assertTrue("Expected higher pitch ZCR on high-frequency waveform (${highTone.pitchNorm} vs ${lowTone.pitchNorm})", highTone.pitchNorm > lowTone.pitchNorm + 0.35f)
+    }
+
+    @Test
+    fun proceduralRigProducesNonRepeatingMovementsAndReactsToSpeedPitchAndInterruptions() {
+        val rigA = ProceduralAnimeRig(MotionSeed.fromEntropy(11111L))
+        val rigB = ProceduralAnimeRig(MotionSeed.fromEntropy(99999L))
+        val slowSignal = app.shilex.android.audio.SpeechSignal(
+            hasLiveAudio = true,
+            speakingEnvelope = 0.65f,
+            speakingPitch = 0.25f,
+            speakingRate = 0.8f,
+            syllablePulse = 0.5f,
+            turnSerial = 1,
+        )
+        val fastHighSignal = slowSignal.copy(
+            speakingPitch = 0.88f,
+            speakingRate = 1.65f,
+            turnSerial = 1,
+        )
+
+        val posesA = (1..25).map { rigA.step(0.032f, Phase.Speaking, AssistantCategory.Female, AnimeEmotion.Happy, slowSignal, 0.6f) }
+        val posesB = (1..25).map { rigB.step(0.032f, Phase.Speaking, AssistantCategory.Female, AnimeEmotion.Happy, slowSignal, 0.6f) }
+
+        val maxTrajectoryDiff = posesA.zip(posesB).maxOf { (a, b) -> kotlin.math.abs(a.headTiltDegrees - b.headTiltDegrees) }
+        assertTrue("Expected distinct non-repeating trajectories across conversations ($maxTrajectoryDiff)", maxTrajectoryDiff > 0.3f)
+
+        val rigFast = ProceduralAnimeRig(MotionSeed.fromEntropy(11111L))
+        val posesFast = (1..25).map { rigFast.step(0.032f, Phase.Speaking, AssistantCategory.Female, AnimeEmotion.Happy, fastHighSignal, 0.6f) }
+        val pitchHeightDiff = kotlin.math.abs(posesFast.last().headNodY - posesA.last().headNodY)
+        assertTrue("Expected voice pitch/speed changes to dynamically alter head articulation ($pitchHeightDiff)", pitchHeightDiff > 0.05f)
+
+        // Interruption injects responsive head + brow movement immediately.
+        val interruptedSignal = slowSignal.copy(interruptionSerial = 1, speakingEnvelope = 0f, speakingPaused = false)
+        val preInterrupt = posesA.last()
+        val postInterrupt = rigA.step(0.032f, Phase.Listening, AssistantCategory.Female, AnimeEmotion.Listening, interruptedSignal, 0f)
+        assertNotEquals(preInterrupt.headNodY, postInterrupt.headNodY)
+        assertTrue("Expected brows to perk slightly on interruption", postInterrupt.leftBrowLift >= preInterrupt.leftBrowLift || postInterrupt.headNodY < preInterrupt.headNodY)
+    }
+
+    @Test
+    fun hairMasksPreservePartitionOfUnityAcrossAllTwelveCharacters() {
+        AnimeCharacterCatalog.all.forEach { spec ->
+            (0..20).forEach { xi ->
+                val x = xi / 20f
+                (0..20).forEach { yi ->
+                    val y = yi / 20f
+                    val sum = AnimeCutoutProcessor.headCoreMask(x, y, spec) +
+                        AnimeCutoutProcessor.leftHairMask(x, y, spec) +
+                        AnimeCutoutProcessor.rightHairMask(x, y, spec) +
+                        AnimeCutoutProcessor.topHairMask(x, y, spec)
+                    assertEquals(
+                        "${spec.id} hair partition must sum to 1.0 at ($x,$y)",
+                        1f,
+                        sum,
+                        0.001f,
+                    )
+                }
+            }
+            // Verify center face/eyes region stays 100% inside headCore (untouched original look).
+            val faceCore = AnimeCutoutProcessor.headCoreMask(spec.leftEyeX, spec.eyeY, spec)
+            assertEquals("${spec.id} eye center must remain 100% in headCore", 1f, faceCore, 0.001f)
+        }
+    }
 }

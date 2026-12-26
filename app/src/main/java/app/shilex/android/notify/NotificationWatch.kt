@@ -33,6 +33,7 @@ class NotificationWatch : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         synchronized(active) { active.remove(sbn.key) }
+        IncomingMonitor.onCallNotificationRemoved(this, sbn)
     }
 
     override fun onListenerDisconnected() {

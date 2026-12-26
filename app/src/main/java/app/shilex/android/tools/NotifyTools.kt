@@ -72,29 +72,38 @@ object NotifyTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Answers, answers and talks on speakerphone for a busy user, rejects, or ends a ringing or active phone or WhatsApp/VoIP call. " +
-                "Use action=\"answer\" to pick up, action=\"answer_and_talk\" to answer and talk to the caller on the user's behalf, or action=\"reject\" / \"end\" to decline/cut.",
-            Schema.string("action", "Call action to perform.", required = true, choices = listOf("answer", "answer_and_talk", "reject", "end")),
+            "Answers, answers and talks on speakerphone for a busy user, exits busy-call persona back to the owner, rejects, or ends a ringing or active phone or WhatsApp/VoIP call. " +
+                "Use action=\"answer\" to pick up, action=\"answer_and_talk\" to answer and talk to the caller on the user's behalf, action=\"exit_busy_mode\" if the owner takes over or the call was not actually answered, or action=\"reject\" / \"end\" to decline/cut.",
+            Schema.string("action", "Call action to perform.", required = true, choices = listOf("answer", "answer_and_talk", "exit_busy_mode", "reject", "end")),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
             val action = args.text("action").lowercase()
-            val outcome = when (action) {
-                "answer" -> IncomingMonitor.answerCall(host.context)
-                "answer_and_talk" -> BusyCallManager.handleCall(host.context, answerFirst = true)
-                "reject", "end" -> {
-                    if (BusyCallManager.isHandlingCall) {
-                        val session = VoiceSession.get(host.context)
-                        var waited = 0
-                        while (session.isSpeakerAudible() && waited < GOODBYE_WAIT_MS) {
-                            delay(150L)
-                            waited += 150
-                        }
-                    }
-                    IncomingMonitor.rejectCall(host.context)
-                }
-                else -> return Results.failed("bad_action", "Ask whether to answer, answer and talk, or reject the call.")
+            if (action == "exit_busy_mode") {
+                BusyCallManager.abortBusyModeToOwner(host.context, "Exited busy-call mode back to owner.")
+                VoiceSession.get(host.context).exitBusyCallToOwner(
+                    "The owner took over or reported the call was not answered. Drop caller mode immediately, apologize honestly in one short sentence, and talk normally to the owner.",
+                )
+                return Results.done("Exited busy-call mode. Talk normally to the phone owner now.")
             }
+            val outcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                when (action) {
+                    "answer" -> IncomingMonitor.answerCall(host.context)
+                    "answer_and_talk" -> BusyCallManager.handleCall(host.context, answerFirst = true)
+                    "reject", "end" -> {
+                        if (BusyCallManager.isHandlingCall) {
+                            val session = VoiceSession.get(host.context)
+                            var waited = 0
+                            while (session.isSpeakerAudible() && waited < GOODBYE_WAIT_MS) {
+                                delay(150L)
+                                waited += 150
+                            }
+                        }
+                        IncomingMonitor.rejectCall(host.context)
+                    }
+                    else -> null
+                }
+            } ?: return Results.failed("bad_action", "Ask whether to answer, answer and talk, or reject the call.")
             return when (outcome) {
                 is IncomingMonitor.CallOutcome.Done -> Results.done(outcome.message)
                 is IncomingMonitor.CallOutcome.NeedsPermission -> {

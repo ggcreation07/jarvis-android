@@ -167,6 +167,7 @@ internal fun AvatarStylePicker(
                     characterId = activeSpec.id,
                     phase = if (animeSelected) previewPhase else Phase.Off,
                     level = if (animeSelected && previewTalking) 0.58f else 0f,
+                    speechSignal = app.shilex.android.audio.SpeechSignal(),
                     contentDescription = "${activeSpec.name} anime avatar preview",
                     modifier = Modifier.size(88.dp),
                 )
@@ -229,6 +230,7 @@ internal fun AvatarStylePicker(
                             characterId = spec.id,
                             phase = if (chosen) previewPhase else Phase.Off,
                             level = if (chosen && previewTalking) 0.52f else 0f,
+                            speechSignal = app.shilex.android.audio.SpeechSignal(),
                             contentDescription = "${spec.name}, ${spec.styleTag} style",
                             modifier = Modifier.size(76.dp),
                         )

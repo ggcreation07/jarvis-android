@@ -8,6 +8,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import app.shilex.android.Diag
+import app.shilex.android.audio.SpeechExpressionBus
 import app.shilex.android.audio.VoiceVolume
 import app.shilex.android.data.AssistantCategory
 import app.shilex.android.data.Settings
@@ -36,9 +37,36 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
             )
             tts?.let(::applyCategoryVoice)
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) = SelfVoice.started()
+                override fun onStart(utteranceId: String?) {
+                    SelfVoice.started()
+                    SpeechExpressionBus.onTtsStarted(utteranceId)
+                }
+
+                override fun onBeginSynthesis(
+                    utteranceId: String?,
+                    sampleRateInHz: Int,
+                    audioFormat: Int,
+                    channelCount: Int,
+                ) {
+                    SpeechExpressionBus.onTtsSynthesisBegin(utteranceId, sampleRateInHz, audioFormat)
+                }
+
+                override fun onAudioAvailable(utteranceId: String?, audio: ByteArray?) {
+                    SpeechExpressionBus.onTtsAudioChunk(utteranceId, audio)
+                }
+
+                override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                    SpeechExpressionBus.onTtsRangeStart(utteranceId, start, end)
+                }
+
+                override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                    SelfVoice.ended()
+                    SpeechExpressionBus.onTtsEnded(utteranceId, interrupted = interrupted)
+                }
+
                 override fun onDone(utteranceId: String?) {
                     SelfVoice.ended()
+                    SpeechExpressionBus.onTtsEnded(utteranceId, interrupted = false)
                     if (utteranceId == LOUD_NOTICE) restoreAssistantAttributes()
                     if (utteranceId?.startsWith(PART) == true) utteranceId.removePrefix(PART).toIntOrNull()?.let { i -> main.post { partDone?.invoke(i) } }
                     if (utteranceId == REPLY) main.post { partDone?.invoke(lastPart); partDone = null; onReplyDone() }
@@ -46,6 +74,7 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
                     SelfVoice.ended()
+                    SpeechExpressionBus.onTtsEnded(utteranceId, interrupted = false)
                     if (utteranceId == LOUD_NOTICE) {
                         Diag.w("local: loud notice TTS error")
                         restoreAssistantAttributes()
@@ -55,6 +84,7 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
 
                 override fun onError(utteranceId: String?, errorCode: Int) {
                     SelfVoice.ended()
+                    SpeechExpressionBus.onTtsEnded(utteranceId, interrupted = false)
                     if (utteranceId == LOUD_NOTICE) {
                         Diag.w("local: loud notice TTS error (code=$errorCode)")
                         restoreAssistantAttributes()
@@ -78,8 +108,10 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
     /** Speaks a turn's reply; false if the voice isn't ready (nothing is spoken then). */
     fun reply(text: String, speechRate: Float = 1.0f): Boolean {
         val voice = tts?.takeIf { ready } ?: return false
+        val clampedRate = speechRate.coerceIn(0.85f, 1.15f)
         applyCategoryVoice(voice)
-        runCatching { voice.setSpeechRate(speechRate.coerceIn(0.85f, 1.15f)) }
+        runCatching { voice.setSpeechRate(clampedRate) }
+        SpeechExpressionBus.registerTtsUtterance(REPLY, text, clampedRate)
         voice.speak(text, TextToSpeech.QUEUE_FLUSH, VoiceVolume.ttsParams(), REPLY)
         return true
     }
@@ -91,13 +123,16 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
     fun parts(parts: List<String>, speechRate: Float = 1.0f, done: (Int) -> Unit): Boolean {
         val voice = tts?.takeIf { ready } ?: return false
         if (parts.isEmpty()) return reply("", speechRate)
+        val clampedRate = speechRate.coerceIn(0.85f, 1.15f)
         applyCategoryVoice(voice)
-        runCatching { voice.setSpeechRate(speechRate.coerceIn(0.85f, 1.15f)) }
+        runCatching { voice.setSpeechRate(clampedRate) }
         partDone = done
         lastPart = parts.lastIndex
         parts.forEachIndexed { i, text ->
             val mode = if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            voice.speak(text, mode, VoiceVolume.ttsParams(), if (i == parts.lastIndex) REPLY else "$PART$i")
+            val uid = if (i == parts.lastIndex) REPLY else "$PART$i"
+            SpeechExpressionBus.registerTtsUtterance(uid, text, clampedRate)
+            voice.speak(text, mode, VoiceVolume.ttsParams(), uid)
         }
         return true
     }
@@ -106,6 +141,7 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
     fun stop() {
         partDone = null
         tts?.stop()
+        SpeechExpressionBus.onTtsEnded(null, interrupted = true)
         main.post(onReplyDone)
     }
 
@@ -116,6 +152,7 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
             val voice = tts?.takeIf { ready }
             if (voice != null) {
                 applyCategoryVoice(voice)
+                SpeechExpressionBus.registerTtsUtterance("notice", text, 1.0f)
                 voice.speak(text, TextToSpeech.QUEUE_ADD, VoiceVolume.ttsParams(), "notice")
             } else {
                 Diag.w("local: no voice for a notice")
@@ -177,6 +214,7 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
         pickVoiceForCategory(voices, category, preferMarathi)
 
     fun shutDown() {
+        SpeechExpressionBus.onTtsEnded(null, interrupted = false)
         tts?.shutdown()
         tts = null
         ready = false

@@ -60,6 +60,8 @@ data class SpeakerProfile(
     val createdAtMillis: Long,
     val updatedAtMillis: Long,
     val isPrimary: Boolean = false,
+    val pitchHzMedian: Float = 0f,
+    val featureVersion: Int = SpeakerEmbeddingExtractor.FEATURE_VERSION,
 ) {
     val sampleCount: Int get() = embeddings.size
 

@@ -160,6 +160,12 @@ class Speaker {
     /** Called when AudioTrack resolves or switches its actual routed output device (device type or null). */
     @Volatile var onRoutedDeviceChanged: ((Int?) -> Unit)? = null
 
+    /** Called when a coalesced 16-bit PCM batch begins writing to [AudioTrack] for live audio-synced telemetry. */
+    @Volatile var onAudioBatchPlayed: ((ByteArray, Int) -> Unit)? = null
+
+    /** Called immediately when buffered audio is flushed/interrupted so lip-sync stops cleanly. */
+    @Volatile var onAudioFlushed: (() -> Unit)? = null
+
     // A 16 kHz copy of everything written to the track, for the echo canceller (TalkOver).
     private val ring = ShortArray(RING)
     private var ringWritten = 0L // samples since the track was created or flushed
@@ -213,6 +219,7 @@ class Speaker {
             flushPending = true
             wake.signalAll()
         }
+        onAudioFlushed?.invoke()
     }
 
     fun release() {
@@ -223,6 +230,7 @@ class Speaker {
             releasePending = true
             wake.signalAll()
         }
+        onAudioFlushed?.invoke()
     }
 
     private fun runLoop() {
@@ -292,6 +300,7 @@ class Speaker {
         if (gen != generation) return
 
         keep(batch.pcm, batch.sampleRate)
+        onAudioBatchPlayed?.invoke(batch.pcm, batch.sampleRate)
         var offset = 0
         while (offset < batch.pcm.size && gen == generation) {
             val written = out.write(batch.pcm, offset, batch.pcm.size - offset, AudioTrack.WRITE_BLOCKING)
