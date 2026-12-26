@@ -62,6 +62,7 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
                 override fun onStop(utteranceId: String?, interrupted: Boolean) {
                     SelfVoice.ended()
                     SpeechExpressionBus.onTtsEnded(utteranceId, interrupted = interrupted)
+                    if (utteranceId == LOUD_NOTICE) restoreAssistantAttributes()
                 }
 
                 override fun onDone(utteranceId: String?) {
@@ -141,6 +142,7 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
     fun stop() {
         partDone = null
         tts?.stop()
+        restoreAssistantAttributes()
         SpeechExpressionBus.onTtsEnded(null, interrupted = true)
         main.post(onReplyDone)
     }
@@ -182,6 +184,7 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
                         .build(),
                 )
                 val params = android.os.Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, clampedVol) }
+                SpeechExpressionBus.registerTtsUtterance(LOUD_NOTICE, text, 1.0f)
                 voice.speak(text, TextToSpeech.QUEUE_FLUSH, params, LOUD_NOTICE)
             } else {
                 Diag.w("local: no voice for loud notice")

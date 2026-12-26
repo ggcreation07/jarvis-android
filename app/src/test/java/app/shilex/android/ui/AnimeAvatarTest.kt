@@ -113,19 +113,46 @@ class AnimeAvatarTest {
     }
 
     @Test
-    fun emotionDetectorRecognizesHinglishEnglishAndEmojiMoods() {
-        assertEquals(AnimeEmotion.Crying, AnimeEmotionDetector.detect("Mujhe rona aa raha hai 😭", Phase.Speaking))
-        assertEquals(AnimeEmotion.Sad, AnimeEmotionDetector.detect("Sorry, main wo nahi kar paya 😔", Phase.Speaking))
-        assertEquals(AnimeEmotion.Funny, AnimeEmotionDetector.detect("Haha yeh mast joke tha 😂", Phase.Speaking))
-        assertEquals(AnimeEmotion.Happy, AnimeEmotionDetector.detect("Awesome! Badhai ho dost", Phase.Speaking))
-        assertEquals(AnimeEmotion.Surprised, AnimeEmotionDetector.detect("Wow sach me?! Kya baat hai", Phase.Speaking))
+    fun emotionDetectorReactsDynamicallyToProsodyAndPunctuationContour() {
         assertEquals(AnimeEmotion.Thinking, AnimeEmotionDetector.detect("", Phase.Connecting))
         assertEquals(AnimeEmotion.Neutral, AnimeEmotionDetector.detect("Battery 75 percent hai.", Phase.Speaking))
-        assertEquals(AnimeEmotion.Happy, AnimeEmotionDetector.detect("राम राम! काय मस्त चाललंय", Phase.Speaking))
-        assertEquals(AnimeEmotion.Funny, AnimeEmotionDetector.detect("अरे काय मस्करी करताय", Phase.Speaking))
-        assertEquals(AnimeEmotion.Sad, AnimeEmotionDetector.detect("खूप वाईट वाटलं", Phase.Speaking))
-        assertEquals(AnimeEmotion.Crying, AnimeEmotionDetector.detect("मला रडू येत आहे", Phase.Speaking))
-        assertEquals(AnimeEmotion.Surprised, AnimeEmotionDetector.detect("अरे बापरे भारी!", Phase.Speaking))
+        assertEquals(AnimeEmotion.Curiosity, AnimeEmotionDetector.detect("Kya time hua hai?", Phase.Speaking))
+        assertEquals(AnimeEmotion.Confusion, AnimeEmotionDetector.detect("Wait what?!", Phase.Speaking))
+        assertEquals(AnimeEmotion.Thinking, AnimeEmotionDetector.detect("Hmm dekhta hoon...", Phase.Speaking))
+        assertEquals(AnimeEmotion.Happy, AnimeEmotionDetector.detect("Done!", Phase.Speaking))
+
+        val highEnergyFunny = app.shilex.android.audio.SpeechSignal(
+            hasLiveAudio = true,
+            speakingEnvelope = 0.78f,
+            speakingPitch = 0.74f,
+            speakingRate = 1.42f,
+            syllablePulse = 0.62f,
+        )
+        assertEquals(AnimeEmotion.Funny, AnimeEmotionDetector.detect("", Phase.Speaking, signal = highEnergyFunny))
+
+        val softLowSad = app.shilex.android.audio.SpeechSignal(
+            hasLiveAudio = true,
+            speakingEnvelope = 0.18f,
+            speakingPitch = 0.20f,
+            speakingRate = 0.78f,
+        )
+        assertEquals(AnimeEmotion.Sad, AnimeEmotionDetector.detect("", Phase.Speaking, signal = softLowSad))
+
+        val sharpSurprise = app.shilex.android.audio.SpeechSignal(
+            hasLiveAudio = true,
+            speakingEnvelope = 0.65f,
+            speakingPitch = 0.80f,
+            speakingRate = 1.15f,
+            syllablePulse = 0.88f,
+        )
+        assertEquals(AnimeEmotion.Surprised, AnimeEmotionDetector.detect("", Phase.Speaking, signal = sharpSurprise))
+
+        val pausedRising = app.shilex.android.audio.SpeechSignal(
+            hasLiveAudio = true,
+            speakingPaused = true,
+            speakingPitch = 0.70f,
+        )
+        assertEquals(AnimeEmotion.Curiosity, AnimeEmotionDetector.detect("", Phase.Speaking, signal = pausedRising))
     }
 
     @Test
@@ -218,18 +245,22 @@ class AnimeAvatarTest {
     }
 
     @Test
-    fun listeningPhaseTriggersAttentiveListeningOrUserChatEmotion() {
+    fun listeningPhaseTriggersAttentiveListeningOrAcousticCuriosity() {
         assertEquals(
             AnimeEmotion.Listening,
             AnimeEmotionDetector.detect(latestReply = "", phase = Phase.Listening, latestUserMessage = "Set an alarm for 7 am"),
         )
         assertEquals(
-            AnimeEmotion.Funny,
-            AnimeEmotionDetector.detect(latestReply = "", phase = Phase.Listening, latestUserMessage = "Haha ek funny joke suno 😂"),
+            AnimeEmotion.Curiosity,
+            AnimeEmotionDetector.detect(latestReply = "", phase = Phase.Listening, latestUserMessage = "Aaj mausam kaisa hai?"),
         )
         assertEquals(
-            AnimeEmotion.Sad,
-            AnimeEmotionDetector.detect(latestReply = "", phase = Phase.Listening, latestUserMessage = "Aaj bahut sad feel ho raha hai 😔"),
+            AnimeEmotion.Surprised,
+            AnimeEmotionDetector.detect(
+                latestReply = "",
+                phase = Phase.Listening,
+                signal = app.shilex.android.audio.SpeechSignal(listeningEnvelope = 0.85f, listeningPitch = 0.82f),
+            ),
         )
 
         val listeningPose = AnimeMotionEngine.pose(
@@ -345,7 +376,7 @@ class AnimeAvatarTest {
     }
 
     @Test
-    fun curiosityAndConfusionEmotionsDetectedAcrossLanguagesAndProsody() {
+    fun curiosityAndConfusionEmotionsDetectedFromProsodyAndPunctuation() {
         assertEquals(
             AnimeEmotion.Curiosity,
             AnimeEmotionDetector.detect("Batao ye feature kaise kaam karta hai?", Phase.Speaking),
@@ -356,11 +387,7 @@ class AnimeAvatarTest {
         )
         assertEquals(
             AnimeEmotion.Confusion,
-            AnimeEmotionDetector.detect("Wait what? Mujhe samajh nahi aaya 🤔", Phase.Speaking),
-        )
-        assertEquals(
-            AnimeEmotion.Confusion,
-            AnimeEmotionDetector.detect("काय म्हणालास? मला काही कळलं नाही", Phase.Speaking),
+            AnimeEmotionDetector.detect("Wait what?!", Phase.Speaking),
         )
         assertEquals(
             AnimeEmotion.Confusion,
@@ -498,4 +525,142 @@ class AnimeAvatarTest {
             assertEquals("${spec.id} eye center must remain 100% in headCore", 1f, faceCore, 0.001f)
         }
     }
+
+    @Test
+    fun continuousMeshHasZeroNeckCutAndPreservesRigidFaceAcrossAllCharacters() {
+        val verts = FloatArray(AnimeMeshDeformer.FLOAT_ARRAY_SIZE)
+        val stride = AnimeMeshDeformer.MESH_COLS + 1
+        val dstW = 480f
+        val dstH = 480f
+        val pose = AnimeMotionEngine.Pose(
+            torsoShiftY = 0.6f,
+            torsoBreathScale = 1.015f,
+            headShiftX = 2.0f,
+            headNodY = -3.0f,
+            headTiltDegrees = 6.5f,
+            browLift = 0.3f,
+            blushAlpha = 0.1f,
+            eyeSquint = 0.1f,
+            hairWindStrength = 1.0f,
+            leftShoulderShiftY = -1.6f,
+            rightShoulderShiftY = 1.4f,
+            shoulderTiltDeg = 1.1f,
+            leftHairSwayDeg = 3.5f,
+            rightHairSwayDeg = 3.2f,
+            topHairShiftDp = 1.8f,
+        )
+
+        val normalRowStep = dstH / AnimeMeshDeformer.MESH_ROWS
+        AnimeCharacterCatalog.all.forEach { spec ->
+            AnimeMeshDeformer.computeVertices(
+                outVerts = verts,
+                dstLeft = 0f,
+                dstTop = 0f,
+                dstW = dstW,
+                dstH = dstH,
+                density = 2.5f,
+                spec = spec,
+                pose = pose,
+                stageWalkPhase = 1.2f,
+                stageActionIntensity = 1.0f,
+            )
+
+            // Verify adjacent rows never tear apart (no neck seam or cutout gap).
+            for (row in 0 until AnimeMeshDeformer.MESH_ROWS) {
+                for (col in 0..AnimeMeshDeformer.MESH_COLS) {
+                    val i0 = (row * stride + col) * 2
+                    val i1 = ((row + 1) * stride + col) * 2
+                    val dx = verts[i1] - verts[i0]
+                    val dy = verts[i1 + 1] - verts[i0 + 1]
+                    val dist = kotlin.math.hypot(dx, dy)
+                    assertTrue(
+                        "${spec.id} mesh gap detected at row=$row col=$col (dist=$dist vs step=$normalRowStep)",
+                        dist < normalRowStep * 1.95f && dist > normalRowStep * 0.2f,
+                    )
+                }
+            }
+
+            // Verify eyes & mouth stay strictly inside headWeight == 1f & hairWeight == 0f.
+            val minRigidEnd = (spec.mouthOverlay.bottom + 0.008f).coerceIn(0.30f, 0.72f)
+            assertEquals(
+                "${spec.id} eyes must be strictly rigid",
+                1f,
+                AnimeMeshDeformer.headWeight(spec.eyeY, spec.neckJointY, minRigidEnd),
+                0.001f,
+            )
+            assertEquals(
+                "${spec.id} mouth bottom must be strictly rigid",
+                1f,
+                AnimeMeshDeformer.headWeight(spec.mouthOverlay.bottom, spec.neckJointY, minRigidEnd),
+                0.001f,
+            )
+            assertEquals(
+                "${spec.id} left eye must have zero hair warp",
+                0f,
+                AnimeMeshDeformer.hairWeight(spec.leftEyeX, spec.eyeY, spec),
+                0.001f,
+            )
+            assertEquals(
+                "${spec.id} mouth center must have zero hair warp",
+                0f,
+                AnimeMeshDeformer.hairWeight((spec.mouthOverlay.left + spec.mouthOverlay.right) * 0.5f, spec.mouthOverlay.top, spec),
+                0.001f,
+            )
+        }
+    }
+
+    @Test
+    fun allCharactersHaveValidNonTransparentBackgroundResources() {
+        val uniqueThemes = mutableSetOf<BackdropTheme>()
+        AnimeCharacterCatalog.all.forEach { spec ->
+            assertTrue("${spec.id} must have non-zero backgroundRes", spec.backgroundRes != 0)
+            uniqueThemes.add(spec.backdropTheme)
+        }
+        assertEquals("Expected all 5 scenic backdrop themes used across catalog", 5, uniqueThemes.size)
+    }
+
+    @Test
+    fun dynamicChoreographerZoomsOutOnLiveVoiceEnergyAndReturnsWhenCalm() {
+        val choreographer = DynamicStageChoreographer(MotionSeed.fromEntropy(4242L))
+        val calm = choreographer.step(0.016f, Phase.Off, app.shilex.android.audio.SpeechSignal())
+        assertTrue("Calm default framing should be waist-up close-up (${calm.zoom})", calm.zoom > 1.35f)
+        assertTrue("Close-up should hide ground floor shadow", calm.shadowAlpha < 0.05f)
+
+        val energeticVoice = app.shilex.android.audio.SpeechSignal(
+            hasLiveAudio = true,
+            speakingEnvelope = 0.85f,
+            speakingPitch = 0.80f,
+            speakingRate = 1.45f,
+            syllablePulse = 0.82f,
+            turnSerial = 1,
+        )
+        var speakingState = calm
+        repeat(120) {
+            speakingState = choreographer.step(0.02f, Phase.Speaking, energeticVoice)
+        }
+        assertTrue("Live energetic speech should zoom camera out (${speakingState.zoom})", speakingState.zoom < 1.0f)
+        assertTrue("Background should dolly out with camera (${speakingState.bgScale})", speakingState.bgScale < calm.bgScale)
+        assertTrue("Zoomed-out dynamic motion should reveal floor shadow (${speakingState.shadowAlpha})", speakingState.shadowAlpha > 0.55f)
+        assertTrue("Dynamic motion should activate connected mesh swing", speakingState.actionIntensity > 0.55f)
+
+        // Non-repeating trajectories across distinct conversation turn seeds.
+        val other = DynamicStageChoreographer(MotionSeed.fromEntropy(99999L))
+        var otherState = other.step(0.016f, Phase.Off, app.shilex.android.audio.SpeechSignal())
+        repeat(120) {
+            otherState = other.step(0.02f, Phase.Speaking, energeticVoice.copy(turnSerial = 2))
+        }
+        assertTrue(
+            "Different turns should produce distinct sway trajectories (${speakingState.panXNorm} vs ${otherState.panXNorm})",
+            kotlin.math.abs(speakingState.panXNorm - otherState.panXNorm) > 0.002f ||
+                kotlin.math.abs(speakingState.characterLeanDeg - otherState.characterLeanDeg) > 0.05f,
+        )
+
+        // Returning to idle glides smoothly back to default waist-up close-up.
+        var settled = speakingState
+        repeat(200) {
+            settled = choreographer.step(0.02f, Phase.Off, app.shilex.android.audio.SpeechSignal())
+        }
+        assertTrue("Calm idle should smoothly settle back waist-up (${settled.zoom})", settled.zoom > 1.38f)
+    }
 }
+

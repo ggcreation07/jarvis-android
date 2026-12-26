@@ -325,6 +325,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         pendingText = "[Call connected on speakerphone. Greet $callerName right now in natural, warm, respectful Deshi/Gavthi Marathi (ग्रामीण/देशी मराठी बोली). Tell them $owner $cleanReason, and ask who is calling or what message to pass on. If the caller replies in any other language (Hindi, Hinglish, English, Gujarati, etc.), automatically switch to match their language.]"
         if (wanted) {
             Diag.i("session: switching to busy-call mode ($callerName)")
+            speaker.flush()
             micWanted = true
             _state.update { it.copy(micActive = true) }
             VoiceService.start(app)
@@ -1021,7 +1022,8 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         private const val PRE_ROLL_CHUNKS = 25 // up to 2.5 s while SetupComplete finishes
         private const val DROP_TIMEOUT_MS = 1_200L
         private const val DEFAULT_ECHO_TAIL_MS = 300L
-        private const val BUSY_CALL_ECHO_TAIL_MS = 160L
+        // Speakerphone hardware latency + room reverb + modem jitter require a wider guard tail.
+        internal const val BUSY_CALL_ECHO_TAIL_MS = 420L
         private const val LOUD_LEVEL = 3_000f // a clear voice near the phone
         private const val OWNER_OVERRIDE_CONFIDENCE = 0.91f
         private const val OWNER_SINGLE_SHOT_OVERRIDE = 0.95f

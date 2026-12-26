@@ -56,7 +56,9 @@ private val QUICK_BUSY_REASONS = listOf(
 fun BusyCallSection(assistant: AssistantViewModel, assistantName: String) {
     val busyMode by assistant.busyCallMode.collectAsStateWithLifecycle()
     val autoAnswer by assistant.busyAutoAnswer.collectAsStateWithLifecycle()
+    val talkEnabled = app.shilex.android.notify.BusyCallManager.CALL_AI_TALK_ENABLED
     val summary = when {
+        !talkEnabled -> "Call talking paused (Answer only)"
         busyMode && autoAnswer -> "On · Auto-answer (Saved)"
         busyMode -> "On · Voice command"
         else -> "Off"
@@ -118,30 +120,34 @@ internal fun BusyCallContent(assistant: AssistantViewModel, assistantName: Strin
         Modifier.fillMaxWidth().padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-            SwitchRow(
-                "Talk on calls when I'm busy",
-                "$assistantName answers calls over speakerphone on your behalf, tells the caller you're busy, and takes a brief message.",
-                busyMode,
-            ) {
-                assistant.setBusyCallMode(it)
+            val talkEnabled = app.shilex.android.notify.BusyCallManager.CALL_AI_TALK_ENABLED
+            if (!talkEnabled) {
+                InfoRow(
+                    "AI call talking is turned off",
+                    "Calls are still answered normally (including Auto-answer saved numbers above), and $assistantName stays completely silent after pickup until a supported VoIP/HFP bridge is available.",
+                )
             }
             SwitchRow(
-                "Auto-answer saved contacts while busy",
-                "Automatically picks up incoming calls only from saved contacts/numbers after ~2.5s. Unknown or unsaved numbers are skipped.",
-                autoAnswer,
-                enabled = busyMode,
+                "Talk on calls when I'm busy",
+                if (talkEnabled) {
+                    "$assistantName answers calls over speakerphone on your behalf, tells the caller you're busy, and takes a brief message."
+                } else {
+                    "Paused — Android blocks AI voice injection into cellular calls. Call answering remains active (silent)."
+                },
+                checked = talkEnabled && busyMode,
+                enabled = talkEnabled,
             ) {
-                assistant.setBusyAutoAnswer(it)
+                assistant.setBusyCallMode(it)
             }
             SwitchRow(
                 "AEC-safe speaker volume (72%)",
                 "Caps speakerphone volume to reduce clipping & echo suppression during calls. Keep the phone ~20 cm away or on a desk.",
                 aecSafeMode,
-                enabled = busyMode,
+                enabled = talkEnabled && busyMode,
             ) {
                 assistant.setBusyAecSafeMode(it)
             }
-            if (busyMode && autoAnswer && !autoPermsGranted) {
+            if (autoAnswer && !autoPermsGranted) {
                 InfoRow(
                     "Contacts & Call permissions needed",
                     "Allow Contacts and Phone permissions so $assistantName can verify saved numbers before auto-answering.",
@@ -220,12 +226,17 @@ internal fun BusyCallContent(assistant: AssistantViewModel, assistantName: Strin
                     onClick = { testResult = assistant.runBusyAcousticTest() },
                     modifier = Modifier.heightIn(min = 48.dp).testTag("busy_acoustic_test_button"),
                 ) {
-                    Text("Test speaker bridge")
+                    Text("Audit call audio & test speaker")
                 }
             }
             testResult?.let { msg ->
                 Text(msg, style = MaterialTheme.typography.bodySmall, color = Muted)
             }
+
+            InfoRow(
+                "Two-way cellular audio limitation",
+                "Android 10+ restricts MODIFY_PHONE_STATE & CAPTURE_AUDIO_OUTPUT to system apps, so normal apps cannot inject AI TTS into cellular call uplink (TELEPHONY_TX). On SIM calls, local speakerphone plays TTS while the modem's AEC suppresses it. For genuine bidirectional AI calls, route calls through a VoIP/SIP-PSTN bridge.",
+            )
 
             InfoRow(
                 "How it works",

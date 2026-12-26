@@ -209,6 +209,52 @@ private fun AssistBottomDock(
         else -> "Tap the circle to talk"
     }
 
+    val prefs = remember { app.shilex.android.data.Settings(context) }
+    var avatarStyle by remember { mutableStateOf(prefs.avatarStyle) }
+    var assistantCategory by remember { mutableStateOf(prefs.assistantCategory) }
+    var avatarCharacterId by remember { mutableStateOf(prefs.activeAvatarCharacterId()) }
+    androidx.compose.runtime.DisposableEffect(prefs) {
+        val listener = prefs.watch {
+            avatarStyle = prefs.avatarStyle
+            assistantCategory = prefs.assistantCategory
+            avatarCharacterId = prefs.activeAvatarCharacterId()
+        }
+        onDispose { prefs.unwatch(listener) }
+    }
+
+    var isFullScreen by remember { mutableStateOf(false) }
+    val lastAssistantReply = state.lines.lastOrNull { !it.fromUser }?.text.orEmpty()
+    val lastUserMessage = state.lines.lastOrNull { it.fromUser }?.text.orEmpty()
+    val onAvatarTap: () -> Unit = {
+        when {
+            !micAllowed -> askMic.launch(Manifest.permission.RECORD_AUDIO)
+            phase == Phase.Speaking && session.active -> session.interrupt("assist orb")
+            !active && state.hasKey -> session.start()
+            !active && local.start(fromWake = false) -> Unit
+            !state.hasKey -> onOpenApp()
+            else -> session.stop("assist orb")
+        }
+    }
+
+    if (isFullScreen && avatarStyle == app.shilex.android.data.AvatarStyle.Anime) {
+        app.shilex.android.ui.FullScreenAnimeStage(
+            category = assistantCategory,
+            characterId = avatarCharacterId,
+            phase = phase,
+            level = level,
+            latestLine = latestLine,
+            latestAssistantReply = lastAssistantReply,
+            latestUserMessage = lastUserMessage,
+            statusText = statusText,
+            hasProblem = state.problem != null,
+            active = active,
+            onAvatarTap = onAvatarTap,
+            onStopAndClose = onStopAndClose,
+            onExitFullScreen = { isFullScreen = false },
+        )
+        return
+    }
+
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
     Box(
@@ -237,43 +283,46 @@ private fun AssistBottomDock(
                         .testTag("assist_bottom_orb")
                         .semantics { contentDescription = "${Branding.ASSISTANT_NAME}: $statusText" }
                         .clickable(remember { MutableInteractionSource() }, indication = null) {
-                            when {
-                                !micAllowed -> askMic.launch(Manifest.permission.RECORD_AUDIO)
-                                phase == Phase.Speaking && session.active -> session.interrupt("assist orb")
-                                !active && state.hasKey -> session.start()
-                                !active && local.start(fromWake = false) -> Unit
-                                !state.hasKey -> onOpenApp()
-                                else -> session.stop("assist orb")
-                            }
+                            onAvatarTap()
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    val prefs = remember { app.shilex.android.data.Settings(context) }
-                    var avatarStyle by remember { mutableStateOf(prefs.avatarStyle) }
-                    var assistantCategory by remember { mutableStateOf(prefs.assistantCategory) }
-                    var avatarCharacterId by remember { mutableStateOf(prefs.activeAvatarCharacterId()) }
-                    androidx.compose.runtime.DisposableEffect(prefs) {
-                        val listener = prefs.watch {
-                            avatarStyle = prefs.avatarStyle
-                            assistantCategory = prefs.assistantCategory
-                            avatarCharacterId = prefs.activeAvatarCharacterId()
-                        }
-                        onDispose { prefs.unwatch(listener) }
-                    }
                     val orbSize = minOf(maxWidth, if (avatarStyle == app.shilex.android.data.AvatarStyle.Anime) 280.dp else 240.dp)
                     if (avatarStyle == app.shilex.android.data.AvatarStyle.Anime) {
-                        val lastAssistantReply = state.lines.lastOrNull { !it.fromUser }?.text.orEmpty()
-                        val lastUserMessage = state.lines.lastOrNull { it.fromUser }?.text.orEmpty()
-                        app.shilex.android.ui.AnimeTalkingAvatar(
-                            category = assistantCategory,
-                            characterId = avatarCharacterId,
-                            phase = phase,
-                            level = level,
-                            latestReply = lastAssistantReply,
-                            latestUserMessage = lastUserMessage,
-                            contentDescription = "${Branding.ASSISTANT_NAME}: $statusText",
+                        Box(
                             modifier = Modifier.size(orbSize).aspectRatio(1f),
-                        )
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            app.shilex.android.ui.AnimeTalkingAvatar(
+                                category = assistantCategory,
+                                characterId = avatarCharacterId,
+                                phase = phase,
+                                level = level,
+                                latestReply = lastAssistantReply,
+                                latestUserMessage = lastUserMessage,
+                                contentDescription = "${Branding.ASSISTANT_NAME}: $statusText",
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            FilledIconButton(
+                                onClick = { isFullScreen = true },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp)
+                                    .size(48.dp)
+                                    .testTag("assist_fullscreen_button")
+                                    .semantics { contentDescription = "Open full screen anime" },
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.56f),
+                                    contentColor = androidx.compose.ui.graphics.Color.White,
+                                ),
+                            ) {
+                                Icon(
+                                    painter = androidx.compose.ui.res.painterResource(R.drawable.ic_fullscreen),
+                                    contentDescription = "Open full screen anime",
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
                     } else {
                         HomeAssistOrb(
                             phase = phase,

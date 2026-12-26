@@ -217,6 +217,7 @@ internal object SettingsSummaryFormatter {
     fun busyCallAssistant(busyMode: Boolean, autoAnswer: Boolean): String = when {
         busyMode && autoAnswer -> "On · Auto-answer (Saved contacts)"
         busyMode -> "On · Voice command"
+        autoAnswer -> "Auto-answer (Saved contacts) on"
         else -> "Off · Tap to enable"
     }
 

@@ -21,11 +21,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -191,6 +194,11 @@ fun AnimeTalkingAvatar(
     latestUserMessage: String = "",
     emotionOverride: AnimeEmotion? = null,
     speechSignal: SpeechSignal? = null,
+    preserveBottom: Boolean = false,
+    showAmbientMist: Boolean = true,
+    showStatusAccents: Boolean = true,
+    stageWalkPhase: Float = 0f,
+    stageActionIntensity: Float = 0f,
     contentDescription: String? = null,
 ) {
     val context = LocalContext.current
@@ -329,123 +337,72 @@ fun AnimeTalkingAvatar(
         if (loaded == null) return@Box
 
         val primaryColor = glowPalette.primary
+        val meshVerts = remember { FloatArray(AnimeMeshDeformer.FLOAT_ARRAY_SIZE) }
+        val meshPaint = remember {
+            android.graphics.Paint(
+                android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG,
+            )
+        }
+        val baseImage = if (preserveBottom) loaded.fullBody else loaded.idle
+        val baseAndroidBitmap = remember(baseImage) { baseImage.asAndroidBitmap() }
 
         Canvas(Modifier.fillMaxSize()) {
-            val sidePad = size.width * 0.04f
+            val sidePad = if (preserveBottom) 0f else size.width * 0.04f
             val drawW = size.width - sidePad * 2f
-            val drawH = size.height * 0.96f
-            val topY = (size.height - drawH) * 0.65f
+            val drawH = if (preserveBottom) size.height else size.height * 0.96f
+            val topY = if (preserveBottom) 0f else (size.height - drawH) * 0.65f
 
-            // Subtle chest-only breathing anchored low so collar stays rock-steady.
-            val bodyScale = pose.torsoBreathScale * pose.upperBodyLeanScale
-            val bodyLeft = sidePad - drawW * (bodyScale - 1f) * 0.5f
-            val bodyTop = topY - drawH * (bodyScale - 1f) * 0.90f + pose.torsoShiftY * density
-            val bodyW = drawW * bodyScale
-            val bodyH = drawH * bodyScale
-            val dstOffset = IntOffset(bodyLeft.roundToInt(), bodyTop.roundToInt())
-            val dstSize = IntSize(bodyW.roundToInt().coerceAtLeast(1), bodyH.roundToInt().coerceAtLeast(1))
-
-            // Independent joint pivots: shoulders pivot near upper chest seams; head pivots cleanly at neck base.
-            val leftShoulderPivot = Offset(
-                x = bodyLeft + bodyW * 0.28f,
-                y = bodyTop + bodyH * (spec.neckJointY + 0.08f).coerceAtMost(0.78f),
-            )
-            val rightShoulderPivot = Offset(
-                x = bodyLeft + bodyW * 0.72f,
-                y = bodyTop + bodyH * (spec.neckJointY + 0.08f).coerceAtMost(0.78f),
-            )
             val neckPivot = Offset(
-                x = bodyLeft + bodyW * spec.neckPivotX,
-                y = bodyTop + bodyH * (spec.neckJointY + 0.012f).coerceAtMost(0.75f),
-            )
-            val leftHairPivot = Offset(
-                x = bodyLeft + bodyW * (if (spec.hairLayout == HairLayout.CyberLeftFlow) 0.34f else 0.30f),
-                y = bodyTop + bodyH * 0.20f,
-            )
-            val rightHairPivot = Offset(
-                x = bodyLeft + bodyW * 0.70f,
-                y = bodyTop + bodyH * 0.20f,
-            )
-            val topHairPivot = Offset(
-                x = bodyLeft + bodyW * spec.neckPivotX,
-                y = bodyTop + bodyH * 0.22f,
+                x = sidePad + drawW * spec.neckPivotX,
+                y = topY + drawH * (spec.neckJointY + 0.01f).coerceAtMost(0.75f),
             )
 
-            // Soft ambient radial mist behind avatar.
-            val rimAlpha = when (phase) {
-                Phase.Listening -> (0.20f + 0.14f * voice).coerceIn(0f, 0.34f)
-                Phase.Speaking -> (0.18f + 0.14f * voice).coerceIn(0f, 0.34f)
-                Phase.Connecting -> 0.22f
-                Phase.Off -> 0.14f
-            }
-            drawLightweightMist(
-                primary = primaryColor,
-                secondary = glowPalette.secondary,
-                topY = topY,
-                drawH = drawH,
-                alpha = rimAlpha,
-            )
-
-            // 1. Steady chest & collar center core (single crisp layer).
-            drawImage(
-                image = loaded.torsoCenter,
-                dstOffset = dstOffset,
-                dstSize = dstSize,
-            )
-
-            // 2. Independent left shoulder & sleeve.
-            translate(top = (pose.leftShoulderShiftY - pose.torsoShiftY) * density) {
-                rotate(degrees = pose.shoulderTiltDeg * 0.55f, pivot = leftShoulderPivot) {
-                    drawImage(
-                        image = loaded.leftShoulder,
-                        dstOffset = dstOffset,
-                        dstSize = dstSize,
-                    )
+            // Soft ambient radial mist behind compact floating avatar (hidden in scenic full-screen stage).
+            if (showAmbientMist) {
+                val rimAlpha = when (phase) {
+                    Phase.Listening -> (0.20f + 0.14f * voice).coerceIn(0f, 0.34f)
+                    Phase.Speaking -> (0.18f + 0.14f * voice).coerceIn(0f, 0.34f)
+                    Phase.Connecting -> 0.22f
+                    Phase.Off -> 0.14f
                 }
+                drawLightweightMist(
+                    primary = primaryColor,
+                    secondary = glowPalette.secondary,
+                    topY = topY,
+                    drawH = drawH,
+                    alpha = rimAlpha,
+                )
             }
 
-            // 3. Independent right shoulder & sleeve.
-            translate(top = (pose.rightShoulderShiftY - pose.torsoShiftY) * density) {
-                rotate(degrees = -pose.shoulderTiltDeg * 0.55f, pivot = rightShoulderPivot) {
-                    drawImage(
-                        image = loaded.rightShoulder,
-                        dstOffset = dstOffset,
-                        dstSize = dstSize,
-                    )
-                }
+            // 1. Single intact character rendered via continuous C¹ drawBitmapMesh — ZERO neck or shoulder cutouts!
+            AnimeMeshDeformer.computeVertices(
+                outVerts = meshVerts,
+                dstLeft = sidePad,
+                dstTop = topY,
+                dstW = drawW,
+                dstH = drawH,
+                density = density,
+                spec = spec,
+                pose = pose,
+                stageWalkPhase = stageWalkPhase,
+                stageActionIntensity = stageActionIntensity,
+            )
+            drawIntoCanvas { canvas ->
+                canvas.nativeCanvas.drawBitmapMesh(
+                    baseAndroidBitmap,
+                    AnimeMeshDeformer.MESH_COLS,
+                    AnimeMeshDeformer.MESH_ROWS,
+                    meshVerts,
+                    0,
+                    null,
+                    0,
+                    meshPaint,
+                )
             }
 
-            // 4. Independent neck-pivoted head + articulated outer hair + pixel-locked eye blink & lip-sync.
+            // 2. Pixel-locked eye blink, lip-sync mouth & expressions sharing exact rigid head transform (weight == 1.0f).
             translate(left = pose.headShiftX * density, top = pose.headNodY * density) {
                 rotate(degrees = pose.headTiltDegrees, pivot = neckPivot) {
-                    // Articulated outer hair strands rotating gracefully around temple/crown roots (zero double seam).
-                    loaded.leftHair?.let { slice ->
-                        rotate(degrees = pose.leftHairSwayDeg, pivot = leftHairPivot) {
-                            drawCutoutSlice(slice, bodyLeft, bodyTop, bodyW, bodyH)
-                        }
-                    }
-                    loaded.rightHair?.let { slice ->
-                        rotate(degrees = -pose.rightHairSwayDeg, pivot = rightHairPivot) {
-                            drawCutoutSlice(slice, bodyLeft, bodyTop, bodyW, bodyH)
-                        }
-                    }
-
-                    // Original face, eyes, hair interior, bangs & neck preserved 100% untouched.
-                    drawImage(
-                        image = loaded.headFeathered,
-                        dstOffset = dstOffset,
-                        dstSize = dstSize,
-                    )
-
-                    loaded.topHair?.let { slice ->
-                        translate(left = pose.topHairShiftDp * density, top = abs(pose.topHairShiftDp) * 0.14f * density) {
-                            rotate(degrees = pose.hairLagDeg * 0.35f, pivot = topHairPivot) {
-                                drawCutoutSlice(slice, bodyLeft, bodyTop, bodyW, bodyH)
-                            }
-                        }
-                    }
-
-                    // Crisp 1:1 pixel-locked blinking eyes + subtle happy/confusion half-lid softening.
                     val softLid = if (pose.eyeSquint > 0.18f) pose.eyeSquint * 0.34f else 0f
                     val blinkAlpha = max(((blink - 0.08f) / 0.82f).coerceIn(0f, 1f), softLid)
                     if (blinkAlpha > 0.02f) {
@@ -453,36 +410,34 @@ fun AnimeTalkingAvatar(
                         drawImage(
                             image = loaded.blinkEyesFeathered,
                             dstOffset = IntOffset(
-                                (bodyLeft + bodyW * er.left).roundToInt(),
-                                (bodyTop + bodyH * er.top).roundToInt(),
+                                (sidePad + drawW * er.left).roundToInt(),
+                                (topY + drawH * er.top).roundToInt(),
                             ),
                             dstSize = IntSize(
-                                (bodyW * (er.right - er.left)).roundToInt().coerceAtLeast(1),
-                                (bodyH * (er.bottom - er.top)).roundToInt().coerceAtLeast(1),
+                                (drawW * (er.right - er.left)).roundToInt().coerceAtLeast(1),
+                                (drawH * (er.bottom - er.top)).roundToInt().coerceAtLeast(1),
                             ),
                             alpha = blinkAlpha * blinkAlpha * (3f - 2f * blinkAlpha),
                         )
                     }
 
-                    // Crisp 1:1 pixel-locked multi-viseme lip-sync mouth (stops immediately on pause/listening).
                     if (mouthFrame.open > 0.04f) {
                         drawCrispLipSyncMouth(
                             featheredMouth = loaded.talkMouthFeathered,
-                            left = bodyLeft,
-                            top = bodyTop,
-                            width = bodyW,
-                            height = bodyH,
+                            left = sidePad,
+                            top = topY,
+                            width = drawW,
+                            height = drawH,
                             rect = loaded.talkMouthRect,
                             frame = mouthFrame,
                         )
                     }
 
-                    // Gaze shimmer, harmonized asymmetric brows, warm blush, happy squint & tears.
                     drawRealisticExpressionOverlay(
-                        left = bodyLeft,
-                        top = bodyTop,
-                        width = bodyW,
-                        height = bodyH,
+                        left = sidePad,
+                        top = topY,
+                        width = drawW,
+                        height = drawH,
                         spec = spec,
                         pose = pose,
                         emotion = emotion,
@@ -492,15 +447,17 @@ fun AnimeTalkingAvatar(
                 }
             }
 
-            // 5. Soft glowing status accents reacting to mood & live voice.
-            drawLightweightStatusAccents(
-                phase = phase,
-                emotion = emotion,
-                primary = primaryColor,
-                secondary = glowPalette.secondary,
-                clock = clock,
-                voice = voice,
-            )
+            // 3. Soft glowing status accents reacting to mood & live voice.
+            if (showStatusAccents) {
+                drawLightweightStatusAccents(
+                    phase = phase,
+                    emotion = emotion,
+                    primary = primaryColor,
+                    secondary = glowPalette.secondary,
+                    clock = clock,
+                    voice = voice,
+                )
+            }
         }
     }
 }

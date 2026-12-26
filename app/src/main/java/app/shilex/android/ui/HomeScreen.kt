@@ -465,12 +465,12 @@ private fun BusyCallCard(
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
             }
-            val showWarningStatus = busyCallState.uplinkSilenced || !busyCallState.speakerRouted
+            val showWarningStatus = busyCallState.uplinkSilenced || !busyCallState.speakerRouted || !busyCallState.remoteCallerVerified
             Text(
-                if (showWarningStatus) {
+                if (busyCallState.uplinkSilenced || !busyCallState.speakerRouted) {
                     busyCallState.statusText
                 } else {
-                    busyCallState.callerMessages.lastOrNull()?.let { "Caller: \"$it\"" } ?: busyCallState.statusText
+                    busyCallState.callerMessages.lastOrNull()?.let { "Caller heard locally: \"$it\"" } ?: busyCallState.statusText
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = if (showWarningStatus) {
@@ -479,9 +479,17 @@ private fun BusyCallCard(
                     MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                 },
             )
+            if (!busyCallState.remoteCallerVerified) {
+                Text(
+                    "Remote uplink unverified — Android blocks direct AI voice injection into cellular calls (local speaker only).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("busy_call_uplink_warning"),
+                )
+            }
             if (busyCallState.routedDeviceLabel.isNotBlank()) {
                 Text(
-                    "Route: ${busyCallState.routedDeviceLabel}" +
+                    "Route: ${busyCallState.routedDeviceLabel} · ${busyCallState.routeState.name}" +
                         if (busyCallState.aecSafeMode) " · AEC-safe 72%" else "",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f),

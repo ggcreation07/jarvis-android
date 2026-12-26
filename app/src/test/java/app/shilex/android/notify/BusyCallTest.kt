@@ -295,4 +295,102 @@ class BusyCallTest {
         assertTrue(prompt.contains("OWNER OVERRIDE"))
         assertTrue(prompt.contains("exit_busy_mode"))
     }
+
+    @Test
+    fun uplinkCapabilityAuditHonestlyReportsCellularRestrictionAndRecommendsVoip() {
+        val inCallStandard = CallAudioBridge.evaluateUplinkCapabilities(
+            audioMode = android.media.AudioManager.MODE_IN_CALL,
+            isDefaultDialer = false,
+            hasModifyPhoneState = false,
+            hasCaptureAudioOutput = false,
+            hasCallAudioInterception = false,
+            speakerRouted = true,
+            externalOutputActive = false,
+            commDeviceLabel = "BUILTIN_SPEAKER",
+            uplinkSilenced = false,
+        )
+        assertFalse(inCallStandard.cellularUplinkInjectable)
+        assertFalse(inCallStandard.remoteDownlinkCapturable)
+        assertEquals(CallAudioBridge.CallAudioRouteState.VOIP_BRIDGE_REQUIRED, inCallStandard.routeState)
+        assertEquals("voip_sip_pstn_bridge", inCallStandard.recommendedArchitecture)
+        assertTrue(inCallStandard.toLogLine().contains("cellularUplinkInjectable=false"))
+        assertTrue(inCallStandard.toUserSummary().contains("BLOCKED by Android"))
+        assertTrue(inCallStandard.toUserSummary().contains("VoIP/SIP-PSTN bridge"))
+
+        val headset = CallAudioBridge.evaluateUplinkCapabilities(
+            audioMode = android.media.AudioManager.MODE_IN_CALL,
+            isDefaultDialer = false,
+            hasModifyPhoneState = false,
+            hasCaptureAudioOutput = false,
+            hasCallAudioInterception = false,
+            speakerRouted = false,
+            externalOutputActive = true,
+            commDeviceLabel = "BT_SCO",
+        )
+        assertEquals(CallAudioBridge.CallAudioRouteState.EXTERNAL_HEADSET_BLOCKED, headset.routeState)
+
+        val unconfirmed = CallAudioBridge.evaluateUplinkCapabilities(
+            audioMode = android.media.AudioManager.MODE_IN_CALL,
+            isDefaultDialer = false,
+            hasModifyPhoneState = false,
+            hasCaptureAudioOutput = false,
+            hasCallAudioInterception = false,
+            speakerRouted = false,
+            externalOutputActive = false,
+            commDeviceLabel = "EARPIECE",
+        )
+        assertEquals(CallAudioBridge.CallAudioRouteState.SPEAKER_UNCONFIRMED, unconfirmed.routeState)
+
+        val silenced = CallAudioBridge.evaluateUplinkCapabilities(
+            audioMode = android.media.AudioManager.MODE_IN_CALL,
+            isDefaultDialer = false,
+            hasModifyPhoneState = false,
+            hasCaptureAudioOutput = false,
+            hasCallAudioInterception = false,
+            speakerRouted = true,
+            externalOutputActive = false,
+            commDeviceLabel = "BUILTIN_SPEAKER",
+            uplinkSilenced = true,
+        )
+        assertEquals(CallAudioBridge.CallAudioRouteState.UPLINK_SILENCED, silenced.routeState)
+    }
+
+    @Test
+    fun callMicSourcesExcludeVoiceCommunicationAndProvideClearLabels() {
+        val callSources = app.shilex.android.audio.MicRecorder.CALL_SOURCES
+        assertFalse(
+            "VOICE_COMMUNICATION must not be used during active cellular calls to avoid disrupting uplink HAL",
+            callSources.contains(android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION),
+        )
+        assertEquals(
+            "VOICE_RECOGNITION",
+            app.shilex.android.audio.MicRecorder.audioSourceLabel(android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION),
+        )
+        assertEquals(
+            "MIC",
+            app.shilex.android.audio.MicRecorder.audioSourceLabel(android.media.MediaRecorder.AudioSource.MIC),
+        )
+        assertEquals(
+            "VOICE_COMMUNICATION",
+            app.shilex.android.audio.MicRecorder.audioSourceLabel(android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION),
+        )
+    }
+
+    @Test
+    fun busyCallEchoTailIsWideEnoughForSpeakerphoneLatency() {
+        assertTrue(
+            "Busy-call echo tail must be >= 350ms to prevent speakerphone reverb feedback",
+            app.shilex.android.assistant.VoiceSession.BUSY_CALL_ECHO_TAIL_MS >= 350L,
+        )
+    }
+
+    @Test
+    fun callAiTalkIsDisabledForSilentAnswerMode() {
+        assertFalse(
+            "AI talking on cellular calls must remain disabled while remote uplink is blocked",
+            BusyCallManager.CALL_AI_TALK_ENABLED,
+        )
+        assertFalse(app.shilex.android.local.LocalResult("done").silent)
+        assertTrue(app.shilex.android.local.LocalResult("answered", silent = true).silent)
+    }
 }

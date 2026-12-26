@@ -27,6 +27,7 @@ internal data class CutoutSlice(
 /** Transparent anime cutout layers for clean zero-doubling articulated body-part and hair animation. */
 internal data class AnimeCutoutAssets(
     val idle: ImageBitmap,
+    val fullBody: ImageBitmap,
     val headFeathered: ImageBitmap,
     val torsoCenter: ImageBitmap,
     val leftShoulder: ImageBitmap,
@@ -42,22 +43,24 @@ internal data class AnimeCutoutAssets(
 
 /**
  * Converts solid chroma-green (#00FF00) anime sprite JPGs into crisp, transparent floating
- * cutouts with smooth edge feathering, green-spill removal, soft bottom chest fade, soft
- * elliptical mouth/eye overlays (zero rectangular clipping), feathered head/neck blend, and
- * a pre-blurred silhouette mask used for glowing side halos. Cached in memory once per spec.
+ * cutouts with smooth edge feathering, green-spill removal, soft bottom chest fade for compact
+ * docks, a crisp uncropped `fullBody` bitmap for Full-Screen stage mode, and soft elliptical
+ * mouth/eye overlays (zero rectangular clipping). Cached in memory once per active spec.
  */
 internal object AnimeCutoutProcessor {
     private const val MAX_CUTOUT_PX = 480
-    private val cache = LruCache<String, AnimeCutoutAssets>(12)
+    private const val MAX_FULL_BODY_PX = 768
+    private val cache = LruCache<String, AnimeCutoutAssets>(5)
 
     fun getOrProcess(
         context: Context,
         spec: AnimeCharacterSpec,
     ): AnimeCutoutAssets {
         cache.get(spec.id)?.let { return it }
-        val idleBmp = processCutout(context, spec.idleRes)
-        val talkBmp = processCutout(context, spec.talkRes)
-        val blinkBmp = processCutout(context, spec.blinkRes)
+        val idleBmp = processCutout(context, spec.idleRes, applyBottomFade = true, maxPx = MAX_CUTOUT_PX)
+        val fullBodyBmp = processCutout(context, spec.idleRes, applyBottomFade = false, maxPx = MAX_FULL_BODY_PX)
+        val talkBmp = processCutout(context, spec.talkRes, applyBottomFade = true, maxPx = MAX_CUTOUT_PX)
+        val blinkBmp = processCutout(context, spec.blinkRes, applyBottomFade = true, maxPx = MAX_CUTOUT_PX)
 
         val rawHeadBmp = buildHeadFeathered(idleBmp, spec.neckJointY)
         val (headCoreBmp, leftHairSlice, rightHairSlice, topHairSlice) = buildArticulatedHeadAndHairParts(
@@ -95,6 +98,7 @@ internal object AnimeCutoutProcessor {
 
         return AnimeCutoutAssets(
             idle = idleBmp.asImageBitmap(),
+            fullBody = fullBodyBmp.asImageBitmap(),
             headFeathered = headCoreBmp.asImageBitmap(),
             torsoCenter = torsoCenterBmp.asImageBitmap(),
             leftShoulder = leftShoulderBmp.asImageBitmap(),
@@ -307,12 +311,17 @@ internal object AnimeCutoutProcessor {
 
     private fun smoothstep(t: Float): Float = t * t * (3f - 2f * t)
 
-    private fun processCutout(context: Context, @DrawableRes resId: Int): Bitmap {
+    private fun processCutout(
+        context: Context,
+        @DrawableRes resId: Int,
+        applyBottomFade: Boolean = true,
+        maxPx: Int = MAX_CUTOUT_PX,
+    ): Bitmap {
         val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
         val decoded = BitmapFactory.decodeResource(context.resources, resId, opts)
             ?: return Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
-        val scaled = if (decoded.width > MAX_CUTOUT_PX || decoded.height > MAX_CUTOUT_PX) {
-            val ratio = MAX_CUTOUT_PX.toFloat() / max(decoded.width, decoded.height)
+        val scaled = if (decoded.width > maxPx || decoded.height > maxPx) {
+            val ratio = maxPx.toFloat() / max(decoded.width, decoded.height)
             Bitmap.createScaledBitmap(
                 decoded,
                 (decoded.width * ratio).roundToInt().coerceAtLeast(1),
@@ -330,6 +339,13 @@ internal object AnimeCutoutProcessor {
 
         for (i in sharpPixels.indices) {
             sharpPixels[i] = chromaKeyPixel(sharpPixels[i])
+        }
+
+        if (!applyBottomFade) {
+            val fullOut = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            fullOut.setPixels(sharpPixels, 0, w, 0, 0, w, h)
+            if (scaled !== fullOut) scaled.recycle()
+            return fullOut
         }
 
         val sharpOut = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)

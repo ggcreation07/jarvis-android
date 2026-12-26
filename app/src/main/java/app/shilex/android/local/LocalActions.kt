@@ -38,6 +38,7 @@ data class LocalResult(
     val handOff: Boolean = false,
     val followUp: Boolean = false,
     val awaitingConsent: Boolean = false,
+    val silent: Boolean = false,
 )
 
 /** Carries out [LocalCommand]s on the phone. No network, no Gemini. */
@@ -381,7 +382,14 @@ class LocalActions(private val context: Context) {
     private fun handleCallControl(accept: Boolean): LocalResult {
         val outcome = if (accept) IncomingMonitor.answerCall(context) else IncomingMonitor.rejectCall(context)
         return when (outcome) {
-            is IncomingMonitor.CallOutcome.Done -> LocalResult(outcome.message)
+            is IncomingMonitor.CallOutcome.Done -> {
+                if (accept) {
+                    app.shilex.android.assistant.VoiceSession.get(context).setInActiveCall(true)
+                    LocalResult(outcome.message, silent = true)
+                } else {
+                    LocalResult(outcome.message)
+                }
+            }
             is IncomingMonitor.CallOutcome.NeedsPermission -> LocalResult(
                 "Call control ke liye Settings mein Phone permission allow karein.",
             )
@@ -439,6 +447,10 @@ class LocalActions(private val context: Context) {
     }
 
     private fun handleSetBusyCallMode(on: Boolean): LocalResult {
+        if (!BusyCallManager.CALL_AI_TALK_ENABLED) {
+            app.shilex.android.data.Settings(context).busyCallMode = false
+            return LocalResult("Call pe AI baat karne wala feature abhi band hai. Call answer karne par main chup rahunga.")
+        }
         app.shilex.android.data.Settings(context).busyCallMode = on
         return if (on) {
             LocalResult("Busy call assistant mode on kar diya hai. Jab bhi call aayega, boliye call utha ke baat karo.")
@@ -449,7 +461,12 @@ class LocalActions(private val context: Context) {
 
     private fun handleBusyCall(): LocalResult =
         when (val outcome = BusyCallManager.handleCall(context, answerFirst = true)) {
-            is IncomingMonitor.CallOutcome.Done -> LocalResult(outcome.message)
+            is IncomingMonitor.CallOutcome.Done -> {
+                if (!BusyCallManager.CALL_AI_TALK_ENABLED) {
+                    app.shilex.android.assistant.VoiceSession.get(context).setInActiveCall(true)
+                }
+                LocalResult(outcome.message, silent = true)
+            }
             is IncomingMonitor.CallOutcome.NeedsPermission -> LocalResult(
                 "Call control ke liye Settings mein Phone permission allow karein.",
             )

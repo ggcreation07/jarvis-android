@@ -26,45 +26,11 @@ enum class AnimeEmotion(val label: String) {
 }
 
 /**
- * Pure Hinglish + Hindi + Marathi + English classifier mapping active chat context, session phase,
- * and live voice prosody (speed, pitch, pauses) to expressive anime moods automatically.
+ * Pure real-time voice-prosody & punctuation-contour emotion engine (ZERO hardcoded phrase/word lists).
+ * Dynamically adapts expressions across every language from live volume, pitch, speaking speed,
+ * syllable bursts, mid-speech pauses, and natural sentence intonation (`?`, `?!`, `!`, `...`).
  */
 internal object AnimeEmotionDetector {
-    private val cryingWords = listOf(
-        "crying", "cry", "ro rahi", "ro raha", "rona", "aansu", "tears", "sobbing", "रडू", "रडायला", "अश्रू", "😭", "😿",
-    )
-    private val sadWords = listOf(
-        "sorry", "maaf", "sad", "dukhi", "upset", "hurt", "bura laga", "afsos", "unfortunate",
-        "couldn't", "could not", "miss you", "yaad aa", "alone", "akela", "akeli", "वाईट", "दुःख", "माफ करा", "😔", "😢", "😞", "💔", "🥺",
-    )
-    private val funnyWords = listOf(
-        "haha", "hehe", "hihi", "lol", "lmao", "joke", "mazak", "funny", "hasna", "hasi",
-        "comedy", "pagal", "chutkula", "हसू", "गमती", "मस्करी", "😂", "🤣", "😆", "😜",
-    )
-    private val confusionWords = listOf(
-        "confused", "confusing", "confusion", "samajh nahi", "samajh mein nahi", "kya matlab",
-        "matlab kya", "pata nahi", "unclear", "wait what", "huh?", "doubt", "not sure",
-        "कळलं नाही", "काय म्हणालास", "गोंधळ", "समजलं नाही", "🤔", "😵", "🤨", "??",
-    )
-    private val surprisedWords = listOf(
-        "wow", "omg", "oh!", "arrey", "arre ", "sach me", "really?", "kya baat", "amazing",
-        "unbelievable", "अरे बापरे", "खरंच", "भारी", "😮", "😲", "🤩", "😱", "🔥",
-    )
-    private val curiosityWords = listOf(
-        "curious", "interesting", "batao", "kaise", "kyu", "kyun", "kya hai", "what is",
-        "how does", "why does", "tell me", "explain", "check", "find out", "pata karo",
-        "सांग ना", "कसं", "का बरं", "कुतूहल", "जाणून", "🧐",
-    )
-    private val thinkingWords = listOf(
-        "let me think", "hmm", "soch", "dekhta", "dekhti", "checking", "wait a second",
-        "hold on", "रुको", "थांब", "विचार",
-    )
-    private val happyWords = listOf(
-        "happy", "khush", "awesome", "great", "yay", "congrats", "badhai", "shabash",
-        "love", "welcome", "shukriya", "thank", "maza", "nice", "perfect", "good morning",
-        "namaste", "hello", "hi ", "राम राम", "मस्त", "छान", "खूप छान", "धन्यवाद", "😊", "😄", "😁", "🎉", "❤️",
-    )
-
     fun detect(
         latestReply: String,
         phase: Phase,
@@ -72,49 +38,54 @@ internal object AnimeEmotionDetector {
         signal: SpeechSignal = SpeechSignal(),
     ): AnimeEmotion {
         if (phase == Phase.Connecting) return AnimeEmotion.Thinking
+
         val effectiveUser = latestUserMessage.ifBlank { signal.userEmotionHintText }
         val effectiveReply = latestReply.ifBlank { signal.spokenEmotionHintText }
 
         if (phase == Phase.Listening) {
-            val userMood = classifyText(effectiveUser)
-            if (userMood != AnimeEmotion.Neutral) return userMood
-            // Dynamic acoustic curiosity when user asks energetically with bright pitch.
-            if (signal.listeningEnvelope > 0.36f && signal.listeningPitch > 0.64f) {
-                return AnimeEmotion.Curiosity
+            return when {
+                signal.listeningEnvelope > 0.72f && signal.listeningPitch > 0.72f -> AnimeEmotion.Surprised
+                signal.listeningEnvelope > 0.32f && signal.listeningPitch > 0.62f -> AnimeEmotion.Curiosity
+                signal.listeningEnvelope > 0.08f && signal.listeningPitch < 0.24f && signal.listeningRate < 0.88f ->
+                    AnimeEmotion.Thinking
+                else -> {
+                    val contour = classifyContour(effectiveUser)
+                    if (contour != AnimeEmotion.Neutral) contour else AnimeEmotion.Listening
+                }
             }
-            return AnimeEmotion.Listening
         }
-
-        val replyMood = classifyText(effectiveReply)
-        if (replyMood != AnimeEmotion.Neutral) return replyMood
-
-        val userMood = classifyText(effectiveUser)
-        if (userMood != AnimeEmotion.Neutral && phase == Phase.Speaking) return userMood
 
         if (phase == Phase.Speaking && signal.hasLiveAudio) {
-            return when {
-                signal.speakingPaused && signal.speakingRate < 0.90f -> AnimeEmotion.Thinking
-                signal.speakingEnvelope > 0.62f && signal.speakingPitch > 0.66f && signal.speakingRate > 1.15f -> AnimeEmotion.Happy
+            val acousticMood = when {
+                signal.speakingPaused ->
+                    if (signal.speakingPitch > 0.62f) AnimeEmotion.Curiosity else AnimeEmotion.Thinking
+                signal.syllablePulse > 0.78f && signal.speakingPitch > 0.70f ->
+                    AnimeEmotion.Surprised
+                signal.speakingEnvelope > 0.68f && signal.speakingPitch > 0.66f && signal.speakingRate > 1.28f ->
+                    AnimeEmotion.Funny
+                signal.speakingEnvelope > 0.56f && signal.speakingPitch > 0.58f && signal.speakingRate > 1.08f ->
+                    AnimeEmotion.Happy
+                signal.speakingEnvelope in 0.06f..0.28f && signal.speakingPitch < 0.28f && signal.speakingRate < 0.88f ->
+                    AnimeEmotion.Sad
                 else -> AnimeEmotion.Neutral
             }
+            if (acousticMood != AnimeEmotion.Neutral) return acousticMood
         }
-        return AnimeEmotion.Neutral
+
+        val activeText = if (phase == Phase.Speaking) effectiveReply else effectiveReply.ifBlank { effectiveUser }
+        return classifyContour(activeText)
     }
 
-    private fun classifyText(raw: String): AnimeEmotion {
-        val text = raw.trim().lowercase()
+    /** Language-agnostic intonation contour inferred solely from universal punctuation & pauses. */
+    private fun classifyContour(raw: String): AnimeEmotion {
+        val text = raw.trim()
         if (text.isEmpty()) return AnimeEmotion.Neutral
         return when {
-            cryingWords.any { it in text } -> AnimeEmotion.Crying
-            sadWords.any { it in text } -> AnimeEmotion.Sad
-            confusionWords.any { it in text } -> AnimeEmotion.Confusion
-            funnyWords.any { it in text } -> AnimeEmotion.Funny
-            surprisedWords.any { it in text } -> AnimeEmotion.Surprised
-            "?!" in text -> AnimeEmotion.Confusion
-            curiosityWords.any { it in text } -> AnimeEmotion.Curiosity
-            thinkingWords.any { it in text } -> AnimeEmotion.Thinking
-            happyWords.any { it in text } -> AnimeEmotion.Happy
-            text.endsWith("?") && text.length >= 6 -> AnimeEmotion.Curiosity
+            "?!" in text || "!?" in text -> AnimeEmotion.Confusion
+            "??" in text -> AnimeEmotion.Confusion
+            "..." in text || "…" in text -> AnimeEmotion.Thinking
+            text.endsWith("?") -> AnimeEmotion.Curiosity
+            "!" in text && text.length <= 60 -> AnimeEmotion.Happy
             else -> AnimeEmotion.Neutral
         }
     }

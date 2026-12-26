@@ -338,7 +338,7 @@ class LocalTurn private constructor(private val context: Context) {
         }
         Diag.i("local: ${command.javaClass.simpleName} done in ${SystemClock.elapsedRealtime() - heardAt} ms")
         record(command, result)
-        if (command == LocalCommand.HandleBusyCall && app.shilex.android.notify.BusyCallManager.isHandlingCall) {
+        if (result.silent || (command == LocalCommand.HandleBusyCall && app.shilex.android.notify.BusyCallManager.isHandlingCall)) {
             if (typedTurn && result.reply.isNotBlank()) {
                 VoiceSession.get(context).recordChatLine(fromUser = false, text = result.reply)
             }

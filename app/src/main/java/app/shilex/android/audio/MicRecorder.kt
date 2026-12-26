@@ -111,7 +111,7 @@ class MicRecorder(
             null
         }
         Diag.i(
-            "mic: started (duringCall=$duringCall, source=$chosenSource, session=${record.audioSessionId}, " +
+            "mic: started (duringCall=$duringCall, source=${audioSourceLabel(chosenSource)}($chosenSource), session=${record.audioSessionId}, " +
                 "prefMic=${preferredMic?.type ?: "auto"}, routedMic=${routedType ?: "pending"}, " +
                 "builtInMics=${hw.builtInMicCount}, dualMic=${hw.hasDualMic}, " +
                 "echo=${echo != null}, noise=${noise != null}, agc=${agc != null})",
@@ -155,8 +155,9 @@ class MicRecorder(
                                     null
                                 }
                                 Diag.i(
-                                    "mic: call-rx window (chunks=$callChunks, silent=$silentChunks, peak=$windowPeak, " +
-                                        "silenced=${lastSilenced.get() ?: false}, routedMic=${rType ?: "unknown"})",
+                                    "mic: call-rx window (src=${audioSourceLabel(chosenSource)}, chunks=$callChunks, silent=$silentChunks, peak=$windowPeak, " +
+                                        "silenced=${lastSilenced.get() ?: false}, routedMic=${rType ?: "unknown"}, " +
+                                        "uplinkNote=cellular_tx_not_injectable)",
                                 )
                                 callChunks = 0
                                 silentChunks = 0
@@ -210,16 +211,29 @@ class MicRecorder(
             MediaRecorder.AudioSource.MIC,
         )
 
+        // During an active cellular call, NEVER open VOICE_COMMUNICATION: on many Android OEMs
+        // it triggers VoIP HAL routing that steals/mutes the cellular call's uplink microphone.
         internal val CALL_SOURCES = intArrayOf(
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
             MediaRecorder.AudioSource.MIC,
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
         )
 
         internal val PLAIN_SOURCES = intArrayOf(
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
             MediaRecorder.AudioSource.MIC,
         )
+
+        internal fun audioSourceLabel(source: Int): String = when (source) {
+            MediaRecorder.AudioSource.DEFAULT -> "DEFAULT"
+            MediaRecorder.AudioSource.MIC -> "MIC"
+            MediaRecorder.AudioSource.VOICE_UPLINK -> "VOICE_UPLINK"
+            MediaRecorder.AudioSource.VOICE_DOWNLINK -> "VOICE_DOWNLINK"
+            MediaRecorder.AudioSource.VOICE_CALL -> "VOICE_CALL"
+            MediaRecorder.AudioSource.CAMCORDER -> "CAMCORDER"
+            MediaRecorder.AudioSource.VOICE_RECOGNITION -> "VOICE_RECOGNITION"
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION -> "VOICE_COMMUNICATION"
+            else -> "SRC($source)"
+        }
 
         private const val SILENT_PCM_THRESHOLD = 12
         private const val CALL_TELEMETRY_CHUNKS = 30 // ~3s at 100 ms chunks

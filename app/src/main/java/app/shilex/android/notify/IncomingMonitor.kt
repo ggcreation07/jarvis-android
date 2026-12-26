@@ -382,7 +382,7 @@ object IncomingMonitor {
                 VoiceSession.get(context).setInActiveCall(false)
                 val callSnapshot = currentCall ?: return
                 val busySettings = Settings(context)
-                val autoBusy = busySettings.busyCallMode && busySettings.busyAutoAnswer
+                val autoBusy = busySettings.busyAutoAnswer
                 if (autoBusy) {
                     if (callSnapshot.savedContact) {
                         BusyCallManager.scheduleAutoHandle(context, callSnapshot.displayCaller)
@@ -561,7 +561,7 @@ object IncomingMonitor {
         }
 
         val busySettings = Settings(context)
-        val autoBusyEnabled = busySettings.busyCallMode && busySettings.busyAutoAnswer
+        val autoBusyEnabled = busySettings.busyAutoAnswer
         if (autoBusyEnabled && updated.savedContact && callPhase == CallPhase.RINGING) {
             BusyCallManager.scheduleAutoHandle(context, updated.displayCaller)
         } else {
@@ -939,13 +939,13 @@ object IncomingMonitor {
 
     private fun announceIncomingCallNow(context: Context, call: IncomingCall) {
         val caller = call.displayCaller
-        val busyMode = Settings(context).busyCallMode
+        val busyMode = BusyCallManager.CALL_AI_TALK_ENABLED && Settings(context).busyCallMode
         val spoken = IncomingFormatter.callAnnouncement(caller, isVoip = call.isVoip, app = call.app) +
             if (busyMode) " Agar aap busy hain to boliye call utha ke baat karo." else ""
         val optionsPrompt = if (busyMode) {
             "ask whether to answer, let you answer and talk on their behalf, or reject it."
         } else {
-            "ask whether to answer, let you talk if they are busy, or reject it."
+            "ask whether to answer or reject it."
         }
         val appNote = if (call.isVoip) {
             "Incoming ${call.app} call right now from $caller. Immediately announce out loud who is calling and $optionsPrompt"

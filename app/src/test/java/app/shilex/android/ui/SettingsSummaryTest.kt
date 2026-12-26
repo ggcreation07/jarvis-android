@@ -70,6 +70,10 @@ class SettingsSummaryTest {
             SettingsSummaryFormatter.busyCallAssistant(busyMode = true, autoAnswer = false),
         )
         assertEquals(
+            "Auto-answer (Saved contacts) on",
+            SettingsSummaryFormatter.busyCallAssistant(busyMode = false, autoAnswer = true),
+        )
+        assertEquals(
             "Off · Tap to enable",
             SettingsSummaryFormatter.busyCallAssistant(busyMode = false, autoAnswer = false),
         )

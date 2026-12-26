@@ -1,13 +1,16 @@
 package app.shilex.android.notify
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.SystemClock
+import android.telecom.TelecomManager
 import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
 import app.shilex.android.Diag
 import app.shilex.android.data.AssistantCategory
 import java.util.concurrent.Executor
@@ -20,8 +23,59 @@ import kotlin.math.roundToInt
 object CallAudioBridge {
     enum class ExternalAudioKind { None, Bluetooth, WiredOrUsb }
 
-    private const val REASSERT_COOLDOWN_MS = 350L
-    private const val MAX_REASSERTS_PER_ENGAGEMENT = 12
+    enum class CallAudioRouteState {
+        IDLE,
+        LOCAL_SPEAKER_ONLY,
+        SPEAKER_UNCONFIRMED,
+        EXTERNAL_HEADSET_BLOCKED,
+        UPLINK_SILENCED,
+        VOIP_BRIDGE_REQUIRED,
+    }
+
+    /**
+     * Honest runtime capability snapshot verifying whether this app can actually inject AI audio
+     * into the cellular call uplink (TELEPHONY_TX) or capture remote caller downlink (RX).
+     */
+    data class UplinkCapabilityReport(
+        val audioModeLabel: String,
+        val isDefaultDialer: Boolean,
+        val hasModifyPhoneState: Boolean,
+        val hasCaptureAudioOutput: Boolean,
+        val hasCallAudioInterception: Boolean,
+        val speakerRouted: Boolean,
+        val externalOutputActive: Boolean,
+        val commDeviceLabel: String,
+        val cellularUplinkInjectable: Boolean,
+        val remoteDownlinkCapturable: Boolean,
+        val routeState: CallAudioRouteState,
+        val recommendedArchitecture: String,
+    ) {
+        fun toLogLine(): String =
+            "mode=$audioModeLabel, defaultDialer=$isDefaultDialer, " +
+                "MODIFY_PHONE_STATE=$hasModifyPhoneState, CAPTURE_AUDIO_OUTPUT=$hasCaptureAudioOutput, " +
+                "CALL_AUDIO_INTERCEPTION=$hasCallAudioInterception, " +
+                "cellularUplinkInjectable=$cellularUplinkInjectable, remoteDownlinkCapturable=$remoteDownlinkCapturable, " +
+                "speakerRouted=$speakerRouted, commDev=$commDeviceLabel, extOut=$externalOutputActive, " +
+                "routeState=$routeState, recommended=$recommendedArchitecture"
+
+        fun toUserSummary(): String = when {
+            cellularUplinkInjectable ->
+                "Privileged cellular uplink permissions present ($commDeviceLabel)."
+            externalOutputActive ->
+                "Cellular uplink BLOCKED by Android (non-system app). Headset/Bluetooth active — disconnect it to test speakerphone. For true two-way AI calls, use a VoIP/SIP-PSTN bridge."
+            !speakerRouted ->
+                "Cellular uplink BLOCKED by Android (mode=$audioModeLabel, defaultDialer=$isDefaultDialer). Speaker route unconfirmed ($commDeviceLabel). True two-way AI voice requires a VoIP/PSTN bridge."
+            else ->
+                "Cellular uplink BLOCKED by Android (MODIFY_PHONE_STATE=false, CAPTURE_AUDIO_OUTPUT=false). Local speakerphone only — modem AEC suppresses speaker echo on remote caller side. True two-way AI voice requires a VoIP/SIP-PSTN bridge."
+        }
+    }
+
+    private const val PERM_MODIFY_PHONE_STATE = "android.permission.MODIFY_PHONE_STATE"
+    private const val PERM_CAPTURE_AUDIO_OUTPUT = "android.permission.CAPTURE_AUDIO_OUTPUT"
+    private const val PERM_CALL_AUDIO_INTERCEPTION = "android.permission.CALL_AUDIO_INTERCEPTION"
+    private const val REASSERT_COOLDOWN_MS = 450L
+    // Keep bounded so a non-dialer app never endlessly fights Telecom or manual earpiece/BT switching.
+    private const val MAX_REASSERTS_PER_ENGAGEMENT = 4
     const val STANDARD_STREAM_FRACTION = 1.0f
     const val AEC_SAFE_STREAM_FRACTION = 0.72f
 
@@ -130,6 +184,104 @@ object CallAudioBridge {
     }
 
     fun currentFocusLabel(): String = lastFocusState
+
+    fun activeCommDeviceLabel(context: Context): String {
+        val audio = context.applicationContext.getSystemService(AudioManager::class.java) ?: return "none"
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val commType = runCatching { audio.communicationDevice?.type }.getOrNull()
+            if (commType != null) deviceTypeLabel(commType) else {
+                @Suppress("DEPRECATION")
+                if (runCatching { audio.isSpeakerphoneOn }.getOrDefault(false)) "BUILTIN_SPEAKER(legacy)" else "none"
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            if (runCatching { audio.isSpeakerphoneOn }.getOrDefault(false)) "BUILTIN_SPEAKER(legacy)" else "none"
+        }
+    }
+
+    /** Probes actual OS permissions, Telecom dialer role, and audio route on this Android device. */
+    fun probeUplinkCapabilities(context: Context, uplinkSilenced: Boolean = false): UplinkCapabilityReport {
+        val appCtx = context.applicationContext
+        val audio = appCtx.getSystemService(AudioManager::class.java)
+        val telecom = appCtx.getSystemService(TelecomManager::class.java)
+        val mode = runCatching { audio?.mode ?: AudioManager.MODE_NORMAL }.getOrDefault(AudioManager.MODE_NORMAL)
+        val defaultDialer = runCatching {
+            telecom?.defaultDialerPackage == appCtx.packageName
+        }.getOrDefault(false)
+        val hasModifyPhone = ContextCompat.checkSelfPermission(appCtx, PERM_MODIFY_PHONE_STATE) ==
+            PackageManager.PERMISSION_GRANTED
+        val hasCaptureOut = ContextCompat.checkSelfPermission(appCtx, PERM_CAPTURE_AUDIO_OUTPUT) ==
+            PackageManager.PERMISSION_GRANTED
+        val hasIntercept = ContextCompat.checkSelfPermission(appCtx, PERM_CALL_AUDIO_INTERCEPTION) ==
+            PackageManager.PERMISSION_GRANTED
+        val extOut = audio != null && isExternalOutputActive(audio)
+        val speakerRouted = audio != null && isSpeakerRouted(audio)
+        val commLabel = activeCommDeviceLabel(appCtx)
+        return evaluateUplinkCapabilities(
+            audioMode = mode,
+            isDefaultDialer = defaultDialer,
+            hasModifyPhoneState = hasModifyPhone,
+            hasCaptureAudioOutput = hasCaptureOut,
+            hasCallAudioInterception = hasIntercept,
+            speakerRouted = speakerRouted,
+            externalOutputActive = extOut,
+            commDeviceLabel = commLabel,
+            uplinkSilenced = uplinkSilenced,
+        )
+    }
+
+    internal fun evaluateUplinkCapabilities(
+        audioMode: Int,
+        isDefaultDialer: Boolean,
+        hasModifyPhoneState: Boolean,
+        hasCaptureAudioOutput: Boolean,
+        hasCallAudioInterception: Boolean,
+        speakerRouted: Boolean,
+        externalOutputActive: Boolean,
+        commDeviceLabel: String,
+        uplinkSilenced: Boolean = false,
+    ): UplinkCapabilityReport {
+        // Android only permits cellular TELEPHONY_TX injection and RX capture for privileged system apps.
+        val cellularUplinkInjectable = hasModifyPhoneState && hasCaptureAudioOutput
+        val remoteDownlinkCapturable = hasCaptureAudioOutput
+        val routeState = when {
+            uplinkSilenced -> CallAudioRouteState.UPLINK_SILENCED
+            externalOutputActive -> CallAudioRouteState.EXTERNAL_HEADSET_BLOCKED
+            !speakerRouted && audioMode != AudioManager.MODE_NORMAL -> CallAudioRouteState.SPEAKER_UNCONFIRMED
+            audioMode == AudioManager.MODE_IN_CALL && !cellularUplinkInjectable -> CallAudioRouteState.VOIP_BRIDGE_REQUIRED
+            speakerRouted -> CallAudioRouteState.LOCAL_SPEAKER_ONLY
+            else -> CallAudioRouteState.IDLE
+        }
+        val recommended = if (cellularUplinkInjectable) {
+            "privileged_telephony_tx"
+        } else {
+            "voip_sip_pstn_bridge"
+        }
+        return UplinkCapabilityReport(
+            audioModeLabel = audioModeLabel(audioMode),
+            isDefaultDialer = isDefaultDialer,
+            hasModifyPhoneState = hasModifyPhoneState,
+            hasCaptureAudioOutput = hasCaptureAudioOutput,
+            hasCallAudioInterception = hasCallAudioInterception,
+            speakerRouted = speakerRouted,
+            externalOutputActive = externalOutputActive,
+            commDeviceLabel = commDeviceLabel,
+            cellularUplinkInjectable = cellularUplinkInjectable,
+            remoteDownlinkCapturable = remoteDownlinkCapturable,
+            routeState = routeState,
+            recommendedArchitecture = recommended,
+        )
+    }
+
+    fun logCapabilityAudit(context: Context, reason: String, uplinkSilenced: Boolean = false): UplinkCapabilityReport {
+        val report = probeUplinkCapabilities(context, uplinkSilenced = uplinkSilenced)
+        if (!report.cellularUplinkInjectable) {
+            Diag.w("call-audio-audit[$reason]: ${report.toLogLine()}")
+        } else {
+            Diag.i("call-audio-audit[$reason]: ${report.toLogLine()}")
+        }
+        return report
+    }
 
     fun logSnapshot(context: Context, reason: String) {
         val audio = context.applicationContext.getSystemService(AudioManager::class.java) ?: return

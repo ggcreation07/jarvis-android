@@ -13,6 +13,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -356,13 +357,37 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
                     testTag = "folder_group_calls_alerts",
                     initiallyExpanded = true,
                 ) { dividerColor, accentColor ->
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                    ) {
+                        Box(Modifier.testTag("auto_answer_saved_toggle")) {
+                            SwitchRow(
+                                "Auto-answer saved numbers",
+                                "Automatically pick up incoming calls from saved contacts (~2.5s). Unknown numbers are always skipped.",
+                                busyAutoAnswer,
+                            ) {
+                                assistant.setBusyAutoAnswer(it)
+                            }
+                        }
+                        if (busyAutoAnswer && !callAlertsGranted) {
+                            TextButton(
+                                onClick = { askCallAlerts.launch(callAlertPermissions) },
+                                modifier = Modifier.testTag("auto_answer_permissions_button"),
+                            ) {
+                                Text("Allow Contacts & Phone permissions", color = accentColor)
+                            }
+                        }
+                    }
+
                     SettingsExpandableRow(
                         title = "Busy call assistant",
                         subtitle = SettingsSummaryFormatter.busyCallAssistant(busyCallMode, busyAutoAnswer),
                         testTag = "folder_busy_call",
                         accentColor = accentColor,
                         dividerColor = dividerColor,
-                        showTopDivider = false,
+                        showTopDivider = true,
                     ) {
                         BusyCallContent(assistant, assistantName)
                     }
