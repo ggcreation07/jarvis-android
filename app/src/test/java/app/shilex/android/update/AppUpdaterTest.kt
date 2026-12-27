@@ -146,7 +146,9 @@ class AppUpdaterTest {
             apkCerts = setOf(certB),
         )
         assertNotNull(certMismatch)
-        assertTrue(certMismatch!!.contains("compatibility error", ignoreCase = true))
+        assertTrue(certMismatch!!.contains("signing key mismatch", ignoreCase = true))
+        assertTrue(certMismatch.contains("AAAAAAAA"))
+        assertTrue(certMismatch.contains("BBBBBBBB"))
 
         val pkgMismatch = AppUpdater.checkCompatibilityRules(
             expectedPackage = "app.shilex.android",
@@ -221,5 +223,28 @@ class AppUpdaterTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun manifestCertCompatibilityAndReleaseUrlHelpers() {
+        val certA = "0f1705ff" + "a".repeat(56)
+        val certB = "deadbeef" + "b".repeat(56)
+
+        assertNull(AppUpdater.checkManifestCertCompatibility(setOf(certA), certA))
+        assertNull(AppUpdater.checkManifestCertCompatibility(setOf(certA), null))
+        assertNull(AppUpdater.checkManifestCertCompatibility(emptySet(), certB))
+
+        val mismatch = AppUpdater.checkManifestCertCompatibility(setOf(certA), certB)
+        assertNotNull(mismatch)
+        assertTrue(mismatch!!.contains("0F1705FF"))
+        assertTrue(mismatch.contains("DEADBEEF"))
+
+        assertEquals(
+            "https://github.com/user/jarvis-android/releases/tag/v0.2.5-b971747",
+            AppUpdater.releasePageUrlFromApkUrl(
+                "https://github.com/user/jarvis-android/releases/download/v0.2.5-b971747/JARVIS-v0.2.5-b971747-release.apk",
+            ),
+        )
+        assertNull(AppUpdater.releasePageUrlFromApkUrl("http://insecure.example.com/app.apk"))
     }
 }

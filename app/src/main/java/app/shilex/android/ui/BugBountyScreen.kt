@@ -1,6 +1,11 @@
 package app.shilex.android.ui
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -27,6 +32,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,8 +57,8 @@ private data class PendingTermuxRun(val command: String, val reason: String)
 
 /**
  * Dedicated full-screen Authorized Bug Bounty Assistant Dashboard.
- * Preserves existing JARVIS tabs & features, strictly enforces ScopeProtectionEngine,
- * and keeps all execution under explicit human confirmation.
+ * Provides live Termux RUN_COMMAND permission & round-trip diagnostics, opt-in Auto-Run safe
+ * recon with real stdout/stderr reading, output-driven chaining, and strict ScopeProtectionEngine.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -64,13 +70,38 @@ fun BugBountyScreen(onBack: () -> Unit) {
     val program = snap.selectedProgram
     val scope = rememberCoroutineScope()
 
-    var termuxStatus by remember { mutableStateOf(TermuxBridge.environmentStatus(context)) }
+    val connState by TermuxBridge.connectionState.collectAsStateWithLifecycle()
+    val executionLog by TermuxBridge.executionLog.collectAsStateWithLifecycle()
+    val autoRunEnabled by TermuxBridge.autoRunEnabled.collectAsStateWithLifecycle()
+    val chainRunning by TermuxBridge.chainRunning.collectAsStateWithLifecycle()
+    val chainStatus by TermuxBridge.chainStatus.collectAsStateWithLifecycle()
+
     var statusMessage by remember { mutableStateOf("") }
     var showImportDialog by remember { mutableStateOf(false) }
     var pendingRun by remember { mutableStateOf<PendingTermuxRun?>(null) }
+    var refreshTick by remember { mutableStateOf(0) }
+
+    LaunchedEffect(Unit) {
+        TermuxBridge.loadPreferences(context)
+    }
+
+    val termuxStatus = remember(connState, autoRunEnabled, executionLog.size, refreshTick) {
+        TermuxBridge.environmentStatus(context)
+    }
+
+    val termuxPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        refreshTick++
+        statusMessage = if (granted) {
+            "Termux RUN_COMMAND permission granted! Tap 'Test & Discover' to verify connection."
+        } else {
+            "Permission denied. Tap 'App Settings' to enable Termux RUN_COMMAND under Permissions."
+        }
+    }
 
     LifecycleResumeEffect(Unit) {
-        termuxStatus = TermuxBridge.environmentStatus(context)
+        refreshTick++
         onPauseOrDispose { }
     }
 
@@ -169,15 +200,61 @@ fun BugBountyScreen(onBack: () -> Unit) {
                 context = context,
                 program = program,
                 termuxStatus = termuxStatus,
+                executionLog = executionLog,
+                chainRunning = chainRunning,
+                chainStatus = chainStatus,
                 statusMessage = statusMessage,
-                onDiscoverTools = {
-                    when (val res = TermuxBridge.dispatchToolDiscovery(context)) {
-                        is TermuxDispatchResult.Sent -> statusMessage = "Tool discovery dispatched to Termux."
-                        is TermuxDispatchResult.Unavailable -> statusMessage = "${res.reason} ${res.setupSteps}"
-                        is TermuxDispatchResult.Blocked -> statusMessage = res.reason
+                onRequestPermission = { termuxPermLauncher.launch(TermuxBridge.RUN_COMMAND_PERMISSION) },
+                onOpenAppInfo = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
                     }
-                    termuxStatus = TermuxBridge.environmentStatus(context)
                 },
+                onOpenTermux = {
+                    if (!TermuxBridge.openTermuxApp(context)) {
+                        statusMessage = "Could not open Termux app."
+                    }
+                },
+                onCopySetup = {
+                    copyToClipboard(context, "Termux Setup", TermuxBridge.SETUP_COMMAND)
+                    statusMessage = "Setup command copied! Open Termux, paste & press Enter, then tap Test & Discover."
+                },
+                onTestAndDiscover = {
+                    scope.launch {
+                        statusMessage = "Testing real round-trip connection with Termux..."
+                        when (val res = TermuxBridge.testConnectionAndDiscoverTools(context)) {
+                            is TermuxDispatchResult.Sent -> statusMessage = res.message
+                            is TermuxDispatchResult.Unavailable -> statusMessage = "${res.reason} ${res.setupSteps}"
+                            is TermuxDispatchResult.Blocked -> statusMessage = res.reason
+                        }
+                        refreshTick++
+                    }
+                },
+                onToggleAutoRun = { enabled ->
+                    TermuxBridge.setAutoRunEnabled(context, enabled)
+                    statusMessage = if (enabled) {
+                        "Auto-Run Safe Recon ON: JARVIS can run safe in-scope read-only commands, read real Termux output, and chain the next step."
+                    } else {
+                        "Auto-Run Safe Recon OFF: each command asks for confirmation first."
+                    }
+                },
+                onStartAutoChain = { target ->
+                    scope.launch {
+                        TermuxBridge.runAutonomousReconChain(
+                            context = context,
+                            target = target,
+                            program = program,
+                            store = store,
+                            allowPortScan = false,
+                            maxSteps = 5,
+                        )
+                    }
+                },
+                onStopAutoChain = { TermuxBridge.stopActiveChain() },
+                onClearOutputLog = { TermuxBridge.clearExecutionLog() },
                 onRunHttpCheck = { target ->
                     scope.launch {
                         statusMessage = "Running safe read-only HTTP/TLS check..."
@@ -216,8 +293,32 @@ fun BugBountyScreen(onBack: () -> Unit) {
                 onPrepareCommand = { cmd ->
                     when (val verdict = ScopeProtectionEngine.validateCommand(cmd, program)) {
                         is ScopeVerdict.Blocked -> statusMessage = "BLOCKED: ${verdict.reason}"
-                        is ScopeVerdict.Allowed -> pendingRun = PendingTermuxRun(cmd, verdict.reason)
-                        is ScopeVerdict.NeedsConfirmation -> pendingRun = PendingTermuxRun(cmd, verdict.reason)
+                        is ScopeVerdict.Allowed, is ScopeVerdict.NeedsConfirmation -> {
+                            if (autoRunEnabled) {
+                                scope.launch {
+                                    statusMessage = "Running in Termux & waiting for real output..."
+                                    val (dispatch, reply) = TermuxBridge.executeAndReadOutput(
+                                        context = context,
+                                        rawCommand = cmd,
+                                        program = program,
+                                        rateLimiter = store.rateLimiter,
+                                        userConfirmed = false,
+                                    )
+                                    statusMessage = when (dispatch) {
+                                        is TermuxDispatchResult.Blocked -> "BLOCKED: ${dispatch.reason}"
+                                        is TermuxDispatchResult.Unavailable -> "${dispatch.reason} ${dispatch.setupSteps}"
+                                        is TermuxDispatchResult.Sent -> reply?.compactSummary(400) ?: dispatch.message
+                                    }
+                                }
+                            } else {
+                                val reason = when (verdict) {
+                                    is ScopeVerdict.Allowed -> verdict.reason
+                                    is ScopeVerdict.NeedsConfirmation -> verdict.reason
+                                    else -> ""
+                                }
+                                pendingRun = PendingTermuxRun(cmd, reason)
+                            }
+                        }
                     }
                 },
             )
@@ -253,19 +354,37 @@ fun BugBountyScreen(onBack: () -> Unit) {
             onDismiss = { pendingRun = null },
             onConfirm = { bg ->
                 pendingRun = null
-                statusMessage = when (
-                    val res = TermuxBridge.dispatchAuthorizedCommand(
-                        context = context,
-                        rawCommand = runReq.command,
-                        program = program,
-                        rateLimiter = store.rateLimiter,
-                        userConfirmed = true,
-                        runInBackground = bg,
-                    )
-                ) {
-                    is TermuxDispatchResult.Sent -> res.message
-                    is TermuxDispatchResult.Blocked -> "BLOCKED: ${res.reason}"
-                    is TermuxDispatchResult.Unavailable -> "${res.reason} ${res.setupSteps}"
+                if (bg) {
+                    scope.launch {
+                        statusMessage = "Running in Termux & waiting for real output..."
+                        val (dispatch, reply) = TermuxBridge.executeAndReadOutput(
+                            context = context,
+                            rawCommand = runReq.command,
+                            program = program,
+                            rateLimiter = store.rateLimiter,
+                            userConfirmed = true,
+                        )
+                        statusMessage = when (dispatch) {
+                            is TermuxDispatchResult.Sent -> reply?.compactSummary(400) ?: dispatch.message
+                            is TermuxDispatchResult.Blocked -> "BLOCKED: ${dispatch.reason}"
+                            is TermuxDispatchResult.Unavailable -> "${dispatch.reason} ${dispatch.setupSteps}"
+                        }
+                    }
+                } else {
+                    statusMessage = when (
+                        val res = TermuxBridge.dispatchAuthorizedCommand(
+                            context = context,
+                            rawCommand = runReq.command,
+                            program = program,
+                            rateLimiter = store.rateLimiter,
+                            userConfirmed = true,
+                            runInBackground = false,
+                        )
+                    ) {
+                        is TermuxDispatchResult.Sent -> res.message
+                        is TermuxDispatchResult.Blocked -> "BLOCKED: ${res.reason}"
+                        is TermuxDispatchResult.Unavailable -> "${res.reason} ${res.setupSteps}"
+                    }
                 }
             },
         )

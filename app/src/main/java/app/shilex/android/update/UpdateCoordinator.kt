@@ -36,6 +36,7 @@ data class UpdateUiState(
     val progressPct: Int = 0,
     val message: String = "",
     val popupVisible: Boolean = false,
+    val certMismatch: Boolean = false,
 ) {
     val hasUpdateBadge: Boolean
         get() = phase == UpdatePhase.Available ||
@@ -205,10 +206,13 @@ object UpdateCoordinator {
                         if (!isActive || _state.value.phase != UpdatePhase.Downloading) {
                             return@onFailure
                         }
+                        val isCertMismatch = (err as? AppUpdater.UpdateIncompatibleException)?.certMismatch == true
                         _state.update {
                             it.copy(
                                 phase = UpdatePhase.Error,
                                 message = err.message ?: "Download failed.",
+                                downloadedApk = null,
+                                certMismatch = isCertMismatch,
                             )
                         }
                     }
@@ -312,6 +316,7 @@ object UpdateCoordinator {
                         phase = UpdatePhase.Error,
                         message = res.message,
                         downloadedApk = if (res.incompatible) null else it.downloadedApk,
+                        certMismatch = res.certMismatch,
                     )
                 }
             }
@@ -337,6 +342,7 @@ object UpdateCoordinator {
                 progressPct = 0,
                 message = "Checking for updates…",
                 popupVisible = showPopupAlways || it.popupVisible,
+                certMismatch = false,
             )
         }
         scope.launch {
@@ -362,15 +368,36 @@ object UpdateCoordinator {
                     }
                 }
                 is AppUpdater.CheckResult.Available -> {
-                    _state.update {
-                        it.copy(
-                            phase = UpdatePhase.Available,
-                            currentVersionName = result.currentName,
-                            currentVersionCode = result.currentCode,
-                            release = result.release,
-                            message = result.release.releaseNotes.ifBlank { "A newer version of JARVIS is ready to install." },
-                            popupVisible = true,
-                        )
+                    val mismatch = AppUpdater.checkManifestCertCompatibility(
+                        installedCerts = AppUpdater.installedCertSha256Set(appCtx),
+                        manifestCertSha256 = result.release.signingCertSha256,
+                    )
+                    if (mismatch != null) {
+                        _state.update {
+                            it.copy(
+                                phase = UpdatePhase.Error,
+                                currentVersionName = result.currentName,
+                                currentVersionCode = result.currentCode,
+                                release = result.release,
+                                downloadedApk = null,
+                                progressPct = 0,
+                                message = mismatch,
+                                popupVisible = true,
+                                certMismatch = true,
+                            )
+                        }
+                    } else {
+                        _state.update {
+                            it.copy(
+                                phase = UpdatePhase.Available,
+                                currentVersionName = result.currentName,
+                                currentVersionCode = result.currentCode,
+                                release = result.release,
+                                message = result.release.releaseNotes.ifBlank { "A newer version of JARVIS is ready to install." },
+                                popupVisible = true,
+                                certMismatch = false,
+                            )
+                        }
                     }
                 }
                 is AppUpdater.CheckResult.Error -> {

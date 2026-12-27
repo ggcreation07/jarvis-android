@@ -31,6 +31,11 @@ on:
         required: false
         default: true
         type: boolean
+      allow_cert_change:
+        description: "Allow publishing with a different signing certificate than the previous release (breaks OTA for existing installs)"
+        required: false
+        default: false
+        type: boolean
   push:
     branches:
       - main
@@ -72,26 +77,53 @@ jobs:
         run: ./gradlew testDebugUnitTest --no-daemon
 
       - name: Prepare signing keystore
+        id: sign
         env:
           KEYSTORE_B64: ${{ secrets.SHILEX_KEYSTORE_BASE64 }}
           KEYSTORE_PW: ${{ secrets.SHILEX_KEYSTORE_PASSWORD }}
+          BUILD_TYPE: ${{ inputs.build_type || 'release' }}
         run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -z "$KEYSTORE_PW" ]; then
+            echo "::error::SHILEX_KEYSTORE_BASE64 is set without SHILEX_KEYSTORE_PASSWORD. Refusing to fall back to a different keystore."
+            exit 1
+          fi
+          if [ -n "$KEYSTORE_B64" ] && [ "$BUILD_TYPE" = "debug" ]; then
+            echo "::error::SHILEX_KEYSTORE_BASE64 is configured for release signing, but build_type is 'debug' (which uses debugConfig). Run a 'release' build so the signing certificate stays identical."
+            exit 1
+          fi
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PW" ]; then
             echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
-            echo "SHILEX_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
-          elif [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
-            if [ -n "$KEYSTORE_B64" ] && [ -z "$KEYSTORE_PW" ]; then
-              echo "::warning::SHILEX_KEYSTORE_BASE64 is set without SHILEX_KEYSTORE_PASSWORD; falling back to repository debug.keystore.base64."
-            fi
+            ACTIVE_KS="$RUNNER_TEMP/release.keystore"
+            ACTIVE_PW="$KEYSTORE_PW"
+            ACTIVE_ALIAS="jarvis"
+            echo "SHILEX_KEYSTORE=$ACTIVE_KS" >> "$GITHUB_ENV"
+            echo "::notice::Using SHILEX_KEYSTORE_BASE64 secret (alias 'jarvis') for release APK signing."
+          elif [ -f debug.keystore ]; then
+            ACTIVE_KS="debug.keystore"
+            ACTIVE_PW="android"
+            ACTIVE_ALIAS="androiddebugkey"
+            echo "::notice::Using committed debug.keystore for consistent APK signing."
+          elif [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
-            echo "::notice::Using repository debug.keystore.base64 for consistent release APK signing."
+            ACTIVE_KS="debug.keystore"
+            ACTIVE_PW="android"
+            ACTIVE_ALIAS="androiddebugkey"
+            echo "::notice::Using repository debug.keystore.base64 for consistent APK signing."
           else
-            if [ -f debug.keystore ]; then
-              echo "::notice::Using committed debug.keystore for consistent APK signing."
-            else
-              echo "::warning::No SHILEX_KEYSTORE_BASE64 or debug.keystore.base64 found; falling back to default Android debug keystore."
-            fi
+            echo "::error::No persistent signing keystore found (neither SHILEX_KEYSTORE_BASE64 nor debug.keystore.base64). Refusing to sign with a random runner debug keystore that would break future updates."
+            exit 1
           fi
+          if [ ! -s "$ACTIVE_KS" ]; then
+            echo "::error::Signing keystore file '$ACTIVE_KS' is empty or invalid."
+            exit 1
+          fi
+          ACTIVE_CERT=$(keytool -list -v -keystore "$ACTIVE_KS" -storepass "$ACTIVE_PW" -alias "$ACTIVE_ALIAS" 2>/dev/null | awk -F'SHA256: ' '/SHA256:/{print $2; exit}' | tr -d ':' | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+          if [ "${#ACTIVE_CERT}" -ne 64 ]; then
+            echo "::error::Failed to read SHA-256 fingerprint for alias '$ACTIVE_ALIAS' from keystore '$ACTIVE_KS'. Check keystore integrity/password."
+            exit 1
+          fi
+          echo "active_cert=$ACTIVE_CERT" >> "$GITHUB_OUTPUT"
+          echo "::notice::Active signing cert SHA-256: $ACTIVE_CERT"
 
       - name: Compute release version & latest.json endpoint
         id: ver
@@ -137,7 +169,7 @@ jobs:
               except Exception:
                   pass
               # 2) Fallback: GitHub Releases API (handles missing/stale latest.json)
-              if code <= 0:
+              if code <= 0 or not cert:
                   try:
                       hdrs = {"User-Agent": "jarvis-ci", "Accept": "application/vnd.github+json"}
                       if gh_token:
@@ -150,9 +182,16 @@ jobs:
                           rel = json.loads(r.read().decode("utf-8"))
                           tag = str(rel.get("tag_name") or "")
                           body = str(rel.get("body") or "")
-                          m = re.search(r"versionCode[`\":=\s]*(\d+)", body, re.I) or re.search(r"-b(\d+)", tag)
-                          if m:
-                              code = int(m.group(1))
+                          if code <= 0:
+                              m = re.search(r"versionCode[`\":=\s]*(\d+)", body, re.I) or re.search(r"-b(\d+)", tag)
+                              if m:
+                                  code = int(m.group(1))
+                          if not cert:
+                              cm = re.search(r"Signing Cert SHA-256[:\s`]*([0-9a-fA-F:]{64,95})", body, re.I)
+                              if cm:
+                                  cand = cm.group(1).replace(":", "").lower()
+                                  if len(cand) == 64:
+                                      cert = cand
                   except Exception:
                       pass
           print(f"{code}|{cert}")
@@ -160,6 +199,16 @@ jobs:
           PREV_CODE=$(echo "$PREV_INFO" | cut -d'|' -f1 | tr -dc '0-9')
           PREV_CERT=$(echo "$PREV_INFO" | cut -d'|' -f2 | tr -dc '0-9a-f')
           PREV_CODE=${PREV_CODE:-0}
+          ACTIVE_CERT="${{ steps.sign.outputs.active_cert }}"
+          ALLOW_CERT_CHANGE="${{ inputs.allow_cert_change == true }}"
+          if [ -n "$PREV_CERT" ] && [ -n "$ACTIVE_CERT" ] && [ "${PREV_CERT,,}" != "${ACTIVE_CERT,,}" ]; then
+            if [ "$ALLOW_CERT_CHANGE" = "true" ]; then
+              echo "::warning::allow_cert_change=true: switching signing cert from $PREV_CERT to $ACTIVE_CERT. Existing installs must uninstall once."
+            else
+              echo "::error::Signing certificate mismatch! Previous release used '$PREV_CERT' but this build is configured with '$ACTIVE_CERT'. Refusing to build/publish an APK that breaks OTA updates. Fix your keystore secret or debug.keystore.base64 (or explicitly dispatch with allow_cert_change=true for an intentional one-time migration)."
+              exit 1
+            fi
+          fi
           if [ "$PREV_CODE" -ge "$VER_CODE" ]; then
             VER_CODE=$((PREV_CODE + 1))
           fi
@@ -232,8 +281,14 @@ jobs:
             exit 1
           fi
           PREV_CERT="${{ steps.ver.outputs.prev_cert }}"
+          ALLOW_CERT_CHANGE="${{ inputs.allow_cert_change == true }}"
           if [ -n "$PREV_CERT" ] && [ "${PREV_CERT,,}" != "${SIGNER_SHA256,,}" ]; then
-            echo "::warning::Signing certificate changed from previous release ($PREV_CERT -> $SIGNER_SHA256). Existing installs must be uninstalled once before upgrading."
+            if [ "$ALLOW_CERT_CHANGE" = "true" ]; then
+              echo "::warning::Signing certificate intentionally changed ($PREV_CERT -> $SIGNER_SHA256)."
+            else
+              echo "::error::Built APK signing cert ($SIGNER_SHA256) does not match previous release ($PREV_CERT). Refusing to publish incompatible release."
+              exit 1
+            fi
           fi
 
           python3 -c '

@@ -11,6 +11,8 @@ import app.shilex.android.bugbounty.ScopeProtectionEngine
 import app.shilex.android.bugbounty.ScopeVerdict
 import app.shilex.android.bugbounty.SecretRedactor
 import app.shilex.android.bugbounty.TermuxBridge
+import app.shilex.android.bugbounty.TermuxConnectionState
+import app.shilex.android.bugbounty.TermuxDispatchResult
 import org.json.JSONObject
 
 /**
@@ -31,6 +33,8 @@ object BugBountyTools {
         ManageFinding,
         PrepareReport,
         TermuxStatus,
+        TermuxRun,
+        TermuxAutoChain,
     )
 
     private object OpenProfile : PhoneTool {
@@ -349,18 +353,126 @@ object BugBountyTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Checks whether Termux is installed, RUN_COMMAND permission is granted, and lists supported safe recon tools with install instructions.",
+            "Checks whether Termux is installed, RunCommandService is available, RUN_COMMAND permission is granted, live round-trip connection state, auto-run setting, and detected tools with install instructions.",
+            Schema.boolean("test_connection", "If true, sends a real read-only probe to Termux to verify connection and discover installed tools."),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
+            TermuxBridge.loadPreferences(host.context)
+            val testConn = args.optBoolean("test_connection", false)
+            val probeNote = if (testConn) {
+                when (val r = TermuxBridge.testConnectionAndDiscoverTools(host.context)) {
+                    is TermuxDispatchResult.Sent -> "${r.message} "
+                    is TermuxDispatchResult.Unavailable -> "${r.reason} ${r.setupSteps} "
+                    is TermuxDispatchResult.Blocked -> "${r.reason} "
+                }
+            } else {
+                ""
+            }
             val status = TermuxBridge.environmentStatus(host.context)
+            val connText = when (val c = status.connectionState) {
+                TermuxConnectionState.NotChecked -> "Not checked yet"
+                TermuxConnectionState.TermuxNotInstalled -> "Termux not installed"
+                TermuxConnectionState.ServiceUnavailable -> "RunCommandService missing (install Termux from F-Droid/GitHub)"
+                TermuxConnectionState.PermissionRequired -> "RUN_COMMAND permission required"
+                TermuxConnectionState.Checking -> "Checking..."
+                is TermuxConnectionState.Connected -> "Connected (${c.detectedCount} tool(s) detected)"
+                is TermuxConnectionState.Error -> "Error: ${c.reason} (${c.setupHint})"
+            }
             val installedList = status.tools.filter { it.installed }.map { it.binary }
             val missing = status.tools.filterNot { it.installed }.take(5).joinToString("; ") { "${it.binary}: ${it.installHint}" }
             return Results.done(
-                "Termux installed=${status.termuxInstalled}, RUN_COMMAND permission=${status.runCommandPermissionGranted}. " +
-                    "Detected tools: ${installedList.joinToString(", ").ifEmpty { "none detected yet — tap Discover Tools in dashboard" }}. " +
-                    "Install hints: $missing. Note: ${status.externalAppsNote}",
+                "${probeNote}Termux installed=${status.termuxInstalled}, service=${status.runCommandServiceAvailable}, " +
+                    "RUN_COMMAND permission=${status.runCommandPermissionGranted}, connection=$connText, " +
+                    "autoRunSafeRecon=${status.autoRunEnabled}. " +
+                    "Detected tools: ${installedList.joinToString(", ").ifEmpty { "none detected yet — tap Test & Discover in dashboard" }}. " +
+                    "Missing hints: $missing. Setup: ${TermuxBridge.SETUP_COMMAND}",
             )
+        }
+    }
+
+    private object TermuxRun : PhoneTool {
+        override val name = "bugbounty_termux_run"
+
+        override fun declaration() = Schema.function(
+            name,
+            "Runs a single scope-validated, safe read-only Termux command in background, WAITS for the real stdout/stderr/exitCode reply from Termux, and returns the redacted output so you can read it and decide the next safe command. Requires Auto-Run Safe Recon enabled in the Bug Bounty dashboard.",
+            Schema.string("command", "Safe allowlisted Termux command (dig, whois, curl -I, openssl s_client, nslookup, host, jq, subfinder -rl, httpx -rl, nmap -sV -T2).", required = true),
+        )
+
+        override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
+            TermuxBridge.loadPreferences(host.context)
+            val cmd = args.text("command").trim()
+            if (cmd.isEmpty()) return Results.failed("empty_command", "Provide a safe Termux command to run.")
+            if (!TermuxBridge.autoRunEnabled.value) {
+                BugBountyNavigator.openDashboard()
+                return Results.failed(
+                    "autorun_disabled",
+                    "Turn on 'Auto-Run Safe Recon' in the Bug Bounty dashboard so JARVIS can run safe commands automatically and read Termux output.",
+                )
+            }
+            val store = BugBountyStore.get(host.context)
+            val program = store.selectedProgram()
+                ?: return Results.failed("no_program", "Select or import a bug bounty program policy first.")
+            val (dispatch, reply) = TermuxBridge.executeAndReadOutput(
+                context = host.context,
+                rawCommand = cmd,
+                program = program,
+                rateLimiter = store.rateLimiter,
+                userConfirmed = false,
+            )
+            return when (dispatch) {
+                is TermuxDispatchResult.Blocked -> Results.failed(dispatch.code, dispatch.reason)
+                is TermuxDispatchResult.Unavailable -> Results.failed("termux_unavailable", "${dispatch.reason} ${dispatch.setupSteps}")
+                is TermuxDispatchResult.Sent -> {
+                    val out = reply?.compactSummary(1800) ?: "No reply received from Termux."
+                    Results.done("Termux ran `$cmd`.\n$out")
+                }
+            }
+        }
+    }
+
+    private object TermuxAutoChain : PhoneTool {
+        override val name = "bugbounty_termux_auto_chain"
+
+        override fun declaration() = Schema.function(
+            name,
+            "Runs a multi-step output-driven safe recon chain in Termux on an in-scope target (DNS -> HTTP headers -> TLS -> WHOIS -> in-scope subdomains/tech if installed). Reads real output after every step and chooses the next safe command automatically.",
+            Schema.string("target", "Approved in-scope domain or HTTPS URL.", required = true),
+            Schema.boolean("allow_port_scan", "Include gentle nmap -sV -T2 step if installed."),
+            Schema.integer("max_steps", "Maximum number of chained steps (1 to 6)."),
+        )
+
+        override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
+            TermuxBridge.loadPreferences(host.context)
+            if (!TermuxBridge.autoRunEnabled.value) {
+                BugBountyNavigator.openDashboard()
+                return Results.failed(
+                    "autorun_disabled",
+                    "Enable 'Auto-Run Safe Recon' in the Bug Bounty dashboard first.",
+                )
+            }
+            val target = args.text("target")
+            val store = BugBountyStore.get(host.context)
+            val program = store.selectedProgram()
+                ?: return Results.failed("no_program", "Select or import a bug bounty program policy first.")
+            val allowPorts = args.optBoolean("allow_port_scan", false)
+            val maxSteps = args.optInt("max_steps", 4).coerceIn(1, 6)
+            val results = TermuxBridge.runAutonomousReconChain(
+                context = host.context,
+                target = target,
+                program = program,
+                store = store,
+                allowPortScan = allowPorts,
+                maxSteps = maxSteps,
+            )
+            if (results.isEmpty()) {
+                return Results.failed("chain_stopped", TermuxBridge.chainStatus.value.ifBlank { "Auto-chain could not run." })
+            }
+            val summary = results.mapIndexed { idx, (step, res) ->
+                "Step ${idx + 1} (${step.kind}: `${step.command}`)\n${res.compactSummary(500)}"
+            }.joinToString("\n---\n")
+            return Results.done("Completed ${results.size} real Termux recon step(s) on $target:\n$summary")
         }
     }
 }

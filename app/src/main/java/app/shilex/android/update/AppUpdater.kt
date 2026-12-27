@@ -71,8 +71,18 @@ object AppUpdater {
         /** Fallback ACTION_VIEW package installer prompt launched. */
         data object Launched : InstallResult()
         data object NeedsUnknownSourcesPermission : InstallResult()
-        data class Error(val message: String, val incompatible: Boolean = false) : InstallResult()
+        data class Error(
+            val message: String,
+            val incompatible: Boolean = false,
+            val certMismatch: Boolean = false,
+        ) : InstallResult()
     }
+
+    /** Raised when an update cannot install over the currently installed app (e.g. different signing key). */
+    class UpdateIncompatibleException(
+        message: String,
+        val certMismatch: Boolean = false,
+    ) : IllegalStateException(message)
 
     private val http: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -279,6 +289,37 @@ object AppUpdater {
         return remote.versionCode > 0L && remote.versionCode > currentCode
     }
 
+    internal fun shortCert(sha256: String): String =
+        sha256.replace(":", "").trim().uppercase().take(8)
+
+    /** Checks the manifest's `signingCertSha256` against the installed app before downloading a huge APK. */
+    internal fun checkManifestCertCompatibility(
+        installedCerts: Set<String>,
+        manifestCertSha256: String?,
+    ): String? {
+        val cleanExpected = manifestCertSha256?.replace(":", "")?.lowercase()?.takeIf { it.length == 64 }
+            ?: return null
+        if (installedCerts.isEmpty() || cleanExpected in installedCerts) return null
+        val installedShort = installedCerts.joinToString("/") { shortCert(it) }
+        val updateShort = shortCert(cleanExpected)
+        return "Signing key mismatch (installed: $installedShort, update: $updateShort). " +
+            "Android only allows in-place updates from the same key. " +
+            "Uninstall this old build once and install the new release APK; all future updates will work automatically."
+    }
+
+    /** Converts a GitHub Releases asset download URL into its release page URL. */
+    internal fun releasePageUrlFromApkUrl(apkUrl: String): String? {
+        val trimmed = apkUrl.trim()
+        if (!trimmed.startsWith("https://", ignoreCase = true)) return null
+        val match = GITHUB_DOWNLOAD_URL_REGEX.find(trimmed)
+        if (match != null) {
+            val repo = match.groupValues[1]
+            val tag = match.groupValues[2]
+            return "https://github.com/$repo/releases/tag/$tag"
+        }
+        return trimmed.takeIf { it.startsWith("https://github.com/", ignoreCase = true) }
+    }
+
     /**
      * Pure certificate compatibility validation used both in production verification and JVM unit tests.
      * Returns null when compatible, or a user-facing compatibility error message when mismatched.
@@ -303,13 +344,24 @@ object AppUpdater {
         }
         val cleanExpected = expectedManifestCertSha256?.replace(":", "")?.lowercase()?.takeIf { it.length == 64 }
         if (cleanExpected != null && apkCerts.isNotEmpty() && cleanExpected !in apkCerts) {
-            return "Update compatibility error: APK signing certificate does not match release manifest."
+            val apkShort = apkCerts.joinToString("/") { shortCert(it) }
+            return "Update compatibility error: APK signing certificate ($apkShort) does not match release manifest (${shortCert(cleanExpected)})."
         }
         if (installedCerts.isNotEmpty() && apkCerts.isNotEmpty() && installedCerts.intersect(apkCerts).isEmpty()) {
-            return "Update compatibility error: new APK is signed with a different certificate than the installed app."
+            val installedShort = installedCerts.joinToString("/") { shortCert(it) }
+            val apkShort = apkCerts.joinToString("/") { shortCert(it) }
+            return "Signing key mismatch (installed: $installedShort, update: $apkShort). " +
+                "Android only allows in-place updates from the same key. " +
+                "Uninstall this old build once and install the new release APK; all future updates will work automatically."
         }
         return null
     }
+
+    fun installedCertSha256Set(context: Context): Set<String> =
+        getPackageInfoCompat(context, signingPackageFlags())?.let(::extractCertSha256Set).orEmpty()
+
+    fun installedCertShortLabel(context: Context): String? =
+        installedCertSha256Set(context).firstOrNull()?.let(::shortCert)
 
     suspend fun checkForUpdate(
         context: Context,
@@ -383,6 +435,10 @@ object AppUpdater {
         }
         try {
             coroutineContext.ensureActive()
+            // Fail fast before wasting data downloading an APK signed with a different key.
+            checkManifestCertCompatibility(installedCertSha256Set(context), release.signingCertSha256)?.let { mismatch ->
+                throw UpdateIncompatibleException(mismatch, certMismatch = true)
+            }
             require(Network.online(context)) { "No internet connection." }
             require(release.apkUrl.startsWith("https://", ignoreCase = true)) {
                 "APK download URL must use HTTPS"
@@ -451,7 +507,11 @@ object AppUpdater {
 
             verifyDownloadedApkCompatibility(context, finalFile, release)?.let { compatErr ->
                 finalFile.delete()
-                error(compatErr)
+                throw UpdateIncompatibleException(
+                    compatErr,
+                    certMismatch = compatErr.contains("signing key mismatch", ignoreCase = true) ||
+                        compatErr.contains("certificate", ignoreCase = true),
+                )
             }
 
             coroutineContext.ensureActive()
@@ -531,6 +591,25 @@ object AppUpdater {
             true
         }
 
+    fun openAppInfoSettings(context: Context): Boolean = runCatching {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${context.packageName}"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
+
+    fun openReleasePage(context: Context, apkUrl: String): Boolean {
+        val targetUrl = releasePageUrlFromApkUrl(apkUrl) ?: return false
+        return runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
     /**
      * Verifies compatibility, checks install permission, and commits an official Android
      * [PackageInstaller] session (falling back to [FileProvider] ACTION_VIEW only if session setup fails).
@@ -544,7 +623,12 @@ object AppUpdater {
             return InstallResult.Error("Downloaded APK file missing.")
         }
         verifyDownloadedApkCompatibility(context, apkFile, release)?.let { compatErr ->
-            return InstallResult.Error(compatErr, incompatible = true)
+            return InstallResult.Error(
+                message = compatErr,
+                incompatible = true,
+                certMismatch = compatErr.contains("signing key mismatch", ignoreCase = true) ||
+                    compatErr.contains("certificate", ignoreCase = true),
+            )
         }
         if (!canInstallPackages(context)) {
             return InstallResult.NeedsUnknownSourcesPermission
@@ -676,6 +760,7 @@ object AppUpdater {
 
     private val VERSION_NAME_REGEX = Regex("""(\d+\.\d+(?:\.\d+)?)""")
     private val VERSION_CODE_REGEX = Regex("""(?:versionCode\s*[`":=]?\s*(\d+)|[+-]b(\d+)|\+(\d+))""", RegexOption.IGNORE_CASE)
+    private val GITHUB_DOWNLOAD_URL_REGEX = Regex("""^https://github\.com/([^/]+/[^/]+)/releases/download/([^/]+)/""", RegexOption.IGNORE_CASE)
     private val SHA256_REGEX = Regex("""[0-9a-fA-F]{64}""")
     private val SHA256_FIND_REGEX = Regex("""([0-9a-fA-F]{64})""")
 }

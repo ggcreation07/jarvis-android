@@ -67,6 +67,9 @@
         <package android:name="com.sec.android.app.clockpackage" />
         <package android:name="com.termux" />
         <intent>
+            <action android:name="com.termux.RUN_COMMAND" />
+        </intent>
+        <intent>
             <action android:name="android.intent.action.SET_ALARM" />
         </intent>
         <intent>

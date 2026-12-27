@@ -376,7 +376,7 @@ object ScopeProtectionEngine {
         return found.distinct()
     }
 
-    private fun tokenize(cmd: String): List<String> {
+    internal fun tokenize(cmd: String): List<String> {
         val result = mutableListOf<String>()
         val buf = StringBuilder()
         var quote: Char? = null

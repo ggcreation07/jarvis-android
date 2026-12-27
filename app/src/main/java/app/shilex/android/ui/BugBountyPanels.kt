@@ -26,6 +26,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,7 +48,9 @@ import app.shilex.android.bugbounty.FindingStatus
 import app.shilex.android.bugbounty.ScopeProtectionEngine
 import app.shilex.android.bugbounty.ScopeVerdict
 import app.shilex.android.bugbounty.TermuxBridge
+import app.shilex.android.bugbounty.TermuxConnectionState
 import app.shilex.android.bugbounty.TermuxEnvironmentStatus
+import app.shilex.android.bugbounty.TermuxExecutionResult
 
 internal fun copyToClipboard(context: Context, label: String, text: String) {
     val mgr = context.getSystemService(ClipboardManager::class.java) ?: return
@@ -181,8 +184,19 @@ internal fun TermuxToolsCard(
     context: Context,
     program: BugBountyProgram?,
     termuxStatus: TermuxEnvironmentStatus,
+    executionLog: List<TermuxExecutionResult>,
+    chainRunning: Boolean,
+    chainStatus: String,
     statusMessage: String,
-    onDiscoverTools: () -> Unit,
+    onRequestPermission: () -> Unit,
+    onOpenAppInfo: () -> Unit,
+    onOpenTermux: () -> Unit,
+    onCopySetup: () -> Unit,
+    onTestAndDiscover: () -> Unit,
+    onToggleAutoRun: (Boolean) -> Unit,
+    onStartAutoChain: (String) -> Unit,
+    onStopAutoChain: () -> Unit,
+    onClearOutputLog: () -> Unit,
     onRunHttpCheck: (String) -> Unit,
     onAnalyzePasted: (String, String) -> Unit,
     onPrepareCommand: (String) -> Unit,
@@ -193,28 +207,114 @@ internal fun TermuxToolsCard(
     var customCmd by remember { mutableStateOf("") }
     var pastedResponse by remember { mutableStateOf("") }
 
-    Section("Termux Tools & Safe Recon") {
-        InfoRow(
-            "Termux Status",
-            buildString {
-                append(if (termuxStatus.termuxInstalled) "Installed" else "Not installed")
-                append(" · RUN_COMMAND: ")
-                append(if (termuxStatus.runCommandPermissionGranted) "Allowed" else "Permission needed")
-            },
+    val (connLabel, connColor) = when (val c = termuxStatus.connectionState) {
+        TermuxConnectionState.NotChecked -> "Not tested" to Muted
+        TermuxConnectionState.TermuxNotInstalled -> "Termux missing" to MaterialTheme.colorScheme.error
+        TermuxConnectionState.ServiceUnavailable -> "Old/stub Termux" to MaterialTheme.colorScheme.error
+        TermuxConnectionState.PermissionRequired -> "Permission needed" to Warning
+        TermuxConnectionState.Checking -> "Testing..." to Accent
+        is TermuxConnectionState.Connected -> "Connected (${c.detectedCount} tools)" to Accent
+        is TermuxConnectionState.Error -> "Error" to MaterialTheme.colorScheme.error
+    }
+
+    Section("Termux Connection & Safe Recon") {
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            TextButton(
-                onClick = onDiscoverTools,
+            Column(Modifier.weight(1f)) {
+                Text("Termux Link", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    buildString {
+                        append(if (termuxStatus.termuxInstalled) "App OK" else "App missing")
+                        append(" · Service ")
+                        append(if (termuxStatus.runCommandServiceAvailable) "OK" else "missing")
+                        append(" · Perm ")
+                        append(if (termuxStatus.runCommandPermissionGranted) "OK" else "needed")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Muted,
+                )
+            }
+            Pill(connLabel, connColor)
+        }
+        (termuxStatus.connectionState as? TermuxConnectionState.Error)?.let { err ->
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+                    .background(MaterialTheme.colorScheme.error.copy(alpha = 0.1f), RoundedCornerShape(10.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(err.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                if (err.setupHint.isNotBlank()) {
+                    Text(err.setupHint, style = MaterialTheme.typography.bodySmall, color = Muted)
+                }
+            }
+        }
+        FlowRow(
+            Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (termuxStatus.termuxInstalled && !termuxStatus.runCommandPermissionGranted) {
+                Button(
+                    onClick = onRequestPermission,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("grant_termux_permission_button"),
+                ) { Text("Grant Permission") }
+                OutlinedButton(
+                    onClick = onOpenAppInfo,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("open_termux_app_info_button"),
+                ) { Text("App Settings") }
+            }
+            Button(
+                onClick = onTestAndDiscover,
                 modifier = Modifier.heightIn(min = 48.dp).testTag("discover_termux_tools_button"),
-            ) { Text("Discover") }
+            ) { Text("Test & Discover") }
+            OutlinedButton(
+                onClick = onCopySetup,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("copy_termux_setup_button"),
+            ) { Text("Copy Setup Cmd") }
+            if (termuxStatus.termuxInstalled) {
+                OutlinedButton(
+                    onClick = onOpenTermux,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("open_termux_app_button"),
+                ) { Text("Open Termux") }
+            }
         }
         Text(
-            termuxStatus.externalAppsNote,
+            "One-time setup in Termux (tap Copy Setup Cmd → paste in Termux):\n${TermuxBridge.SETUP_COMMAND}",
             style = MaterialTheme.typography.bodySmall,
+            fontFamily = FontFamily.Monospace,
             color = Muted,
-            modifier = Modifier.padding(bottom = 6.dp),
+            modifier = Modifier.padding(bottom = 8.dp),
         )
+
+        HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant)
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Auto-Run Safe Recon", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "When ON, JARVIS runs safe read-only in-scope commands in background, reads real Termux output, and runs the next step automatically. Destructive/out-of-scope commands stay blocked.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Muted,
+                )
+            }
+            Switch(
+                checked = termuxStatus.autoRunEnabled,
+                onCheckedChange = onToggleAutoRun,
+                modifier = Modifier.testTag("termux_autorun_switch"),
+            )
+        }
+
         FlowRow(
-            Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            Modifier.fillMaxWidth().padding(vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -247,12 +347,23 @@ internal fun TermuxToolsCard(
         FlowRow(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Button(
+            if (chainRunning) {
+                Button(
+                    onClick = onStopAutoChain,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("stop_auto_chain_button"),
+                ) { Text("Stop Chain") }
+            } else {
+                Button(
+                    onClick = { onStartAutoChain(target) },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("start_auto_chain_button"),
+                ) { Text("Run Smart Auto-Chain") }
+            }
+            OutlinedButton(
                 onClick = { onRunHttpCheck(target) },
                 modifier = Modifier.heightIn(min = 48.dp).testTag("safe_http_check_button"),
-            ) { Text("In-App HTTP/TLS Check") }
+            ) { Text("In-App HTTP/TLS") }
             listOf("dns" to "DNS", "whois" to "WHOIS", "headers" to "curl -I", "tls" to "TLS", "subdomains" to "Subfinder", "tech" to "httpx", "ports" to "nmap -sV").forEach { (kind, label) ->
                 OutlinedButton(
                     onClick = {
@@ -265,6 +376,9 @@ internal fun TermuxToolsCard(
                     modifier = Modifier.heightIn(min = 48.dp).testTag("termux_template_$kind"),
                 ) { Text(label) }
             }
+        }
+        if (chainStatus.isNotBlank()) {
+            Text(chainStatus, style = MaterialTheme.typography.bodySmall, color = Accent, modifier = Modifier.padding(top = 6.dp))
         }
         OutlinedTextField(
             value = customCmd,
@@ -279,7 +393,7 @@ internal fun TermuxToolsCard(
             Button(
                 onClick = { onPrepareCommand(customCmd) },
                 modifier = Modifier.heightIn(min = 48.dp).testTag("validate_run_termux_button"),
-            ) { Text("Validate & Confirm Run") }
+            ) { Text(if (termuxStatus.autoRunEnabled) "Run & Read Output" else "Validate & Confirm Run") }
             TextButton(
                 onClick = { copyToClipboard(context, "Termux command", customCmd) },
                 modifier = Modifier.heightIn(min = 48.dp),
@@ -287,6 +401,39 @@ internal fun TermuxToolsCard(
         }
         if (statusMessage.isNotBlank()) {
             Text(statusMessage, style = MaterialTheme.typography.bodySmall, color = Accent, modifier = Modifier.padding(vertical = 4.dp))
+        }
+
+        if (executionLog.isNotEmpty()) {
+            HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Live Termux Output (${executionLog.size})", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                TextButton(onClick = onClearOutputLog, modifier = Modifier.heightIn(min = 48.dp)) { Text("Clear") }
+            }
+            executionLog.take(6).forEach { entry ->
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                        .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(10.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(entry.command, style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
+                        val badgeColor = when {
+                            entry.isSuccess -> Accent
+                            entry.timedOut || entry.isPluginFailure -> MaterialTheme.colorScheme.error
+                            else -> Warning
+                        }
+                        Pill(if (entry.timedOut) "timeout" else if (entry.isPluginFailure) "err ${entry.pluginErrCode}" else "exit ${entry.exitCode}", badgeColor)
+                    }
+                    Text(
+                        entry.compactSummary(700),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            }
         }
 
         HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
@@ -578,12 +725,18 @@ internal fun ConfirmTermuxDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(false) },
+                onClick = { onConfirm(true) },
                 modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_termux_run_button"),
-            ) { Text("Open & Run in Termux") }
+            ) { Text("Run & Read Output") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    onClick = { onConfirm(false) },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_termux_open_button"),
+                ) { Text("Open Termux") }
+                TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
+            }
         },
     )
 }

@@ -970,8 +970,10 @@ private fun AppUpdatesSection(context: Context, assistantName: String) {
     val statusText = remember(updateState) {
         when (updateState.phase) {
             app.shilex.android.update.UpdatePhase.Idle -> {
+                val keyTag = app.shilex.android.update.AppUpdater.installedCertShortLabel(context)
+                    ?.let { " · key $it" }.orEmpty()
                 "Installed: v${app.shilex.android.update.AppUpdater.currentVersionName(context)} " +
-                    "(build ${app.shilex.android.update.AppUpdater.currentVersionCode(context)}). Tap Check for newer APKs."
+                    "(build ${app.shilex.android.update.AppUpdater.currentVersionCode(context)}$keyTag). Tap Check for newer APKs."
             }
             app.shilex.android.update.UpdatePhase.Available -> {
                 val rel = updateState.release
@@ -991,6 +993,19 @@ private fun AppUpdatesSection(context: Context, assistantName: String) {
                     modifier = Modifier.heightIn(min = 48.dp).testTag("cancel_update_download_button"),
                     onClick = { app.shilex.android.update.UpdateCoordinator.cancelDownload(context) },
                 ) { Text("Cancel", color = MaterialTheme.colorScheme.error) }
+            }
+            updateState.certMismatch -> {
+                TextButton(
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("open_release_update_button"),
+                    onClick = {
+                        val url = updateState.release?.apkUrl
+                        if (!url.isNullOrBlank()) {
+                            app.shilex.android.update.AppUpdater.openReleasePage(context, url)
+                        } else {
+                            app.shilex.android.update.AppUpdater.openAppInfoSettings(context)
+                        }
+                    },
+                ) { Text("Get APK") }
             }
             actionLabel != null -> {
                 TextButton(

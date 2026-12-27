@@ -86,6 +86,8 @@ object Capabilities {
         Capability("bugbounty_manage_finding", "Manage bug bounty findings", Risk.Low),
         Capability("bugbounty_prepare_report", "Prepare bug report draft", Risk.Low),
         Capability("bugbounty_termux_status", "Check Termux tool status", Risk.Low),
+        Capability("bugbounty_termux_run", "Run safe Termux command & read output", Risk.Medium),
+        Capability("bugbounty_termux_auto_chain", "Run output-driven safe Termux recon chain", Risk.Medium),
     ).associateBy { it.tool }
 
     fun of(tool: String): Capability? = all[tool]

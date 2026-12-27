@@ -287,6 +287,15 @@ private fun Content(
             onUpdateClick = { UpdateCoordinator.triggerPrimaryAction(context) },
             onRetryCheck = { UpdateCoordinator.recheck(context, showPopup = true) },
             onCancelDownload = { UpdateCoordinator.cancelDownload(context) },
+            onOpenAppInfo = { app.shilex.android.update.AppUpdater.openAppInfoSettings(context) },
+            onOpenRelease = {
+                val url = updateState.release?.apkUrl
+                if (!url.isNullOrBlank()) {
+                    app.shilex.android.update.AppUpdater.openReleasePage(context, url)
+                } else {
+                    UpdateCoordinator.recheck(context, showPopup = true)
+                }
+            },
             onDismiss = { UpdateCoordinator.dismissPopup() },
         )
         if (bugBountyOpen) {

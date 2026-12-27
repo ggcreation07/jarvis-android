@@ -134,6 +134,8 @@ fun HomeUpdatePopup(
     onUpdateClick: () -> Unit,
     onRetryCheck: () -> Unit,
     onCancelDownload: () -> Unit,
+    onOpenAppInfo: () -> Unit = {},
+    onOpenRelease: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     BackHandler(enabled = updateState.popupVisible, onBack = onDismiss)
@@ -258,7 +260,7 @@ fun HomeUpdatePopup(
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
-                            maxLines = 5,
+                            maxLines = if (updateState.certMismatch) 8 else 5,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -325,6 +327,47 @@ fun HomeUpdatePopup(
                                     .testTag("update_popup_action_button"),
                             ) {
                                 Text(actionLabel, style = MaterialTheme.typography.titleSmall)
+                            }
+                        }
+                    } else if (updateState.phase == UpdatePhase.Error && updateState.certMismatch) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = onOpenAppInfo,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("update_popup_app_info_button"),
+                                ) {
+                                    Text("App Info", style = MaterialTheme.typography.titleSmall)
+                                }
+                                Button(
+                                    onClick = onOpenRelease,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1.2f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("update_popup_open_release_button"),
+                                ) {
+                                    Text("Get APK", style = MaterialTheme.typography.titleSmall)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = onDismiss,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("update_popup_later_button"),
+                            ) {
+                                Text("Later", style = MaterialTheme.typography.titleSmall)
                             }
                         }
                     } else if (updateState.phase == UpdatePhase.Error) {
