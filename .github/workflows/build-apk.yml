@@ -359,16 +359,15 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK artifact (raw .apk, no zip)
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
           path: ${{ steps.pkg.outputs.apk_path }}
-          archive: false
           retention-days: 30
           if-no-files-found: error
 
       - name: Publish APK & latest.json to GitHub Releases
         if: ${{ github.event_name != 'pull_request' }}
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.pkg.outputs.release_tag }}
           name: JARVIS v${{ steps.ver.outputs.version_name }} (build ${{ steps.ver.outputs.version_code }})
