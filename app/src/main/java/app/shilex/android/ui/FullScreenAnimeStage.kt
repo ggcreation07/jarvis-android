@@ -221,32 +221,34 @@ fun FullScreenAnimeStage(
                 ),
         )
 
-        // 2. Character viewport: default stomach/waist-up close-up, smoothly zooming out head-to-feet during movements.
+        // 2. Character viewport: default stomach/waist-up close-up, smoothly zooming out head-to-toe with grounded shadow.
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(top = 64.dp, bottom = 148.dp)
+                .padding(top = 56.dp, bottom = 144.dp)
                 .clipToBounds()
                 .clickable(remember { MutableInteractionSource() }, indication = null) {
                     onAvatarTap()
                 },
             contentAlignment = Alignment.BottomCenter,
         ) {
-            val fullHeight = minOf(maxHeight * 0.94f, maxWidth * 1.56f)
+            val fullHeight = minOf(maxHeight * 0.96f, maxWidth * 1.72f)
             val fullWidth = fullHeight / AnimeFullBodyRig.FULL_BODY_HEIGHT_RATIO
+            val footGapBottom = fullHeight * (1f - spec.fullBodyRig.footBottomY)
+            val shadowBaseBottom = (1.dp + footGapBottom).coerceAtLeast(0.dp)
 
-            // Perspective ground contact shadow tracking the character across the floor during full-body zoom-out.
+            // Ground contact oval shadow resting directly beneath the character's shoes (matching anime reference).
             if (camState.shadowAlpha > 0.02f) {
                 Canvas(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 8.dp)
-                        .size(width = fullWidth * 0.78f, height = 28.dp)
+                        .padding(bottom = shadowBaseBottom)
+                        .size(width = fullWidth * 0.72f, height = 26.dp)
                         .graphicsLayer {
-                            translationX = size.width * (camState.panXNorm * 1.45f / 0.78f)
+                            translationX = fullWidth.toPx() * camState.panXNorm * 1.45f
                         },
                 ) {
                     val sw = size.width * camState.shadowScale
@@ -254,12 +256,12 @@ fun FullScreenAnimeStage(
                     drawOval(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                Color.Black.copy(alpha = 0.50f * camState.shadowAlpha),
-                                spec.glowPrimary.copy(alpha = 0.16f * camState.shadowAlpha),
+                                Color.Black.copy(alpha = 0.44f * camState.shadowAlpha),
+                                Color.Black.copy(alpha = 0.16f * camState.shadowAlpha),
                                 Color.Transparent,
                             ),
                             center = Offset(size.width * 0.5f, size.height * 0.5f),
-                            radius = sw * 0.55f,
+                            radius = sw * 0.54f,
                         ),
                         topLeft = Offset((size.width - sw) * 0.5f, (size.height - sh) * 0.5f),
                         size = Size(sw, sh),
@@ -267,7 +269,7 @@ fun FullScreenAnimeStage(
                 }
             }
 
-            // Full-body articulated anime companion: stomach-up at rest, head-to-feet on zoom-out movement.
+            // Seamless illustrated full-body anime character: waist-up at rest, planted head-to-toe on zoom-out.
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -278,9 +280,9 @@ fun FullScreenAnimeStage(
                         scaleX = camState.zoom
                         scaleY = camState.zoom
                         translationX = size.width * camState.panXNorm * 1.45f
-                        translationY = size.height * (camState.panYNorm + camState.characterBobYNorm)
+                        translationY = size.height * camState.characterBobYNorm
                         rotationZ = camState.characterLeanDeg
-                        transformOrigin = TransformOrigin(0.5f, 0.07f)
+                        transformOrigin = TransformOrigin(0.5f, 0.08f)
                     },
                 contentAlignment = Alignment.Center,
             ) {

@@ -47,10 +47,10 @@ internal data class StageCameraState(
     val shadowScale: Float = 1f,
 ) {
     companion object {
-        const val DEFAULT_CLOSE_UP_ZOOM = 1.76f
-        const val DEFAULT_CLOSE_UP_PAN_Y = 0.015f
-        const val MAX_ZOOM_OUT = 0.94f
-        const val DEFAULT_BG_CLOSE_SCALE = 1.22f
+        const val DEFAULT_CLOSE_UP_ZOOM = 1.70f
+        const val DEFAULT_CLOSE_UP_PAN_Y = 0.0f
+        const val MAX_ZOOM_OUT = 1.0f
+        const val DEFAULT_BG_CLOSE_SCALE = 1.20f
         const val BG_ZOOM_OUT_SCALE = 1.0f
     }
 }
@@ -214,61 +214,62 @@ internal class DynamicStageChoreographer(
             (StageCameraState.DEFAULT_CLOSE_UP_ZOOM - StageCameraState.MAX_ZOOM_OUT) * dollyOut)
             .coerceIn(StageCameraState.MAX_ZOOM_OUT, 1.84f)
 
-        val targetPanY = StageCameraState.DEFAULT_CLOSE_UP_PAN_Y * (1f - dollyOut) - 0.015f * dollyOut
+        val targetPanY = StageCameraState.DEFAULT_CLOSE_UP_PAN_Y
         val targetBgScale = StageCameraState.DEFAULT_BG_CLOSE_SCALE -
             (StageCameraState.DEFAULT_BG_CLOSE_SCALE - StageCameraState.BG_ZOOM_OUT_SCALE) * dollyOut
 
-        val swayWave = sin(accDrift) * 0.68f + sin(accDrift * 1.732f + seed.phaseC) * 0.32f
-        val leanWave = sin(accLean) * 0.58f + cos(accLean * 1.414f + seed.phaseA) * 0.42f
+        val swayWave = sin(accDrift) * 0.62f + sin(accDrift * 1.618f + seed.phaseC) * 0.28f + cos(accDrift * 2.732f + seed.phaseB) * 0.10f
+        val leanWave = sin(accLean) * 0.56f + cos(accLean * 1.414f + seed.phaseA) * 0.44f
 
         val targetTravelAmp = when (motionStyle) {
-            StageMotionStyle.Walk -> 0.012f + 0.125f * dollyOut
-            StageMotionStyle.Groove -> 0.012f + 0.095f * dollyOut
-            StageMotionStyle.Hop -> 0.012f + 0.032f * dollyOut
-            StageMotionStyle.Poise -> 0.012f + 0.050f * dollyOut
-            StageMotionStyle.Calm -> 0.012f + 0.030f * dollyOut
+            StageMotionStyle.Walk -> 0.010f + 0.095f * dollyOut
+            StageMotionStyle.Groove -> 0.010f + 0.055f * dollyOut
+            StageMotionStyle.Hop -> 0.008f + 0.024f * dollyOut
+            StageMotionStyle.Poise -> 0.008f + 0.028f * dollyOut
+            StageMotionStyle.Calm -> 0.006f
         }
-        val styleBlend = 1f - exp(-4.0f * dt)
+        val styleBlend = 1f - exp(-3.6f * dt)
         smoothTravelAmp += (targetTravelAmp - smoothTravelAmp) * styleBlend
 
         val targetPanX = if (motionStyle == StageMotionStyle.Walk) {
-            directionSign * (sin(accDrift) * 0.78f + swayWave * 0.22f) * smoothTravelAmp
+            directionSign * (sin(accDrift) * 0.72f + swayWave * 0.28f) * smoothTravelAmp
         } else {
             directionSign * swayWave * smoothTravelAmp
         }
 
-        val targetShadowAlpha = (dollyOut * 0.90f).coerceIn(0f, 0.90f)
+        val targetShadowAlpha = (dollyOut * 0.88f).coerceIn(0f, 0.88f)
         val baseActionIntensity = (0.08f * voiceLevel + 0.92f * dollyOut * max(voiceLevel, 0.25f))
             .coerceIn(0f, 1f)
 
         val targetJump = if (motionStyle == StageMotionStyle.Hop) {
-            max(0f, sin(accGait)) * (0.08f + 0.08f * pulse) * dollyOut
+            max(0f, sin(accGait)) * (0.05f + 0.05f * pulse) * dollyOut
         } else {
             0f
         }
-        jumpArc += (targetJump - jumpArc) * (1f - exp(-12f * dt))
+        jumpArc += (targetJump - jumpArc) * (1f - exp(-10f * dt))
 
+        // Subtle organic vertical motion while keeping shoes anchored on floor shadow (only Hop lifts off).
         val targetBobAmp = when (motionStyle) {
-            StageMotionStyle.Groove -> 0.003f + 0.020f * dollyOut * (0.5f + 0.5f * pulse)
-            StageMotionStyle.Walk -> 0.003f + 0.014f * dollyOut * (0.5f + 0.5f * pulse)
-            StageMotionStyle.Hop -> 0.003f + 0.008f * dollyOut
-            StageMotionStyle.Poise -> 0.0025f + 0.007f * dollyOut
-            StageMotionStyle.Calm -> 0.0025f
+            StageMotionStyle.Groove -> 0.006f * dollyOut * (0.5f + 0.5f * pulse)
+            StageMotionStyle.Walk -> 0.005f * dollyOut * (0.5f + 0.5f * pulse)
+            StageMotionStyle.Hop -> 0.004f * dollyOut
+            StageMotionStyle.Poise -> 0.002f * dollyOut
+            StageMotionStyle.Calm -> 0.001f
         }
         val targetLeanAmp = when (motionStyle) {
-            StageMotionStyle.Groove -> 1.1f + 5.4f * dollyOut + 1.2f * (activePitch - 0.5f)
-            StageMotionStyle.Walk -> 0.9f + 3.4f * dollyOut + 1.1f * (activePitch - 0.5f)
-            StageMotionStyle.Hop -> 0.9f + 2.6f * dollyOut
-            StageMotionStyle.Poise -> 0.9f + 2.4f * dollyOut + 1.0f * (activePitch - 0.5f)
-            StageMotionStyle.Calm -> 0.9f
+            StageMotionStyle.Groove -> 0.8f + 2.8f * dollyOut + 0.8f * (activePitch - 0.5f)
+            StageMotionStyle.Walk -> 0.6f + 1.9f * dollyOut + 0.6f * (activePitch - 0.5f)
+            StageMotionStyle.Hop -> 0.6f + 1.6f * dollyOut
+            StageMotionStyle.Poise -> 0.5f + 1.5f * dollyOut + 0.5f * (activePitch - 0.5f)
+            StageMotionStyle.Calm -> 0.4f
         }
         smoothBobAmp += (targetBobAmp - smoothBobAmp) * styleBlend
         smoothLeanAmp += (targetLeanAmp - smoothLeanAmp) * styleBlend
 
-        val bobY = -abs(sin(accGait)) * smoothBobAmp - jumpArc * 0.34f + sin(accBreath) * 0.003f
-        val leanDeg = (leanWave * smoothLeanAmp) + directionSign * interruptPulse * 1.4f
-        val shadowScale = ((0.92f + 0.14f * cos(accGait * 2f) * dollyOut) * (1f - jumpArc * 2.2f))
-            .coerceIn(0.55f, 1.14f)
+        val bobY = -abs(sin(accGait)) * smoothBobAmp - jumpArc * 0.28f + sin(accBreath) * 0.0015f
+        val leanDeg = (leanWave * smoothLeanAmp) + directionSign * interruptPulse * 1.1f
+        val shadowScale = ((0.94f + 0.09f * cos(accGait * 2f) * dollyOut) * (1f - jumpArc * 2.0f))
+            .coerceIn(0.60f, 1.10f)
 
         val camBlend = 1f - exp(-3.4f * dt)
         val driftBlend = 1f - exp(-5.0f * dt)

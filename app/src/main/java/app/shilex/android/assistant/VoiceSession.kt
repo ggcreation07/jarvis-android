@@ -90,12 +90,19 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     private val settings = Settings(app)
     private val http = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
-        .pingInterval(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .connectionPool(ConnectionPool(4, 2, TimeUnit.MINUTES))
         .build()
-    private val client = LiveClient(http)
+    // WebSockets must disable OkHttp's idle readTimeout (default 10s killed quiet sessions before pings!).
+    // Keepalive & dead-link detection are handled cleanly by pingInterval(12s).
+    private val liveHttp = http.newBuilder()
+        .readTimeout(0, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .pingInterval(12, TimeUnit.SECONDS)
+        .build()
+    private val client = LiveClient(liveHttp)
     private val speaker = Speaker()
     private val mic = MicRecorder(
         context = app,
@@ -213,6 +220,9 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     val isBusyCallActive: Boolean get() = busyCallActive
 
     @Volatile private var resumeHandle: String? = null
+    @Volatile private var attemptedResumeHandle: String? = null
+    @Volatile private var attemptedModel: String? = null
+    @Volatile private var modelFallbackTried = false
     @Volatile private var droppingReply = false
     @Volatile private var interruptedByVoice = false
     @Volatile private var droppedAtMs = 0L
@@ -227,6 +237,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     private var retries = 0
     private var connectJob: Job? = null
     private var slowConnectJob: Job? = null
+    private var setupTimeoutJob: Job? = null
     private var modelRefreshJob: Job? = null
     private var reconnectJob: Job? = null
     private var micRetryJob: Job? = null
@@ -322,9 +333,13 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         waitingForReconnectNet = false
         retries = 0
         resumeHandle = null
+        attemptedResumeHandle = null
+        attemptedModel = null
+        modelFallbackTried = false
         clearPreRoll()
         speechGate.reset(resetFloor = true)
         reconnectJob?.cancel()
+        setupTimeoutJob?.cancel()
         micRetryJob?.cancel()
         resetTurnLog()
         speakerRecognition.resetSession()
@@ -504,11 +519,16 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         speechGate.setBluetoothMode(false)
         speechGate.reset(resetFloor = true)
         waitingForReconnectNet = false
+        attemptedResumeHandle = null
+        attemptedModel = null
+        modelFallbackTried = false
         stopNetworkWatch()
         connectJob?.cancel()
         connectJob = null
         slowConnectJob?.cancel()
         slowConnectJob = null
+        setupTimeoutJob?.cancel()
+        setupTimeoutJob = null
         modelRefreshJob?.cancel()
         modelRefreshJob = null
         reconnectJob?.cancel()
@@ -750,10 +770,27 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
 
     private fun startNetworkWatch() {
         if (networkUnwatch != null) return
-        networkUnwatch = Network.watch(app) { status ->
+        networkUnwatch = Network.watchDefaultNetwork(app) { status, networkSwitched ->
             _state.update { it.copy(networkQuality = status.quality) }
             speaker.lowNetworkMode = status.quality == NetworkQuality.Poor
-            if (!wanted) return@watch
+            if (!wanted) return@watchDefaultNetwork
+            if (status.isOffline) {
+                VoiceService.networkIssueTone(
+                    app,
+                    NetworkQuality.Offline,
+                    fromUserAction = false,
+                    communicationOutput = speaker.communicationOutput,
+                )
+                // Tear down dead TCP socket right away instead of hanging until ping timeout.
+                if (socketReady || connectJob?.isActive == true) {
+                    socketReady = false
+                    setupTimeoutJob?.cancel()
+                    client.cancel()
+                    _state.update { it.copy(phase = Phase.Connecting, networkQuality = NetworkQuality.Offline) }
+                    scheduleOfflineWaitReconnect()
+                }
+                return@watchDefaultNetwork
+            }
             if (status.isPoorOrOffline) {
                 VoiceService.networkIssueTone(
                     app,
@@ -761,6 +798,19 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                     fromUserAction = false,
                     communicationOutput = speaker.communicationOutput,
                 )
+            }
+            if (networkSwitched && !status.isOffline) {
+                // Wi-Fi <-> cellular handover leaves the old socket silently half-open; re-establish cleanly.
+                Diag.i("socket: default network switched, reconnecting with resume handle")
+                waitingForReconnectNet = false
+                reconnectJob?.cancel()
+                reconnectJob = null
+                setupTimeoutJob?.cancel()
+                socketReady = false
+                client.cancel()
+                scope.launch {
+                    if (wanted && !socketReady) connect()
+                }
             } else if (waitingForReconnectNet && !socketReady) {
                 waitingForReconnectNet = false
                 reconnectJob?.cancel()
@@ -809,6 +859,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         socketReady = false
         connectJob?.cancel()
         slowConnectJob?.cancel()
+        setupTimeoutJob?.cancel()
         val net = Network.assess(app)
         speaker.lowNetworkMode = net.quality == NetworkQuality.Poor
         _state.update { it.copy(phase = Phase.Connecting, problem = null, networkQuality = net.quality) }
@@ -825,6 +876,8 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         }
         connectAt = SystemClock.elapsedRealtime()
         val compactForLowNet = net.quality == NetworkQuality.Poor
+        attemptedResumeHandle = resumeHandle
+        attemptedModel = settings.model
         Diag.i("socket: connecting (try ${retries + 1}, resume=${resumeHandle != null}, model=${settings.model}, net=${net.quality})")
         slowConnectJob = scope.launch {
             delay(SLOW_CONNECT_MS)
@@ -842,10 +895,19 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 )
             }
         }
+        setupTimeoutJob = scope.launch {
+            delay(SETUP_TIMEOUT_MS)
+            if (wanted && !socketReady) {
+                Diag.w("socket: setupComplete timed out after ${SETUP_TIMEOUT_MS}ms, aborting and retrying")
+                if (attemptedResumeHandle != null) resumeHandle = null
+                client.cancel()
+                onClosed("Lost the connection to Gemini.", wasReady = false, code = -1)
+            }
+        }
         connectJob = scope.launch(Dispatchers.IO) {
             val setup = buildSetupPayload(compactForLowNet)
             if (!isActive || !wanted) return@launch
-            client.connect(key, setup, this@VoiceSession)
+            client.connect(key, setup, this@VoiceSession, isStillWanted = { wanted })
         }
     }
 
@@ -925,6 +987,10 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 Diag.i("socket: ready in ${SystemClock.elapsedRealtime() - connectAt} ms")
                 slowConnectJob?.cancel()
                 slowConnectJob = null
+                setupTimeoutJob?.cancel()
+                setupTimeoutJob = null
+                attemptedResumeHandle = null
+                modelFallbackTried = false
                 waitingForReconnectNet = false
                 retries = 0
                 val net = Network.assess(app)
@@ -1073,9 +1139,10 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             }
             is LiveEvent.ToolCancelled -> tools.cancel(event.ids)
             is LiveEvent.ResumeHandle -> resumeHandle = event.handle
-            LiveEvent.GoAway -> if (wanted) {
-                Diag.i("socket: server asked to reconnect")
+            LiveEvent.GoAway -> if (wanted && socketReady) {
+                Diag.i("socket: server asked to reconnect (goAway, resume=${resumeHandle != null})")
                 socketReady = false
+                setupTimeoutJob?.cancel()
                 client.close()
                 connect()
             }
@@ -1083,11 +1150,35 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     }
 
     override fun onClosed(problem: String?) {
+        onClosed(problem, wasReady = false, code = -1)
+    }
+
+    override fun onClosed(problem: String?, wasReady: Boolean, code: Int) {
         socketReady = false
         slowConnectJob?.cancel()
         slowConnectJob = null
+        setupTimeoutJob?.cancel()
+        setupTimeoutJob = null
         if (!wanted) {
             mic.stop()
+            return
+        }
+        // If resuming a previous session failed before SetupComplete, drop the stale handle immediately
+        // so the very next retry opens a clean session without wasting 2–3 failed reconnects.
+        if (!wasReady && attemptedResumeHandle != null) {
+            Diag.w("socket: resume handle rejected before ready, opening fresh session")
+            resumeHandle = null
+            attemptedResumeHandle = null
+        }
+        // If the selected model was rejected/not found and LiveModels switched to another fallback model,
+        // retry once seamlessly instead of terminating the user's conversation.
+        val nextModel = settings.model
+        if (!wasReady && isModelMissingProblem(problem) && !modelFallbackTried && attemptedModel != null && nextModel != attemptedModel) {
+            Diag.w("socket: model $attemptedModel unavailable, falling back to $nextModel")
+            modelFallbackTried = true
+            resumeHandle = null
+            retries = 0
+            connect()
             return
         }
         if (isFatalConfigProblem(problem)) {
@@ -1102,15 +1193,16 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             stop("typed chat idle")
             return
         }
+        val rateLimited = LiveProtocol.isRateLimitClose(code, problem)
         retries = if (cleanReset) 0 else retries + 1
         val net = Network.assess(app)
-        val effectiveQuality = if (!cleanReset && net.quality == NetworkQuality.Good && retries >= 2) {
+        val effectiveQuality = if (!cleanReset && net.quality == NetworkQuality.Good && retries >= 2 && !rateLimited) {
             NetworkQuality.Poor
         } else {
             net.quality
         }
         speaker.lowNetworkMode = effectiveQuality == NetworkQuality.Poor
-        if (!cleanReset && (net.isPoorOrOffline || retries >= 1)) {
+        if (!cleanReset && !rateLimited && (net.isPoorOrOffline || retries >= 2)) {
             VoiceService.networkIssueTone(
                 app,
                 if (net.isOffline) NetworkQuality.Offline else NetworkQuality.Poor,
@@ -1118,17 +1210,8 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 communicationOutput = speaker.communicationOutput,
             )
         }
-        val waitMs = if (cleanReset) {
-            250L
-        } else {
-            when (retries) {
-                1 -> 350L
-                2 -> 900L
-                3 -> 1_800L
-                else -> MAX_RETRY_DELAY_MS
-            }
-        }
-        Diag.w("socket: lost (${problem ?: "closed"}), reconnecting in $waitMs ms (try $retries, net=$effectiveQuality)")
+        val waitMs = computeRetryDelayMs(cleanReset = cleanReset, rateLimited = rateLimited, retries = retries)
+        Diag.w("socket: lost (${problem ?: "closed"}, code=$code), reconnecting in $waitMs ms (try $retries, net=$effectiveQuality)")
         _state.update { it.copy(phase = Phase.Connecting, networkQuality = effectiveQuality) }
         if (net.isOffline) {
             scheduleOfflineWaitReconnect()
@@ -1144,10 +1227,15 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             }
             waitingForReconnectNet = false
             if (isActive && wanted) {
-                if (retries > 2) resumeHandle = null // stale resume handle: open a fresh session
+                if (retries >= 2) resumeHandle = null // stale resume handle: open a fresh session
                 connect()
             }
         }
+    }
+
+    private fun isModelMissingProblem(problem: String?): Boolean {
+        val p = problem?.lowercase() ?: return false
+        return "model wasn't found" in p
     }
 
     private fun isFatalConfigProblem(problem: String?): Boolean {
@@ -1308,13 +1396,33 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     }
 
     companion object {
-        private const val MAX_RETRY_DELAY_MS = 5_000L
+        private const val MAX_RETRY_DELAY_MS = 6_000L
         private const val OFFLINE_WAIT_MS = 2_500L
         private const val SLOW_CONNECT_MS = 3_000L
+        private const val SETUP_TIMEOUT_MS = 12_000L
         private const val MODEL_REFRESH_DELAY_MS = 8_000L
         private const val MIC_RETRY_MS = 350L
         private const val MIC_RETRY_LIMIT = 15
         private const val PRE_ROLL_CHUNKS = 25 // up to 2.5 s while SetupComplete finishes
+
+        /** Computes reconnect delay: fast for clean/transient drops, gentle backoff for 429 rate limits. */
+        internal fun computeRetryDelayMs(cleanReset: Boolean, rateLimited: Boolean, retries: Int): Long {
+            if (cleanReset) return 200L
+            if (rateLimited) {
+                return when (retries) {
+                    1 -> 5_000L
+                    2 -> 10_000L
+                    else -> 20_000L
+                }
+            }
+            return when (retries) {
+                1 -> 350L
+                2 -> 850L
+                3 -> 1_800L
+                4 -> 3_500L
+                else -> MAX_RETRY_DELAY_MS
+            }
+        }
         private const val DROP_TIMEOUT_MS = 1_200L
         private const val DEFAULT_ECHO_TAIL_MS = 650L
         // Speakerphone hardware latency + room reverb + modem jitter require a wider guard tail.

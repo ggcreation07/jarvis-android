@@ -168,13 +168,27 @@ object LiveProtocol {
     fun describeClose(code: Int, reason: String): String {
         val lower = reason.lowercase()
         return when {
-            "api key" in lower || "permission" in lower || "unauth" in lower ->
+            "api key" in lower || "permission" in lower || "unauth" in lower ||
+                "invalid key" in lower || code == 401 || code == 403 ->
                 "Gemini rejected the key. Check it in settings."
-            "quota" in lower || "exceeded" in lower || "rate" in lower ->
+            "quota" in lower || "exceeded" in lower || "rate" in lower ||
+                "resource_exhausted" in lower || code == 429 ->
                 "Gemini rate limit reached. Try again in a minute."
-            "not found" in lower || "model" in lower -> "That Gemini voice model wasn't found."
+            "not found" in lower || ("model" in lower && "invalid" in lower) || code == 404 ->
+                "That Gemini voice model wasn't found."
             code == 1000 -> "Gemini ended the session."
+            code == 1009 -> "Gemini connection message was too large."
             else -> "Lost the connection to Gemini."
         }
+    }
+
+    /** True when the session closed due to a temporary rate limit / quota window. */
+    fun isRateLimitClose(code: Int, problem: String?): Boolean =
+        code == 429 || problem?.lowercase()?.let { "rate limit" in it || "quota" in it } == true
+
+    /** True when a pre-ready error suggests the session resume handle is expired or rejected. */
+    fun isInvalidResumeClose(code: Int, reason: String): Boolean {
+        val lower = reason.lowercase()
+        return "resume" in lower || "session" in lower || "handle" in lower || code == 1007 || code == 1008
     }
 }

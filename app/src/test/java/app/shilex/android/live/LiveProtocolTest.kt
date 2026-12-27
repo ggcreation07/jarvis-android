@@ -111,7 +111,29 @@ class LiveProtocolTest {
     @Test
     fun closeReasonsAreFriendly() {
         assertTrue("key" in LiveProtocol.describeClose(1007, "API key not valid. Please pass a valid API key."))
+        assertTrue("key" in LiveProtocol.describeClose(401, ""))
+        assertTrue("key" in LiveProtocol.describeClose(403, ""))
         assertTrue("rate limit" in LiveProtocol.describeClose(1011, "You exceeded your current quota"))
+        assertTrue("rate limit" in LiveProtocol.describeClose(429, ""))
+        assertTrue("model" in LiveProtocol.describeClose(404, ""))
+        assertTrue("too large" in LiveProtocol.describeClose(1009, ""))
         assertEquals("Lost the connection to Gemini.", LiveProtocol.describeClose(-1, ""))
+        assertTrue(LiveProtocol.isRateLimitClose(429, "Lost the connection to Gemini."))
+        assertTrue(LiveProtocol.isRateLimitClose(-1, "Gemini rate limit reached. Try again in a minute."))
+        assertFalse(LiveProtocol.isRateLimitClose(1006, "Lost the connection to Gemini."))
+        assertTrue(LiveProtocol.isInvalidResumeClose(1007, ""))
+        assertTrue(LiveProtocol.isInvalidResumeClose(1000, "Session handle expired"))
+        assertFalse(LiveProtocol.isInvalidResumeClose(1011, "Internal error"))
+    }
+
+    @Test
+    fun reconnectBackoffRespectsCleanDropsAndRateLimits() {
+        assertEquals(200L, app.shilex.android.assistant.VoiceSession.computeRetryDelayMs(cleanReset = true, rateLimited = false, retries = 0))
+        assertEquals(350L, app.shilex.android.assistant.VoiceSession.computeRetryDelayMs(cleanReset = false, rateLimited = false, retries = 1))
+        assertEquals(850L, app.shilex.android.assistant.VoiceSession.computeRetryDelayMs(cleanReset = false, rateLimited = false, retries = 2))
+        assertEquals(6_000L, app.shilex.android.assistant.VoiceSession.computeRetryDelayMs(cleanReset = false, rateLimited = false, retries = 8))
+        assertEquals(5_000L, app.shilex.android.assistant.VoiceSession.computeRetryDelayMs(cleanReset = false, rateLimited = true, retries = 1))
+        assertEquals(10_000L, app.shilex.android.assistant.VoiceSession.computeRetryDelayMs(cleanReset = false, rateLimited = true, retries = 2))
+        assertEquals(20_000L, app.shilex.android.assistant.VoiceSession.computeRetryDelayMs(cleanReset = false, rateLimited = true, retries = 5))
     }
 }

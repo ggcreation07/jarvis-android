@@ -34,7 +34,18 @@ internal data class AnimeCutoutAssets(
 internal object AnimeCutoutProcessor {
     private const val MAX_CUTOUT_PX = 480
     private const val MAX_FULL_BODY_PX = 768
+    private const val MAX_TALL_FULL_BODY_PX = 1024
     private val cache = LruCache<String, AnimeCutoutAssets>(5)
+    private val fullBodyCache = LruCache<String, ImageBitmap>(4)
+
+    fun getOrProcessFullBody(
+        context: Context,
+        spec: AnimeCharacterSpec,
+    ): ImageBitmap {
+        fullBodyCache.get(spec.id)?.let { return it }
+        val bmp = processChromaCutout(context, spec.fullBodyRes, maxPx = MAX_TALL_FULL_BODY_PX)
+        return bmp.asImageBitmap().also { fullBodyCache.put(spec.id, it) }
+    }
 
     fun getOrProcess(
         context: Context,

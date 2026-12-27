@@ -124,20 +124,37 @@ object Network {
      * Watches default network transitions so active sessions notice drops and recoveries
      * immediately without polling. Returns a cleanup lambda.
      */
-    fun watch(context: Context, onChanged: (NetworkStatus) -> Unit): () -> Unit {
+    fun watch(context: Context, onChanged: (NetworkStatus) -> Unit): () -> Unit =
+        watchDefaultNetwork(context) { status, _ -> onChanged(status) }
+
+    /**
+     * Same as [watch], and also passes `networkSwitched = true` when the active default
+     * transport changes (e.g. Wi-Fi ↔ 4G/5G handover), letting live WebSockets reconnect cleanly.
+     */
+    fun watchDefaultNetwork(
+        context: Context,
+        onChanged: (NetworkStatus, networkSwitched: Boolean) -> Unit,
+    ): () -> Unit {
         val cm = runCatching { context.getSystemService(ConnectivityManager::class.java) }.getOrNull()
             ?: return {}
+        var lastNetworkId: String? = runCatching { cm.activeNetwork?.toString() }.getOrNull()
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: android.net.Network) {
-                onChanged(assess(context))
+                val id = network.toString()
+                val switched = lastNetworkId != null && lastNetworkId != id
+                lastNetworkId = id
+                onChanged(assess(context), switched)
             }
 
             override fun onLost(network: android.net.Network) {
-                onChanged(assess(context))
+                onChanged(assess(context), false)
             }
 
             override fun onCapabilitiesChanged(network: android.net.Network, caps: NetworkCapabilities) {
-                onChanged(statusFromCapabilities(caps))
+                val id = network.toString()
+                val switched = lastNetworkId != null && lastNetworkId != id
+                lastNetworkId = id
+                onChanged(statusFromCapabilities(caps), switched)
             }
         }
         val registered = runCatching {

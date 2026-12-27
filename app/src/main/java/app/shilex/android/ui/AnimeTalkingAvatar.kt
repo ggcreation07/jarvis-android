@@ -209,13 +209,23 @@ fun AnimeTalkingAvatar(
         AnimeCharacterCatalog.resolve(category, characterId)
     }
 
-    var assets by remember(spec.id) { mutableStateOf<AnimeCutoutAssets?>(null) }
-    LaunchedEffect(spec.id) {
-        assets = withContext(Dispatchers.Default) {
-            AnimeCutoutProcessor.getOrProcess(
-                context = context.applicationContext,
-                spec = spec,
-            )
+    var assets by remember(spec.id, showFullBody) { mutableStateOf<AnimeCutoutAssets?>(null) }
+    var fullBodyArt by remember(spec.id, showFullBody) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(spec.id, showFullBody) {
+        if (showFullBody) {
+            fullBodyArt = withContext(Dispatchers.Default) {
+                AnimeCutoutProcessor.getOrProcessFullBody(
+                    context = context.applicationContext,
+                    spec = spec,
+                )
+            }
+        } else {
+            assets = withContext(Dispatchers.Default) {
+                AnimeCutoutProcessor.getOrProcess(
+                    context = context.applicationContext,
+                    spec = spec,
+                )
+            }
         }
     }
 
@@ -319,6 +329,7 @@ fun AnimeTalkingAvatar(
     }
 
     val loaded = assets
+    val loadedFullBody = fullBodyArt
     val mouthFrame = remember(phase, mouthOpen, mouthWidth, mouthJawDrop) {
         if (phase != Phase.Speaking || mouthOpen <= 0.04f) {
             AnimeMouthSync.MouthFrame(0f, 0f, 1f)
@@ -338,27 +349,99 @@ fun AnimeTalkingAvatar(
         modifier = semanticsMod.aspectRatio(boxAspect),
         contentAlignment = Alignment.Center,
     ) {
-        if (loaded == null) return@Box
-
         val primaryColor = glowPalette.primary
-        val meshVerts = remember { FloatArray(AnimeMeshDeformer.FLOAT_ARRAY_SIZE) }
         val meshPaint = remember {
             android.graphics.Paint(
                 android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG,
             )
         }
-        val baseImage = if (preserveBottom || showFullBody) loaded.fullBody else loaded.idle
+
+        if (showFullBody) {
+            if (loadedFullBody == null) return@Box
+            val fbVerts = remember { FloatArray(AnimeFullBodyRig.FLOAT_ARRAY_SIZE) }
+            val fbAndroidBitmap = remember(loadedFullBody) { loadedFullBody.asAndroidBitmap() }
+            val fbRig = spec.fullBodyRig
+
+            Canvas(Modifier.fillMaxSize()) {
+                val drawW = size.width
+                val drawH = size.height
+                val neckPivot = Offset(
+                    x = drawW * ((fbRig.leftEyeX + fbRig.rightEyeX) * 0.5f),
+                    y = drawH * fbRig.neckY,
+                )
+
+                // Single seamless full-body anime character mesh (ZERO seams, ZERO stick legs!).
+                AnimeFullBodyRig.computeMeshVertices(
+                    outVerts = fbVerts,
+                    dstLeft = 0f,
+                    dstTop = 0f,
+                    dstW = drawW,
+                    dstH = drawH,
+                    density = density,
+                    spec = spec,
+                    pose = pose,
+                    motionStyle = stageMotionStyle,
+                    actionPhase = stageWalkPhase,
+                    actionIntensity = stageActionIntensity,
+                    jumpArcNorm = stageJumpArcNorm,
+                )
+                drawIntoCanvas { canvas ->
+                    canvas.nativeCanvas.drawBitmapMesh(
+                        fbAndroidBitmap,
+                        AnimeFullBodyRig.MESH_COLS,
+                        AnimeFullBodyRig.MESH_ROWS,
+                        fbVerts,
+                        0,
+                        null,
+                        0,
+                        meshPaint,
+                    )
+                }
+
+                // Pixel-locked facial sparkle, blush, natural blink & live voice-synced talking mouth.
+                translate(left = pose.headShiftX * 0.62f * density, top = pose.headNodY * 0.58f * density) {
+                    rotate(degrees = pose.headTiltDegrees * 0.85f, pivot = neckPivot) {
+                        with(AnimeFullBodyRig) {
+                            drawFullBodyExpressionOverlay(
+                                spec = spec,
+                                pose = pose,
+                                emotion = emotion,
+                                mouthOpen = mouthFrame.open,
+                                mouthWidth = mouthFrame.widthMod,
+                                blink = blink,
+                                dstLeft = 0f,
+                                dstTop = 0f,
+                                dstW = drawW,
+                                dstH = drawH,
+                            )
+                        }
+                    }
+                }
+
+                if (showStatusAccents) {
+                    drawLightweightStatusAccents(
+                        phase = phase,
+                        emotion = emotion,
+                        primary = primaryColor,
+                        secondary = glowPalette.secondary,
+                        clock = clock,
+                        voice = voice,
+                    )
+                }
+            }
+            return@Box
+        }
+
+        if (loaded == null) return@Box
+        val meshVerts = remember { FloatArray(AnimeMeshDeformer.FLOAT_ARRAY_SIZE) }
+        val baseImage = if (preserveBottom) loaded.fullBody else loaded.idle
         val baseAndroidBitmap = remember(baseImage) { baseImage.asAndroidBitmap() }
 
         Canvas(Modifier.fillMaxSize()) {
-            val sidePad = if (preserveBottom || showFullBody) 0f else size.width * 0.04f
+            val sidePad = if (preserveBottom) 0f else size.width * 0.04f
             val drawW = size.width - sidePad * 2f
-            val drawH = when {
-                showFullBody -> drawW
-                preserveBottom -> size.height
-                else -> size.height * 0.96f
-            }
-            val topY = if (preserveBottom || showFullBody) 0f else (size.height - drawH) * 0.65f
+            val drawH = if (preserveBottom) size.height else size.height * 0.96f
+            val topY = if (preserveBottom) 0f else (size.height - drawH) * 0.65f
 
             val neckPivot = Offset(
                 x = sidePad + drawW * spec.neckPivotX,
@@ -380,23 +463,6 @@ fun AnimeTalkingAvatar(
                     drawH = drawH,
                     alpha = rimAlpha,
                 )
-            }
-
-            // 0. Full-body articulated legs & outfit hem (only in FullScreenAnimeStage).
-            val fullBodyPose = if (showFullBody) {
-                AnimeFullBodyRig.computePose(
-                    spec = spec,
-                    motionStyle = stageMotionStyle,
-                    walkPhase = stageWalkPhase,
-                    intensity = stageActionIntensity,
-                    jumpArcNorm = stageJumpArcNorm,
-                ).also { lowerPose ->
-                    with(AnimeFullBodyRig) {
-                        drawLowerBody(spec = spec, pose = lowerPose, unitW = drawW, offsetX = sidePad, offsetY = topY)
-                    }
-                }
-            } else {
-                null
             }
 
             // 1. Single intact character rendered via continuous C¹ drawBitmapMesh — ZERO neck or shoulder cutouts!
@@ -423,12 +489,6 @@ fun AnimeTalkingAvatar(
                     0,
                     meshPaint,
                 )
-            }
-
-            if (fullBodyPose != null) {
-                with(AnimeFullBodyRig) {
-                    drawWaistJoinBridge(spec = spec, pose = fullBodyPose, unitW = drawW, offsetX = sidePad, offsetY = topY)
-                }
             }
 
             // 2. Pixel-locked eye blink, lip-sync mouth & expressions sharing exact rigid head transform (weight == 1.0f).
