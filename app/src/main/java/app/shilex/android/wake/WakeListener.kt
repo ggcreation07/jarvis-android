@@ -8,6 +8,7 @@ import android.media.AudioRecord
 import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -232,10 +233,13 @@ class WakeListener(private val context: Context, private val onWake: () -> Unit)
         }
 
         /** Android 10+ silences a background recorder when a privileged app takes the mic. */
-        fun silenced(): Boolean = runCatching {
-            val config: AudioRecordingConfiguration? = record.activeRecordingConfiguration
-            config?.isClientSilenced == true
-        }.getOrDefault(false)
+        fun silenced(): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+            return runCatching {
+                val config: AudioRecordingConfiguration? = record.activeRecordingConfiguration
+                config?.isClientSilenced == true
+            }.getOrDefault(false)
+        }
 
         fun close() {
             runCatching { record.stop() }

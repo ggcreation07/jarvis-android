@@ -89,9 +89,11 @@ object ScopeProtectionEngine {
         "python", "python3", "perl", "ruby", "bash", "sh", "zsh", "eval", "exec", "wget",
     )
 
-    private val SHELL_CHAIN_REGEX = Regex("""[;&|`]|(\$\()|(\|\s*(?:sh|bash|zsh|python))|>>|(?<!-)>(?!>)""")
-    private val DESTRUCTIVE_HTTP_REGEX = Regex("""(?i)(?:^|\s)(?:-X|--request)\s*(?:DELETE|PUT|PATCH|TRACE|CONNECT)\b|(?:^|\s)(?:-d|--data|--data-raw|--data-binary|--upload-file|-T|-F)(?:\s|=|$)""")
-    private val UNSAFE_NMAP_REGEX = Regex("""(?i)(?:^|\s)(?:-sU|-sS|-A|-O|-T\s*[45])(?:\s|$)|--script\s*=?\s*(?:vuln|exploit|brute|dos|intrusive|auth)""")
+    private val SHELL_CHAIN_REGEX = Regex("""[;&|`\\<>]|[\r\n]|(\$\()|(\$\{)|(\|\s*(?:sh|bash|zsh|python))""")
+    private val DESTRUCTIVE_HTTP_REGEX = Regex("""(?i)(?:^|\s)(?:-X|--request)\s*=?\s*(?:DELETE|PUT|PATCH|TRACE|CONNECT)\b|(?:^|\s)(?:-d|--data|--data-raw|--data-binary|--data-urlencode|--upload-file|-T|-F|--form|--form-string|-K|--config|-o|--output|-O|--remote-name|--remote-name-all|-D|--dump-header|-c|--cookie-jar|-b|--cookie|-x|--proxy|--socks4|--socks4a|--socks5|--socks5-hostname|--next|--interface|--resolve|--connect-to)(?:\s|=|$)""")
+    private val UNSAFE_NMAP_REGEX = Regex("""(?i)(?:^|\s)(?:-sU|-sS|-sC|-A|-O|-T\s*[45]|-iL|-oN|-oX|-oG|-oA|-oS|--datadir|--proxies|-e)(?:\s|=|$)|--script(?:\s|=|$)""")
+    private val UNSAFE_RECON_FLAGS_REGEX = Regex("""(?i)(?:^|\s)(?:-o|--output|-l|--list|-config|--config|-pc|-proxy|--proxy|--slurpfile|--rawfile|-f|--from-file)(?:\s|=|$)""")
+    private val UNSAFE_SCHEME_REGEX = Regex("""(?i)\b(?:file|ftp|ftps|gopher|ldap|ldaps|dict|smb|tftp|jar|php|data)://""")
     private val IPV4_REGEX = Regex("""^\d{1,3}(?:\.\d{1,3}){3}$""")
     private val DOMAIN_TOKEN_REGEX = Regex("""^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$""")
     private val SENSITIVE_CONFIRM_TOOLS = setOf("nmap", "subfinder", "amass", "httpx", "whatweb")
@@ -120,6 +122,13 @@ object ScopeProtectionEngine {
 
         val normalized = normalizeTarget(target)
             ?: return ScopeVerdict.Blocked("invalid_target", "Could not safely parse target: $target")
+
+        if (isRestrictedHostOrIp(normalized.host)) {
+            return ScopeVerdict.Blocked(
+                "internal_target_blocked",
+                "BLOCKED: '${normalized.display}' points to a loopback, link-local, metadata, or private internal network address.",
+            )
+        }
 
         // Out-of-scope always wins over in-scope.
         for (rule in policy.outOfScope) {
@@ -165,10 +174,10 @@ object ScopeProtectionEngine {
         if (cmd.isEmpty()) {
             return ScopeVerdict.Blocked("empty_command", "Command is empty.")
         }
-        if (SHELL_CHAIN_REGEX.containsMatchIn(cmd)) {
+        if (cmd.any { it.isISOControl() } || SHELL_CHAIN_REGEX.containsMatchIn(cmd)) {
             return ScopeVerdict.Blocked(
                 "shell_chaining_blocked",
-                "Shell chaining, command substitution, piping to interpreters, and file redirection are blocked.",
+                "Shell chaining, command substitution, escaping, control characters, piping to interpreters, and file redirection are blocked.",
             )
         }
         val tokens = tokenize(cmd)
@@ -188,16 +197,36 @@ object ScopeProtectionEngine {
                 "Tool '$tool' is not in the safe read-only recon allowlist.",
             )
         }
-        if (tool == "curl" && DESTRUCTIVE_HTTP_REGEX.containsMatchIn(cmd)) {
+        if (UNSAFE_SCHEME_REGEX.containsMatchIn(cmd)) {
+            return ScopeVerdict.Blocked(
+                "unsafe_scheme_blocked",
+                "Only HTTP/HTTPS URLs are permitted for bug bounty testing commands.",
+            )
+        }
+        if (tool == "curl" && (DESTRUCTIVE_HTTP_REGEX.containsMatchIn(cmd) || tokens.any { it.startsWith("@") })) {
             return ScopeVerdict.Blocked(
                 "destructive_http_blocked",
-                "Mutating HTTP methods (DELETE/PUT/PATCH) and data-upload flags are blocked.",
+                "Mutating HTTP methods, data-upload/file-IO flags, cookies, and proxy flags are blocked.",
             )
         }
         if (tool == "nmap" && UNSAFE_NMAP_REGEX.containsMatchIn(cmd)) {
             return ScopeVerdict.Blocked(
                 "unsafe_nmap_flags",
-                "Aggressive, UDP, OS-fingerprint, or exploit/brute/vuln nmap scripts are blocked.",
+                "Aggressive, UDP, SYN, OS-fingerprint, file-IO, or NSE script nmap flags are blocked.",
+            )
+        }
+        if (tool == "openssl" && tokens.any { it.lowercase(Locale.ROOT) in setOf("-cert", "-key", "-cafile", "-capath", "-sess_in", "-sess_out", "-proxy", "-in", "-out") }) {
+            return ScopeVerdict.Blocked(
+                "unsafe_tool_flag",
+                "File-reading and proxy flags are blocked for openssl.",
+            )
+        }
+        if (tool in setOf("dig", "subfinder", "httpx", "amass", "whatweb", "jq") &&
+            (UNSAFE_RECON_FLAGS_REGEX.containsMatchIn(cmd) || tokens.any { it == "-rL" || it.startsWith("-rL=") })
+        ) {
+            return ScopeVerdict.Blocked(
+                "unsafe_tool_flag",
+                "File-input, output-redirect, config, and proxy flags are blocked for $tool.",
             )
         }
         // Safe tool-discovery commands take no network target.
@@ -261,7 +290,7 @@ object ScopeProtectionEngine {
         if (host.isEmpty()) return null
         val isIp = isIpv4(host) || (':' in host && host.all { it.isLetterOrDigit() || it == ':' || it == '.' })
         val isAppId = !isIp && (host.startsWith("com.") || host.startsWith("org.") || host.startsWith("app."))
-        val validDomain = isIp || DOMAIN_TOKEN_REGEX.matches(host)
+        val validDomain = isIp || DOMAIN_TOKEN_REGEX.matches(host) || isLocalOrLoopbackName(host)
         if (!validDomain) return null
         return NormalizedTarget(trimmed, null, host, path, host, isIp, isAppId && path == "/")
     }
@@ -355,15 +384,23 @@ object ScopeProtectionEngine {
                     i += 2
                     continue
                 }
-                tok in setOf("-d", "-u", "--url", "--domain") && i + 1 < tokens.size -> {
+                tok in setOf("-d", "-u", "--url", "--domain", "--target") && i + 1 < tokens.size -> {
                     found += tokens[i + 1]
                     i += 2
                     continue
                 }
+                tok.startsWith("--url=", ignoreCase = true) ||
+                    tok.startsWith("-u=", ignoreCase = true) ||
+                    tok.startsWith("--domain=", ignoreCase = true) ||
+                    tok.startsWith("-d=", ignoreCase = true) ||
+                    tok.startsWith("--target=", ignoreCase = true) -> {
+                    val value = tok.substringAfter('=').trim()
+                    if (value.isNotEmpty()) found += value
+                }
                 tok.startsWith("http://", ignoreCase = true) || tok.startsWith("https://", ignoreCase = true) -> {
                     found += tok
                 }
-                !tok.startsWith("-") && !tok.startsWith("+") && (DOMAIN_TOKEN_REGEX.matches(tok.lowercase(Locale.ROOT).substringBefore(':')) || isIpv4(tok)) -> {
+                !tok.startsWith("-") && !tok.startsWith("+") && (DOMAIN_TOKEN_REGEX.matches(tok.lowercase(Locale.ROOT).substringBefore(':')) || isIpv4(tok) || isLocalOrLoopbackName(tok)) -> {
                     // Ignore pure numeric flags like top-ports or timeout already after -flag
                     val prev = tokens.getOrNull(i - 1)
                     if (tool != "openssl" || prev == null || prev !in setOf("-max_time")) {
@@ -397,6 +434,72 @@ object ScopeProtectionEngine {
         }
         if (buf.isNotEmpty()) result += buf.toString()
         return result
+    }
+
+    internal fun isLocalOrLoopbackName(raw: String): Boolean {
+        val clean = raw.trim().lowercase(Locale.ROOT).trim('[', ']').substringBefore('%').trimEnd('.')
+        return clean == "localhost" ||
+            clean.endsWith(".localhost") ||
+            clean.endsWith(".local") ||
+            clean == "ip6-localhost" ||
+            clean == "ip6-loopback" ||
+            clean == "::1" ||
+            clean == "::" ||
+            clean.startsWith("fe80:") ||
+            clean.startsWith("fc") ||
+            clean.startsWith("fd") ||
+            clean.startsWith("::ffff:")
+    }
+
+    internal fun isRestrictedHostOrIp(host: String): Boolean {
+        val clean = host.trim().lowercase(Locale.ROOT).trim('[', ']').substringBefore('%').trimEnd('.')
+        if (clean.isEmpty()) return true
+        if (isLocalOrLoopbackName(clean)) return true
+        val ipInt = ipv4ToInt(clean)
+        if (ipInt != null) {
+            return isRestrictedIpv4Int(ipInt)
+        }
+        return false
+    }
+
+    fun isRestrictedAddress(addr: InetAddress): Boolean {
+        if (addr.isAnyLocalAddress ||
+            addr.isLoopbackAddress ||
+            addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress ||
+            addr.isMulticastAddress
+        ) {
+            return true
+        }
+        val raw = addr.address
+        if (raw.size == 4) {
+            val ipInt = ((raw[0].toInt() and 0xFF) shl 24) or
+                ((raw[1].toInt() and 0xFF) shl 16) or
+                ((raw[2].toInt() and 0xFF) shl 8) or
+                (raw[3].toInt() and 0xFF)
+            return isRestrictedIpv4Int(ipInt)
+        }
+        if (raw.size == 16) {
+            // IPv6 Unique Local fc00::/7 or Link-local fe80::/10
+            val b0 = raw[0].toInt() and 0xFF
+            val b1 = raw[1].toInt() and 0xFF
+            if ((b0 and 0xFE) == 0xFC) return true
+            if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true
+        }
+        return false
+    }
+
+    private fun isRestrictedIpv4Int(ipInt: Int): Boolean {
+        val b0 = (ipInt ushr 24) and 0xFF
+        val b1 = (ipInt ushr 16) and 0xFF
+        return b0 == 0 || // 0.0.0.0/8 unspecified
+            b0 == 10 || // 10.0.0.0/8 RFC1918
+            b0 == 127 || // 127.0.0.0/8 loopback
+            (b0 == 169 && b1 == 254) || // 169.254.0.0/16 link-local / cloud metadata
+            (b0 == 172 && b1 in 16..31) || // 172.16.0.0/12 RFC1918
+            (b0 == 192 && b1 == 168) || // 192.168.0.0/16 RFC1918
+            (b0 == 100 && b1 in 64..127) || // 100.64.0.0/10 CGNAT
+            (b0 >= 224) // multicast / reserved
     }
 
     @Suppress("unused")

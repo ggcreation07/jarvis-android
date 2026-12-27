@@ -207,4 +207,59 @@ class ScopeProtectionEngineTest {
         assertFalse(redacted.contains("myRealPassword"))
         assertTrue(redacted.contains("[REDACTED]"))
     }
+
+    @Test
+    fun internalLoopbackMetadataAndPrivateAddressesAreAlwaysBlocked() {
+        val permissiveProgram = sampleProgram(
+            inScope = listOf(
+                ScopeRule("*.localhost", ScopeAssetType.Wildcard),
+                ScopeRule("127.0.0.0/8", ScopeAssetType.Cidr),
+                ScopeRule("169.254.0.0/16", ScopeAssetType.Cidr),
+                ScopeRule("10.0.0.0/8", ScopeAssetType.Cidr),
+                ScopeRule("192.168.1.0/24", ScopeAssetType.Cidr),
+            ),
+            outOfScope = emptyList(),
+        )
+        val blockedTargets = listOf(
+            "localhost",
+            "admin.localhost",
+            "http://127.0.0.1:8080/status",
+            "http://169.254.169.254/latest/meta-data/",
+            "10.0.0.5",
+            "192.168.1.10",
+            "0.0.0.0",
+        )
+        for (target in blockedTargets) {
+            val verdict = ScopeProtectionEngine.validateTarget(target, permissiveProgram)
+            assertTrue("Expected internal block for $target, got $verdict", verdict is ScopeVerdict.Blocked)
+            assertEquals("internal_target_blocked", (verdict as ScopeVerdict.Blocked).code)
+        }
+        assertTrue(ScopeProtectionEngine.isRestrictedAddress(java.net.InetAddress.getByName("127.0.0.1")))
+        assertTrue(ScopeProtectionEngine.isRestrictedAddress(java.net.InetAddress.getByName("169.254.169.254")))
+        assertFalse(ScopeProtectionEngine.isRestrictedAddress(java.net.InetAddress.getByName("93.184.216.34")))
+    }
+
+    @Test
+    fun hardenedCommandValidationBlocksBypassFlagsSchemesAndEscapes() {
+        val program = sampleProgram()
+        val bypassAttempts = listOf(
+            "curl -s https://api.example.com\nwhois evil.org" to "shell_chaining_blocked",
+            "curl -s https://api.example.com < /etc/passwd" to "shell_chaining_blocked",
+            "curl -s file:///etc/passwd" to "unsafe_scheme_blocked",
+            "curl -K /sdcard/evil.cfg https://api.example.com" to "destructive_http_blocked",
+            "curl -o /sdcard/out.txt https://api.example.com" to "destructive_http_blocked",
+            "curl -x http://127.0.0.1:8080 https://api.example.com" to "destructive_http_blocked",
+            "curl @/data/local/tmp/secret https://api.example.com" to "destructive_http_blocked",
+            "curl -I --url=https://evil.org" to "not_in_scope",
+            "nmap -iL /tmp/targets.txt api.example.com" to "unsafe_nmap_flags",
+            "nmap --script=default api.example.com" to "unsafe_nmap_flags",
+            "openssl s_client -connect api.example.com:443 -CAfile /tmp/ca.pem" to "unsafe_tool_flag",
+            "subfinder -d api.example.com -o /sdcard/subs.txt" to "unsafe_tool_flag",
+        )
+        for ((cmd, expectedCode) in bypassAttempts) {
+            val verdict = ScopeProtectionEngine.validateCommand(cmd, program)
+            assertTrue("Expected Blocked for '$cmd' but got $verdict", verdict is ScopeVerdict.Blocked)
+            assertEquals("Wrong code for '$cmd'", expectedCode, (verdict as ScopeVerdict.Blocked).code)
+        }
+    }
 }

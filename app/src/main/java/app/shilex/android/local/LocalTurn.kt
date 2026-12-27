@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import androidx.core.os.HandlerCompat
 import app.shilex.android.Diag
 import app.shilex.android.assistant.VoiceService
 import app.shilex.android.assistant.VoiceSession
@@ -442,7 +443,7 @@ class LocalTurn private constructor(private val context: Context) {
         VoiceService.stop(context) // back to the wake listener
         FloatingOrb.sync(context)
         SpeechExpressionBus.onSessionIdle()
-        main.postDelayed(::shutDownVoice, SHUTDOWN, VOICE_IDLE_MS)
+        HandlerCompat.postDelayed(main, ::shutDownVoice, SHUTDOWN, VOICE_IDLE_MS)
     }
 
     private fun warmUpVoice() {

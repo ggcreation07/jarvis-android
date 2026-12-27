@@ -13,6 +13,10 @@ class TermuxResultReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val label = intent.getStringExtra(EXTRA_COMMAND_LABEL).orEmpty()
         val requestId = intent.getIntExtra(EXTRA_REQUEST_ID, -1)
+        if (requestId <= 0) {
+            Diag.w("termux: ignored callback with invalid requestId=$requestId")
+            return
+        }
         val bundle = intent.getBundleExtra("result")
         val stdout = bundle?.getString("stdout").orEmpty()
         val stderr = bundle?.getString("stderr").orEmpty()

@@ -1,9 +1,12 @@
 package app.shilex.android.bugbounty
 
+import java.net.InetAddress
+import java.net.UnknownHostException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -25,8 +28,23 @@ data class HttpAnalysisReport(
  * Never marks anything as Confirmed — only produces factual observations & Potential leads.
  */
 object SafeHttpAnalyzer {
+    private val ssrfSafeDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            if (ScopeProtectionEngine.isRestrictedHostOrIp(hostname)) {
+                throw UnknownHostException("Blocked restricted host: $hostname")
+            }
+            val addresses = Dns.SYSTEM.lookup(hostname)
+            val blocked = addresses.firstOrNull { ScopeProtectionEngine.isRestrictedAddress(it) }
+            if (blocked != null) {
+                throw UnknownHostException("Blocked connection to internal/loopback/link-local IP for $hostname")
+            }
+            return addresses
+        }
+    }
+
     private val safeClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(ssrfSafeDns)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .followRedirects(false)

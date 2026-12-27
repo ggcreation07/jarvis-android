@@ -23,7 +23,7 @@ import hashlib
 import json
 import os
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, timezone
 
 import functions_framework
 import google.auth
@@ -53,10 +53,18 @@ def session() -> google.auth.transport.requests.AuthorizedSession:
 
 
 def expiry_millis(line_items: list[dict], product: str) -> int:
-    times = [item["expiryTime"] for item in line_items if item.get("productId") == product and "expiryTime" in item]
-    if not times:
+    if not isinstance(line_items, list):
         return 0
-    latest = max(datetime.fromisoformat(t.replace("Z", "+00:00")) for t in times)
+    parsed_times = []
+    for item in line_items:
+        if isinstance(item, dict) and item.get("productId") == product and isinstance(item.get("expiryTime"), str):
+            try:
+                parsed_times.append(datetime.fromisoformat(item["expiryTime"].replace("Z", "+00:00")))
+            except ValueError:
+                continue
+    if not parsed_times:
+        return 0
+    latest = max(parsed_times)
     return int(latest.timestamp() * 1000)
 
 
@@ -64,25 +72,51 @@ def expiry_millis(line_items: list[dict], product: str) -> int:
 def verify(request):
     if request.method != "POST":
         return ("", 405)
-    body = request.get_json(silent=True) or {}
-    package, product, token = body.get("packageName"), body.get("productId"), body.get("purchaseToken", "")
-    if package != os.environ["PACKAGE_NAME"] or product != os.environ["PRODUCT_ID"] or not token or len(token) > 4096:
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return (json.dumps({"active": False}), 400, {"Content-Type": "application/json"})
+    package = body.get("packageName")
+    product = body.get("productId")
+    token = body.get("purchaseToken", "")
+    if (
+        not isinstance(package, str)
+        or not isinstance(product, str)
+        or not isinstance(token, str)
+        or package != os.environ["PACKAGE_NAME"]
+        or product != os.environ["PRODUCT_ID"]
+        or not token
+        or len(token) > 4096
+    ):
         return (json.dumps({"active": False}), 400, {"Content-Type": "application/json"})
     token_hash = hashlib.sha256(token.encode()).hexdigest()
     http = session()
-    quoted = urllib.parse.quote(token, safe="")
-    reply = http.get(f"{API}/{package}/purchases/subscriptionsv2/tokens/{quoted}", timeout=15)
+    quoted_pkg = urllib.parse.quote(package, safe="")
+    quoted_prod = urllib.parse.quote(product, safe="")
+    quoted_tok = urllib.parse.quote(token, safe="")
+    try:
+        reply = http.get(f"{API}/{quoted_pkg}/purchases/subscriptionsv2/tokens/{quoted_tok}", timeout=15)
+    except Exception as exc:
+        print(f"verify: Play API error {type(exc).__name__}")
+        return (json.dumps({"active": False}), 502, {"Content-Type": "application/json"})
     if reply.status_code != 200:
         # Unknown or revoked token: not active. (Status only; never the token.)
         print(f"verify: Play API status {reply.status_code}")
         return (json.dumps({"active": False}), 200, {"Content-Type": "application/json"})
-    data = reply.json()
+    try:
+        data = reply.json()
+    except ValueError:
+        return (json.dumps({"active": False}), 502, {"Content-Type": "application/json"})
+    if not isinstance(data, dict):
+        return (json.dumps({"active": False}), 502, {"Content-Type": "application/json"})
     expires_at = expiry_millis(data.get("lineItems", []), product)
-    now_ms = int(datetime.now().timestamp() * 1000)
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     active = data.get("subscriptionState") in ACTIVE and expires_at > now_ms
     if active and data.get("acknowledgementState") == "ACKNOWLEDGEMENT_STATE_PENDING":
-        ack = http.post(f"{API}/{package}/purchases/subscriptions/{product}/tokens/{quoted}:acknowledge", json={}, timeout=15)
-        print(f"verify: acknowledge status {ack.status_code}")
+        try:
+            ack = http.post(f"{API}/{quoted_pkg}/purchases/subscriptions/{quoted_prod}/tokens/{quoted_tok}:acknowledge", json={}, timeout=15)
+            print(f"verify: acknowledge status {ack.status_code}")
+        except Exception as exc:
+            print(f"verify: acknowledge error {type(exc).__name__}")
     if not active:
         return (json.dumps({"active": False}), 200, {"Content-Type": "application/json"})
     result = {

@@ -186,17 +186,32 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         session.notifyUserNameChanged(saved)
     }
 
+    private var failedDevAttempts = 0
+    private var devLockoutUntilMs = 0L
+
     fun verifyDeveloperPassword(password: String): Boolean {
+        val now = System.currentTimeMillis()
+        if (now < devLockoutUntilMs) return false
         val ok = DeveloperAuth.verifyPassword(password)
         if (ok) {
+            failedDevAttempts = 0
+            devLockoutUntilMs = 0L
             settings.isDeveloperVerified = true
             _isDeveloperVerified.value = true
             session.notifyDeveloperStatusChanged(true)
+        } else {
+            failedDevAttempts++
+            if (failedDevAttempts >= 5) {
+                devLockoutUntilMs = now + 30_000L
+                failedDevAttempts = 0
+            }
         }
         return ok
     }
 
     fun clearDeveloperVerification() {
+        failedDevAttempts = 0
+        devLockoutUntilMs = 0L
         settings.isDeveloperVerified = false
         _isDeveloperVerified.value = false
         session.notifyDeveloperStatusChanged(false)

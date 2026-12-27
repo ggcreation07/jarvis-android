@@ -528,20 +528,27 @@ object TermuxBridge {
         val tokens = ScopeProtectionEngine.tokenize(rawCommand.trim())
         if (tokens.isEmpty()) return TermuxDispatchResult.Blocked("empty_command", "Command is empty.")
         val binary = tokens.first()
-        val args = tokens.drop(1).toTypedArray()
+        if (!Regex("^[a-zA-Z0-9._-]+$").matches(binary)) {
+            return TermuxDispatchResult.Blocked("invalid_binary", "Invalid tool binary name.")
+        }
+        val args = tokens.drop(1)
+        if (args.any { arg -> arg.any { it.isISOControl() } }) {
+            return TermuxDispatchResult.Blocked("invalid_arguments", "Command arguments contain control characters.")
+        }
         val resolvedPath = discoveredPaths[binary]
+            ?.takeIf { it.startsWith(TERMUX_BIN_DIR) || it.startsWith("$TERMUX_HOME_DIR/") }
         return if (resolvedPath != null) {
             sendToTermux(
                 context = context,
                 executablePath = resolvedPath,
-                args = args,
+                args = args.toTypedArray(),
                 displayCommand = rawCommand,
                 runInBackground = runInBackground,
                 requestId = requestId,
             )
         } else {
             // Invoke via Termux `env` with ~/go/bin included (no shell interpretation) so pkg & go tools both resolve.
-            val envArgs = arrayOf("PATH=$TERMUX_BIN_DIR:$TERMUX_HOME_DIR/go/bin", binary, *args)
+            val envArgs = arrayOf("PATH=$TERMUX_BIN_DIR:$TERMUX_HOME_DIR/go/bin", "--", binary, *args.toTypedArray())
             sendToTermux(
                 context = context,
                 executablePath = "$TERMUX_BIN_DIR/env",

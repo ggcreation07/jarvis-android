@@ -10,8 +10,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
@@ -79,7 +79,7 @@ internal object AppBackStack {
 private enum class Tab(val label: String, val icon: ImageVector) {
     Home("Home", Icons.Filled.Home),
     Automations("Automations", Icons.Filled.Star),
-    Activity("Activity", Icons.Filled.List),
+    Activity("Activity", Icons.AutoMirrored.Filled.List),
     Settings("Settings", Icons.Filled.Settings),
 }
 

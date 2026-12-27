@@ -109,7 +109,7 @@ object InfoTools {
         val appUrlIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
             .setPackage(INSTAGRAM_PACKAGE)
         if (pm.resolveActivity(appUrlIntent, 0) != null) return appUrlIntent
-        val deepLinkIntent = Intent(Intent.ACTION_VIEW, Uri.parse("http://instagram.com/_u/$handle"))
+        val deepLinkIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://instagram.com/_u/$handle"))
             .setPackage(INSTAGRAM_PACKAGE)
         if (pm.resolveActivity(deepLinkIntent, 0) != null) return deepLinkIntent
         return Intent(Intent.ACTION_VIEW, Uri.parse(url))
