@@ -213,4 +213,75 @@ class BugBountyPersistenceAndParserTest {
         assertEquals(LocalCommand.OpenBugBase, LocalRouter.match("bugbase kholo"))
         assertEquals(LocalCommand.OpenBugBase, LocalRouter.match("selected bug bounty program kholo"))
     }
+
+    @Test
+    fun huntingMemoryExtractsInScopeReconPersistsAndBuildsPromptContext() {
+        val tempDir: File = Files.createTempDirectory("bb_memory_test").toFile()
+        try {
+            val file = File(tempDir, "programs.json")
+            val store = BugBountyStore(file)
+            val (acme, _) = store.importOrUpdateProgram(
+                rawPolicyText = samplePolicyV1,
+                programUrl = "https://bugbase.ai/programs/acme",
+            )
+
+            // subfinder discovers both in-scope and out-of-scope domains; only in-scope should be stored.
+            store.recordTermuxOutput(
+                acme.id,
+                "subfinder -d acme.example -silent -rl 1",
+                TermuxExecutionResult(
+                    requestId = 1,
+                    command = "subfinder -d acme.example -silent -rl 1",
+                    stdout = "app.acme.example\nadmin.acme.example\nevil.other.net\n",
+                    stderr = "",
+                    exitCode = 0,
+                ),
+            )
+            store.recordTermuxOutput(
+                acme.id,
+                "httpx -u https://app.acme.example -tech-detect",
+                TermuxExecutionResult(
+                    requestId = 2,
+                    command = "httpx -u https://app.acme.example -tech-detect",
+                    stdout = "https://app.acme.example [200] [Nginx, React] Authorization: Bearer MUST_NOT_LEAK",
+                    stderr = "",
+                    exitCode = 0,
+                ),
+            )
+            store.recordTermuxOutput(
+                acme.id,
+                "nmap -sV -Pn --top-ports 100 -T2 app.acme.example",
+                TermuxExecutionResult(
+                    requestId = 3,
+                    command = "nmap -sV -Pn --top-ports 100 -T2 app.acme.example",
+                    stdout = "443/tcp open  ssl/https nginx 1.24\n",
+                    stderr = "",
+                    exitCode = 0,
+                ),
+            )
+            store.updateProgress(acme.id, phase = "Vuln Testing", noteToAppend = "Test /api/v1/users IDOR next")
+            store.recordReconObservation(acme.id, customAssets = listOf("/api/v1/users?id=1"))
+
+            // Reload from disk to verify persistent memory survives restarts.
+            val reloaded = BugBountyStore(file)
+            val saved = reloaded.selectedProgram()!!
+            assertEquals("Vuln Testing", saved.testingPhase)
+            assertTrue(saved.reconMemory.subdomains.contains("app.acme.example"))
+            assertFalse(saved.reconMemory.subdomains.contains("admin.acme.example"))
+            assertFalse(saved.reconMemory.subdomains.contains("evil.other.net"))
+            assertTrue(saved.reconMemory.technologies.any { it.contains("Nginx") })
+            assertTrue(saved.reconMemory.openPorts.any { it.startsWith("443/tcp open") })
+            assertTrue(saved.reconMemory.customAssets.contains("/api/v1/users?id=1"))
+            assertEquals(3, saved.reconMemory.completedChecks.size)
+
+            val prompt = reloaded.buildHuntingPromptContext()
+            assertTrue(prompt.contains("Acme Security"))
+            assertTrue(prompt.contains("app.acme.example"))
+            assertTrue(prompt.contains("443/tcp open"))
+            assertTrue(prompt.contains("Test /api/v1/users IDOR next"))
+            assertFalse(prompt.contains("MUST_NOT_LEAK"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

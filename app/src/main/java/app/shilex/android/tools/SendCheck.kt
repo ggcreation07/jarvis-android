@@ -42,7 +42,7 @@ object SendCheck {
         val autoDeadline = System.currentTimeMillis() + AUTO_SEND_WAIT_MS
         val until = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < until) {
-            delay(if (!autoTapped) AUTO_POLL_MS else 1_500L)
+            delay(if (!autoTapped) AUTO_POLL_MS else FOLLOW_POLL_MS)
             val snap = service.snapshot() ?: continue
             if (snap.packageName !in allowedPackages) continue
             if (sent(snap.elements, message)) {
@@ -62,11 +62,13 @@ object SendCheck {
                 }
                 if (sendNode != null && service.autoSendWhatsAppClick(sendNode)) {
                     autoTapped = true
-                    delay(1_200L)
-                    val afterSnap = service.snapshot()
-                    if (afterSnap != null && sent(afterSnap.elements, message)) {
-                        TaskTracker.verified(true, "Sent automatically in WhatsApp.")
-                        return "The message was sent automatically in WhatsApp."
+                    repeat(6) {
+                        delay(VERIFY_POLL_MS)
+                        val afterSnap = service.snapshot()
+                        if (afterSnap != null && sent(afterSnap.elements, message)) {
+                            TaskTracker.verified(true, "Sent automatically in WhatsApp.")
+                            return "The message was sent automatically in WhatsApp."
+                        }
                     }
                 }
             }
@@ -76,6 +78,8 @@ object SendCheck {
     }
 
     private const val AUTO_SEND_WAIT_MS = 10_000L
-    private const val AUTO_POLL_MS = 700L
+    private const val AUTO_POLL_MS = 160L
+    private const val VERIFY_POLL_MS = 180L
+    private const val FOLLOW_POLL_MS = 600L
     private val WHATSAPP = setOf("com.whatsapp", "com.whatsapp.w4b")
 }

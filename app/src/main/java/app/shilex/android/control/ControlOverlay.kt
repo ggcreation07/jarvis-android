@@ -54,6 +54,7 @@ class ControlOverlay(
                     text("${Branding.ASSISTANT_NAME} is using your phone", 14f),
                     button("Stop") {
                         stopped = true
+                        clearTrust()
                         Diag.i("control: stopped by the user")
                         remove(strip).also { strip = null }
                         onStopAll()
@@ -104,15 +105,71 @@ class ControlOverlay(
 
     private val oneCard = Mutex()
     @Volatile private var pending: CompletableDeferred<Boolean>? = null
+    private val trustedOutgoingPackages = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val trustedScreenTitles = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    fun grantPackageTrust(pkg: String, now: Long = android.os.SystemClock.elapsedRealtime()) {
+        if (pkg.isNotBlank()) trustedOutgoingPackages[pkg] = now
+    }
+
+    fun hasTrustedPackage(pkg: String, now: Long = android.os.SystemClock.elapsedRealtime()): Boolean {
+        if (pkg.isBlank()) return false
+        val at = trustedOutgoingPackages[pkg] ?: return false
+        if (now - at <= PACKAGE_TRUST_MS) return true
+        trustedOutgoingPackages.remove(pkg)
+        return false
+    }
+
+    fun clearTrust() {
+        trustedOutgoingPackages.clear()
+        trustedScreenTitles.clear()
+    }
 
     /**
      * Asks the user to Allow [what]; false on Cancel, after 30 s, when the session ends or
-     * while the phone is locked (the card can't be tapped over the lock screen). One card at
-     * a time: a second risky tap waits for the first answer.
+     * while the phone is locked (the card can't be tapped over the lock screen). Once the user
+     * taps Allow for an outgoing action in an app, follow-up outgoing taps in that same app
+     * are trusted automatically until Stop/Cancel or [PACKAGE_TRUST_MS] elapses.
      */
-    /** Like [confirm], and on Allow the single-use [ActionGate.Approval] for control [key]. */
-    suspend fun approve(what: String, key: String): ActionGate.Approval? =
-        if (confirm(what)) ActionGate.grant(key, android.os.SystemClock.elapsedRealtime()) else null
+    suspend fun approve(
+        what: String,
+        key: String,
+        risk: ControlRules.Risk = ControlRules.Risk.Outgoing,
+    ): ActionGate.Approval? {
+        if (risk == ControlRules.Risk.Money) return null
+        val pkg = key.substringBefore('|')
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (risk == ControlRules.Risk.Outgoing && hasTrustedPackage(pkg, now)) {
+            Diag.i("control: auto-approved via session trust for $pkg")
+            return ActionGate.grant(key, now)
+        }
+        val allowed = confirm(what)
+        if (!allowed) {
+            trustedOutgoingPackages.remove(pkg)
+            return null
+        }
+        val grantedAt = android.os.SystemClock.elapsedRealtime()
+        if (risk == ControlRules.Risk.Outgoing) {
+            grantPackageTrust(pkg, grantedAt)
+        }
+        return ActionGate.grant(key, grantedAt)
+    }
+
+    /** Post-screen capability check; caches once approved so the same tool isn't asked bar-bar. */
+    suspend fun confirmScreenAction(title: String): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val cachedAt = trustedScreenTitles[title]
+        if (cachedAt != null && now - cachedAt <= PACKAGE_TRUST_MS) {
+            return true
+        }
+        val allowed = confirm("$title (asked after reading the screen)")
+        if (allowed) {
+            trustedScreenTitles[title] = android.os.SystemClock.elapsedRealtime()
+        } else {
+            trustedScreenTitles.remove(title)
+        }
+        return allowed
+    }
 
     suspend fun confirm(what: String): Boolean = oneCard.withLock {
         if (runCatching { service.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true }.getOrDefault(false)) {
@@ -262,5 +319,6 @@ class ControlOverlay(
         const val STRIP_MS = 60_000L // the user may be answering a question mid-task
         const val CONFIRM_MS = 30_000L
         const val HANDOVER_MS = 150_000L // under the session's 3-minute idle stop
+        const val PACKAGE_TRUST_MS = 30 * 60_000L // remember Allow within the app for 30 min unless Cancel/Stop
     }
 }

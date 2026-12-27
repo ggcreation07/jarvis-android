@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -78,8 +79,13 @@ import app.shilex.android.ui.Warning
  * seamlessly while using other apps.
  */
 class AssistActivity : ComponentActivity() {
+    private var startFullScreenCounter by androidx.compose.runtime.mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent?.getBooleanExtra(EXTRA_START_FULLSCREEN, false) == true) {
+            startFullScreenCounter++
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         window.setBackgroundDrawableResource(android.R.color.transparent)
@@ -87,6 +93,7 @@ class AssistActivity : ComponentActivity() {
         setContent {
             ShilexTheme {
                 AssistBottomDock(
+                    startFullScreenTrigger = startFullScreenCounter,
                     onDismissKeepRunning = { finish() },
                     onStopAndClose = {
                         VoiceSession.get(this).stop("assist close")
@@ -113,6 +120,10 @@ class AssistActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_START_FULLSCREEN, false)) {
+            startFullScreenCounter++
+        }
         activateAssistant()
     }
 
@@ -144,20 +155,21 @@ class AssistActivity : ComponentActivity() {
     private fun beginListening() {
         val session = VoiceSession.get(this)
         val local = LocalTurn.get(this)
-        val started = when {
-            session.active || local.active -> true
-            session.state.value.hasKey -> {
-                session.start()
-                true
-            }
-            local.start(fromWake = false) -> true
-            else -> false
+        when {
+            session.active || local.active -> Unit
+            session.state.value.hasKey -> session.start()
+            local.start(fromWake = false) -> Unit
         }
+    }
+
+    companion object {
+        const val EXTRA_START_FULLSCREEN = "app.shilex.android.extra.START_FULLSCREEN"
     }
 }
 
 @Composable
 private fun AssistBottomDock(
+    startFullScreenTrigger: Int,
     onDismissKeepRunning: () -> Unit,
     onStopAndClose: () -> Unit,
     onOpenApp: () -> Unit,
@@ -203,10 +215,10 @@ private fun AssistBottomDock(
         state.problem != null && !active -> state.problem!!
         !state.hasKey && !active && local.recogniser() == null -> "Add your Gemini key in settings to chat"
         phase == Phase.Connecting -> "Connecting…"
-        phase == Phase.Listening -> "Listening… keep talking across apps"
-        phase == Phase.Speaking -> "Speaking… tap orb to cut in"
-        state.phase == Phase.Listening && !state.micActive -> "Type below, or tap the circle to talk"
-        else -> "Tap the circle to talk"
+        phase == Phase.Listening -> "Listening… tap anime for Full screen"
+        phase == Phase.Speaking -> "Speaking… tap anime for Full screen"
+        state.phase == Phase.Listening && !state.micActive -> "Type below, or tap anime"
+        else -> "Tap anime to talk or open Full screen"
     }
 
     val prefs = remember { app.shilex.android.data.Settings(context) }
@@ -222,7 +234,21 @@ private fun AssistBottomDock(
         onDispose { prefs.unwatch(listener) }
     }
 
-    var isFullScreen by remember { mutableStateOf(false) }
+    var isFullScreen by remember { mutableStateOf(startFullScreenTrigger > 0) }
+    var showAnimeActions by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(startFullScreenTrigger) {
+        if (startFullScreenTrigger > 0) {
+            isFullScreen = true
+            showAnimeActions = false
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(showAnimeActions) {
+        if (showAnimeActions) {
+            kotlinx.coroutines.delay(5_500L)
+            showAnimeActions = false
+        }
+    }
+
     val lastAssistantReply = state.lines.lastOrNull { !it.fromUser }?.text.orEmpty()
     val lastUserMessage = state.lines.lastOrNull { it.fromUser }?.text.orEmpty()
     val onAvatarTap: () -> Unit = {
@@ -283,7 +309,11 @@ private fun AssistBottomDock(
                         .testTag("assist_bottom_orb")
                         .semantics { contentDescription = "${Branding.ASSISTANT_NAME}: $statusText" }
                         .clickable(remember { MutableInteractionSource() }, indication = null) {
-                            onAvatarTap()
+                            if (avatarStyle == app.shilex.android.data.AvatarStyle.Anime) {
+                                showAnimeActions = !showAnimeActions
+                            } else {
+                                onAvatarTap()
+                            }
                         },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -303,24 +333,70 @@ private fun AssistBottomDock(
                                 contentDescription = "${Branding.ASSISTANT_NAME}: $statusText",
                                 modifier = Modifier.fillMaxSize(),
                             )
-                            FilledIconButton(
-                                onClick = { isFullScreen = true },
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = showAnimeActions,
                                 modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(4.dp)
-                                    .size(48.dp)
-                                    .testTag("assist_fullscreen_button")
-                                    .semantics { contentDescription = "Open full screen anime" },
-                                colors = IconButtonDefaults.filledIconButtonColors(
-                                    containerColor = androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.56f),
-                                    contentColor = androidx.compose.ui.graphics.Color.White,
-                                ),
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 8.dp),
                             ) {
-                                Icon(
-                                    painter = androidx.compose.ui.res.painterResource(R.drawable.ic_fullscreen),
-                                    contentDescription = "Open full screen anime",
-                                    modifier = Modifier.size(22.dp),
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .background(
+                                            androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.72f),
+                                            RoundedCornerShape(999.dp),
+                                        )
+                                        .border(
+                                            1.dp,
+                                            androidx.compose.ui.graphics.Color.White.copy(alpha = 0.24f),
+                                            RoundedCornerShape(999.dp),
+                                        )
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    androidx.compose.material3.TextButton(
+                                        onClick = {
+                                            showAnimeActions = false
+                                            isFullScreen = true
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("assist_fullscreen_button")
+                                            .semantics { contentDescription = "Full Screen" },
+                                    ) {
+                                        Icon(
+                                            painter = androidx.compose.ui.res.painterResource(R.drawable.ic_fullscreen),
+                                            contentDescription = null,
+                                            tint = androidx.compose.ui.graphics.Color.White,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.size(6.dp))
+                                        Text(
+                                            text = "Full Screen",
+                                            color = androidx.compose.ui.graphics.Color.White,
+                                            style = MaterialTheme.typography.labelLarge,
+                                        )
+                                    }
+                                    FilledIconButton(
+                                        onClick = {
+                                            showAnimeActions = false
+                                            onAvatarTap()
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("assist_voice_action_button"),
+                                        colors = IconButtonDefaults.filledIconButtonColors(
+                                            containerColor = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.16f),
+                                            contentColor = androidx.compose.ui.graphics.Color.White,
+                                        ),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (active) Icons.Filled.Close else app.shilex.android.ui.MicIcon,
+                                            contentDescription = if (phase == Phase.Speaking) "Interrupt" else if (active) "Mute mic" else "Talk",
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     } else {

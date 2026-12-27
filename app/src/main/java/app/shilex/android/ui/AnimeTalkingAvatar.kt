@@ -195,10 +195,13 @@ fun AnimeTalkingAvatar(
     emotionOverride: AnimeEmotion? = null,
     speechSignal: SpeechSignal? = null,
     preserveBottom: Boolean = false,
+    showFullBody: Boolean = false,
     showAmbientMist: Boolean = true,
     showStatusAccents: Boolean = true,
     stageWalkPhase: Float = 0f,
     stageActionIntensity: Float = 0f,
+    stageMotionStyle: StageMotionStyle = StageMotionStyle.Calm,
+    stageJumpArcNorm: Float = 0f,
     contentDescription: String? = null,
 ) {
     val context = LocalContext.current
@@ -330,8 +333,9 @@ fun AnimeTalkingAvatar(
         modifier
     }
 
+    val boxAspect = if (showFullBody) 1f / AnimeFullBodyRig.FULL_BODY_HEIGHT_RATIO else 1f
     Box(
-        modifier = semanticsMod.aspectRatio(1f),
+        modifier = semanticsMod.aspectRatio(boxAspect),
         contentAlignment = Alignment.Center,
     ) {
         if (loaded == null) return@Box
@@ -343,14 +347,18 @@ fun AnimeTalkingAvatar(
                 android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG,
             )
         }
-        val baseImage = if (preserveBottom) loaded.fullBody else loaded.idle
+        val baseImage = if (preserveBottom || showFullBody) loaded.fullBody else loaded.idle
         val baseAndroidBitmap = remember(baseImage) { baseImage.asAndroidBitmap() }
 
         Canvas(Modifier.fillMaxSize()) {
-            val sidePad = if (preserveBottom) 0f else size.width * 0.04f
+            val sidePad = if (preserveBottom || showFullBody) 0f else size.width * 0.04f
             val drawW = size.width - sidePad * 2f
-            val drawH = if (preserveBottom) size.height else size.height * 0.96f
-            val topY = if (preserveBottom) 0f else (size.height - drawH) * 0.65f
+            val drawH = when {
+                showFullBody -> drawW
+                preserveBottom -> size.height
+                else -> size.height * 0.96f
+            }
+            val topY = if (preserveBottom || showFullBody) 0f else (size.height - drawH) * 0.65f
 
             val neckPivot = Offset(
                 x = sidePad + drawW * spec.neckPivotX,
@@ -372,6 +380,23 @@ fun AnimeTalkingAvatar(
                     drawH = drawH,
                     alpha = rimAlpha,
                 )
+            }
+
+            // 0. Full-body articulated legs & outfit hem (only in FullScreenAnimeStage).
+            val fullBodyPose = if (showFullBody) {
+                AnimeFullBodyRig.computePose(
+                    spec = spec,
+                    motionStyle = stageMotionStyle,
+                    walkPhase = stageWalkPhase,
+                    intensity = stageActionIntensity,
+                    jumpArcNorm = stageJumpArcNorm,
+                ).also { lowerPose ->
+                    with(AnimeFullBodyRig) {
+                        drawLowerBody(spec = spec, pose = lowerPose, unitW = drawW, offsetX = sidePad, offsetY = topY)
+                    }
+                }
+            } else {
+                null
             }
 
             // 1. Single intact character rendered via continuous C¹ drawBitmapMesh — ZERO neck or shoulder cutouts!
@@ -398,6 +423,12 @@ fun AnimeTalkingAvatar(
                     0,
                     meshPaint,
                 )
+            }
+
+            if (fullBodyPose != null) {
+                with(AnimeFullBodyRig) {
+                    drawWaistJoinBridge(spec = spec, pose = fullBodyPose, unitW = drawW, offsetX = sidePad, offsetY = topY)
+                }
             }
 
             // 2. Pixel-locked eye blink, lip-sync mouth & expressions sharing exact rigid head transform (weight == 1.0f).
@@ -462,25 +493,6 @@ fun AnimeTalkingAvatar(
     }
 }
 
-private fun DrawScope.drawCutoutSlice(
-    slice: CutoutSlice,
-    left: Float,
-    top: Float,
-    width: Float,
-    height: Float,
-) {
-    drawImage(
-        image = slice.bitmap,
-        dstOffset = IntOffset(
-            (left + width * slice.left).roundToInt(),
-            (top + height * slice.top).roundToInt(),
-        ),
-        dstSize = IntSize(
-            (width * (slice.right - slice.left)).roundToInt().coerceAtLeast(1),
-            (height * (slice.bottom - slice.top)).roundToInt().coerceAtLeast(1),
-        ),
-    )
-}
 
 /** Very subtle airy haze under the fading chest edge (smooth multi-stop blend, zero sharp halo rings). */
 private fun DrawScope.drawLightweightMist(

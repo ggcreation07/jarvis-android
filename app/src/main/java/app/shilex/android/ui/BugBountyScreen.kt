@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -29,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -45,6 +48,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.shilex.android.bugbounty.BugBaseFetchResult
+import app.shilex.android.bugbounty.BugBaseWebSync
+import app.shilex.android.bugbounty.BugBountyNavigator
 import app.shilex.android.bugbounty.BugBountyStore
 import app.shilex.android.bugbounty.SafeHttpAnalyzer
 import app.shilex.android.bugbounty.ScopeProtectionEngine
@@ -57,8 +63,9 @@ private data class PendingTermuxRun(val command: String, val reason: String)
 
 /**
  * Dedicated full-screen Authorized Bug Bounty Assistant Dashboard.
- * Provides live Termux RUN_COMMAND permission & round-trip diagnostics, opt-in Auto-Run safe
- * recon with real stdout/stderr reading, output-driven chaining, and strict ScopeProtectionEngine.
+ * Provides BugBase website sync (via in-app authenticated browser or public URL fetch),
+ * live Termux SSH / RUN_COMMAND diagnostics, opt-in Auto-Run safe recon with real stdout/stderr
+ * reading, output-driven chaining, and strict ScopeProtectionEngine.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -70,13 +77,20 @@ fun BugBountyScreen(onBack: () -> Unit) {
     val program = snap.selectedProgram
     val scope = rememberCoroutineScope()
 
+    val browserUrl by BugBountyNavigator.browserUrl.collectAsStateWithLifecycle()
     val connState by TermuxBridge.connectionState.collectAsStateWithLifecycle()
     val executionLog by TermuxBridge.executionLog.collectAsStateWithLifecycle()
     val autoRunEnabled by TermuxBridge.autoRunEnabled.collectAsStateWithLifecycle()
+    val transportMode by TermuxBridge.transportMode.collectAsStateWithLifecycle()
+    val sshConfig by TermuxBridge.sshConfig.collectAsStateWithLifecycle()
     val chainRunning by TermuxBridge.chainRunning.collectAsStateWithLifecycle()
     val chainStatus by TermuxBridge.chainStatus.collectAsStateWithLifecycle()
 
     var statusMessage by remember { mutableStateOf("") }
+    var bugBaseUrlInput by remember(program?.id) {
+        mutableStateOf(program?.programUrl?.takeIf { it.isNotBlank() } ?: BugBaseWebSync.DEFAULT_BUGBASE_URL)
+    }
+    var fetchingBugBaseUrl by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
     var pendingRun by remember { mutableStateOf<PendingTermuxRun?>(null) }
     var refreshTick by remember { mutableStateOf(0) }
@@ -85,7 +99,7 @@ fun BugBountyScreen(onBack: () -> Unit) {
         TermuxBridge.loadPreferences(context)
     }
 
-    val termuxStatus = remember(connState, autoRunEnabled, executionLog.size, refreshTick) {
+    val termuxStatus = remember(connState, autoRunEnabled, transportMode, sshConfig, executionLog.size, refreshTick) {
         TermuxBridge.environmentStatus(context)
     }
 
@@ -105,96 +119,205 @@ fun BugBountyScreen(onBack: () -> Unit) {
         onPauseOrDispose { }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .safeDrawingPadding(),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.testTag("bugbounty_back_button"),
-            ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-            }
-            Column(Modifier.weight(1f)) {
-                Text("Bug Bounty Assistant", style = MaterialTheme.typography.titleLarge)
-                Text("Authorized scope-protected workspace", style = MaterialTheme.typography.bodySmall, color = Muted)
-            }
-        }
-
+    Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .background(MaterialTheme.colorScheme.background)
+                .safeDrawingPadding(),
         ) {
-            Section("Selected Program") {
-                if (snap.programs.isNotEmpty()) {
-                    FlowRow(
-                        Modifier.fillMaxWidth().padding(top = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        snap.programs.forEach { p ->
-                            FilterChip(
-                                selected = p.id == snap.selectedProgramId,
-                                onClick = { store.selectProgram(p.id) },
-                                label = { Text(p.name) },
-                            )
-                        }
-                    }
-                }
-                if (program == null) {
-                    Text(
-                        "No program selected yet. Open your BugBase profile in your browser (log in yourself), then import the visible program policy below.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Muted,
-                        modifier = Modifier.padding(vertical = 8.dp),
-                    )
-                } else {
-                    InfoRow(program.name, "${program.platform} · Policy v${program.policy.policyVersion}")
-                }
-                FlowRow(
-                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("bugbounty_back_button"),
                 ) {
-                    Button(
-                        onClick = { showImportDialog = true },
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("open_import_policy_button"),
-                    ) { Text(if (program == null) "Import Policy" else "Import / Update Policy") }
-                    OutlinedButton(
-                        onClick = { openHttpsUrl(context, program?.programUrl?.takeIf { it.isNotBlank() } ?: program?.profileUrl ?: "https://bugbase.ai/") },
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("open_bugbase_browser_button"),
-                    ) { Text("Open BugBase") }
-                    if (program != null) {
-                        TextButton(
-                            onClick = { store.deleteProgram(program.id) },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text("Remove", color = MaterialTheme.colorScheme.error) }
-                    }
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("Bug Bounty Assistant", style = MaterialTheme.typography.titleLarge)
+                    Text("Authorized scope-protected workspace", style = MaterialTheme.typography.bodySmall, color = Muted)
                 }
             }
 
-            if (program != null) {
-                ScopeSectionCard(
-                    program = program,
-                    onConfirmPolicyReviewed = {
-                        store.confirmPolicyReviewed(program.id)
-                        statusMessage = "Scope confirmed for ${program.name}."
-                    },
-                    onFlagRecheck = {
-                        store.flagPolicyForRecheck(program.id)
-                        statusMessage = "Testing paused until policy re-check is confirmed."
-                    },
-                )
-            }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Section("BugBase Website & Selected Program") {
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                program?.name ?: "BugBase Website (bugbase.ai)",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                if (program != null) {
+                                    "${program.platform} · Policy v${program.policy.policyVersion} · ${program.policy.inScope.size} in-scope"
+                                } else {
+                                    "Website sync via In-App Browser or Program URL"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Muted,
+                            )
+                        }
+                        Pill(
+                            if (program != null) "Synced" else "Not connected",
+                            if (program != null) Accent else Muted,
+                        )
+                    }
+
+                    if (snap.programs.isNotEmpty()) {
+                        FlowRow(
+                            Modifier.fillMaxWidth().padding(top = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            snap.programs.forEach { p ->
+                                FilterChip(
+                                    selected = p.id == snap.selectedProgramId,
+                                    onClick = { store.selectProgram(p.id) },
+                                    label = { Text(p.name) },
+                                )
+                            }
+                        }
+                    }
+
+                    if (program == null) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 6.dp)
+                                .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(10.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text("How BugBase connects:", style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                "1. Tap 'Open BugBase Browser' & log in yourself on bugbase.ai.\n" +
+                                    "2. Open any BugBase program page.\n" +
+                                    "3. Tap 'Sync This Page Scope' (reads only visible scope; never touches passwords or cookies).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Muted,
+                            )
+                        }
+                    }
+
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = bugBaseUrlInput,
+                            onValueChange = { bugBaseUrlInput = it },
+                            singleLine = true,
+                            label = { Text("BugBase Program HTTPS URL") },
+                            placeholder = { Text("https://bugbase.ai/programs/...") },
+                            modifier = Modifier.weight(1f).testTag("bugbase_url_input"),
+                        )
+                        Button(
+                            enabled = !fetchingBugBaseUrl,
+                            onClick = {
+                                scope.launch {
+                                    fetchingBugBaseUrl = true
+                                    statusMessage = "Fetching BugBase page..."
+                                    when (val res = BugBaseWebSync.fetchPublicProgramPage(bugBaseUrlInput)) {
+                                        is BugBaseFetchResult.Success -> {
+                                            val (saved, changed) = store.importOrUpdateProgram(
+                                                rawPolicyText = res.readableText,
+                                                explicitName = res.programName,
+                                                programUrl = res.finalUrl,
+                                            )
+                                            statusMessage = if (changed) {
+                                                "Synced '${saved.name}', policy CHANGED — confirm updated scope below."
+                                            } else {
+                                                "Synced '${saved.name}' (${saved.policy.inScope.size} in-scope, ${saved.policy.outOfScope.size} out-of-scope)."
+                                            }
+                                        }
+                                        is BugBaseFetchResult.NeedsBrowserLogin -> {
+                                            statusMessage = res.reason
+                                            BugBountyNavigator.openBugBaseBrowser(res.targetUrl)
+                                        }
+                                        is BugBaseFetchResult.Error -> {
+                                            statusMessage = res.reason
+                                        }
+                                    }
+                                    fetchingBugBaseUrl = false
+                                }
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("fetch_bugbase_url_button"),
+                        ) { Text(if (fetchingBugBaseUrl) "..." else "Fetch") }
+                    }
+
+                    FlowRow(
+                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                val target = BugBaseWebSync.normalizeAndValidateUrl(bugBaseUrlInput)
+                                    .getOrDefault(program?.programUrl?.takeIf { it.isNotBlank() } ?: BugBaseWebSync.DEFAULT_BUGBASE_URL)
+                                BugBountyNavigator.openBugBaseBrowser(target)
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("open_bugbase_browser_button"),
+                        ) { Text("Open BugBase Browser") }
+                        OutlinedButton(
+                            onClick = { showImportDialog = true },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("open_import_policy_button"),
+                        ) { Text(if (program == null) "Paste Policy Text" else "Update Policy Text") }
+                        OutlinedButton(
+                            onClick = {
+                                openHttpsUrl(
+                                    context,
+                                    program?.programUrl?.takeIf { it.isNotBlank() }
+                                        ?: program?.profileUrl
+                                        ?: BugBaseWebSync.DEFAULT_BUGBASE_URL,
+                                )
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("open_bugbase_external_button"),
+                        ) { Text("External Browser") }
+                        if (program != null) {
+                            TextButton(
+                                onClick = { store.deleteProgram(program.id) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+                        }
+                    }
+
+                    if (statusMessage.isNotBlank()) {
+                        Text(
+                            statusMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Accent,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                }
+
+                if (program != null) {
+                    ScopeSectionCard(
+                        program = program,
+                        onConfirmPolicyReviewed = {
+                            store.confirmPolicyReviewed(program.id)
+                            statusMessage = "Scope confirmed for ${program.name}."
+                        },
+                        onFlagRecheck = {
+                            store.flagPolicyForRecheck(program.id)
+                            statusMessage = "Testing paused until policy re-check is confirmed."
+                        },
+                    )
+                }
 
             TermuxToolsCard(
                 context = context,
@@ -204,6 +327,50 @@ fun BugBountyScreen(onBack: () -> Unit) {
                 chainRunning = chainRunning,
                 chainStatus = chainStatus,
                 statusMessage = statusMessage,
+                onSelectTransport = { mode ->
+                    TermuxBridge.setTransportMode(context, mode)
+                    refreshTick++
+                    statusMessage = if (mode == app.shilex.android.bugbounty.TermuxTransport.SSH) {
+                        "SSH mode selected. Start sshd in Termux, enter Host/Port/Username/Password, and tap Connect SSH & Discover."
+                    } else {
+                        "Intent Bridge (RUN_COMMAND) mode selected."
+                    }
+                },
+                onSaveAndConnectSsh = { host, portText, username, password ->
+                    val parsedPort = portText.toIntOrNull() ?: -1
+                    val err = TermuxBridge.saveSshConfig(context, host, parsedPort, username, password)
+                    if (err != null) {
+                        statusMessage = err
+                    } else {
+                        scope.launch {
+                            statusMessage = "Connecting to Termux via SSH ($username@$host:$parsedPort)..."
+                            when (val res = TermuxBridge.testConnectionAndDiscoverTools(context)) {
+                                is TermuxDispatchResult.Sent -> statusMessage = res.message
+                                is TermuxDispatchResult.Unavailable -> statusMessage = "${res.reason} ${res.setupSteps}"
+                                is TermuxDispatchResult.Blocked -> statusMessage = res.reason
+                            }
+                            refreshTick++
+                        }
+                    }
+                },
+                onDisconnectSsh = {
+                    scope.launch {
+                        TermuxBridge.disconnectSsh()
+                        refreshTick++
+                        statusMessage = "Disconnected Termux SSH session."
+                    }
+                },
+                onResetSshHostKey = {
+                    scope.launch {
+                        TermuxBridge.resetSshHostKey(context)
+                        refreshTick++
+                        statusMessage = "Cleared saved SSH host key. Tap Connect SSH & Discover to trust the current Termux key."
+                    }
+                },
+                onCopySshSetup = {
+                    copyToClipboard(context, "Termux SSH Setup", TermuxBridge.SSH_SETUP_COMMAND)
+                    statusMessage = "SSH setup command copied! Open Termux, paste & press Enter, type your password, then enter your username (whoami) & password here."
+                },
                 onRequestPermission = { termuxPermLauncher.launch(TermuxBridge.RUN_COMMAND_PERMISSION) },
                 onOpenAppInfo = {
                     runCatching {
@@ -268,6 +435,7 @@ fun BugBountyScreen(onBack: () -> Unit) {
                                         summary = "${report.statusLine} | ${report.observations.firstOrNull().orEmpty()}",
                                         rawSnippet = report.redactedHeaders,
                                     )
+                                    store.recordHttpReport(program.id, report)
                                 }
                                 statusMessage = "${report.statusLine} — ${report.tlsSummary}. ${report.observations.joinToString(" ")}"
                             },
@@ -324,11 +492,33 @@ fun BugBountyScreen(onBack: () -> Unit) {
             )
 
             if (program != null) {
-                TasksAndProgressCard(program, store)
+                TasksAndProgressCard(program, store) { msg -> statusMessage = msg }
                 FindingsAndReportsCards(context, program, store) { msg -> statusMessage = msg }
             }
 
             Spacer(Modifier.height(16.dp))
+        }
+    }
+
+        browserUrl?.let { targetUrl ->
+            BugBaseBrowserOverlay(
+                initialUrl = targetUrl,
+                onClose = { BugBountyNavigator.closeBugBaseBrowser() },
+                onSyncVisiblePage = { title, url, visibleText ->
+                    val (saved, changed) = store.importOrUpdateProgram(
+                        rawPolicyText = visibleText,
+                        explicitName = title,
+                        programUrl = url,
+                    )
+                    bugBaseUrlInput = url
+                    BugBountyNavigator.closeBugBaseBrowser()
+                    statusMessage = when {
+                        changed -> "Synced '${saved.name}' — policy CHANGED. Review & confirm updated scope below."
+                        saved.policy.inScope.isEmpty() -> "Synced '${saved.name}' from $url, but no in-scope domains were detected on that page. Open the program's Scope/Policy tab and tap Sync again."
+                        else -> "Synced '${saved.name}' (${saved.policy.inScope.size} in-scope, ${saved.policy.outOfScope.size} out-of-scope)."
+                    }
+                },
+            )
         }
     }
 

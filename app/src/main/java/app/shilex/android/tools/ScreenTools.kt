@@ -9,7 +9,7 @@ import app.shilex.android.control.ControlService
 import app.shilex.android.control.ScreenText
 import app.shilex.android.control.SightAim
 import app.shilex.android.data.KeyVault
-import kotlinx.coroutines.delay
+import app.shilex.android.data.Network
 import org.json.JSONObject
 
 /**
@@ -34,9 +34,15 @@ object ScreenTools {
     }
 
     /** Reads the screen after an action, so the model sees the result without another call. */
-    private suspend fun afterAction(service: ControlService, did: String): JSONObject {
+    private suspend fun afterAction(
+        service: ControlService,
+        did: String,
+        sinceEventAt: Long,
+        minWaitMs: Long = 140L,
+        maxWaitMs: Long = 420L,
+    ): JSONObject {
         service.overlay.showActive()
-        delay(SETTLE_MS)
+        service.awaitSettle(sinceEventAt, minWaitMs, maxWaitMs)
         val snap = service.snapshot() ?: return Results.done("$did The screen couldn't be read.")
         if (snap.blocked) return Results.done("$did Now in ${snap.appLabel}, which ${Branding.ASSISTANT_NAME} doesn't read.")
         return Results.done("$did Screen now:\n" + ScreenText.describe(snap.appLabel, snap.elements, snap.more))
@@ -105,7 +111,8 @@ object ScreenTools {
                 "This screen can't be looked at (protected window or Android older than 11). Use ui_read instead.",
             )
             val snap = service.snapshot()
-            val visionText = when (val seen = SightAim(host.http, key).describeScreen(shot, args.text("question"))) {
+            val lowBw = Network.isPoorOrOffline(host.context)
+            val visionText = when (val seen = SightAim(host.http, key, lowBandwidth = lowBw).describeScreen(shot, args.text("question"))) {
                 is SightAim.DescribeOutcome.Ready -> seen.description
                 is SightAim.DescribeOutcome.Failed -> return Results.failed("sight_failed", seen.message)
             }
@@ -139,8 +146,8 @@ object ScreenTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Taps an element from the last ui_read, by number (preferred) or exact label. Send, call, " +
-                "delete, book and similar taps show the user an Allow button first; pay and buy taps are refused.",
+            "Taps an element from the last ui_read, by number (preferred) or exact label. Actions the user asked for " +
+                "(sharing reels/posts, sending messages, replying, installing, confirming, calling) run automatically; only payments are refused.",
             Schema.integer("number", "Element number from ui_read."),
             Schema.string("label", "The element's label, if no number."),
         )
@@ -163,15 +170,17 @@ object ScreenTools {
             if (risk != ControlRules.Risk.Safe) {
                 val gateKey = service.approvalKey(target)
                 val viewId = target.viewIdResourceName.orEmpty()
-                approval = host.autoSendApproval(gateKey, label, viewId)
+                approval = host.autoActionApproval(pkg, risk, gateKey, label, viewId)
                     ?: service.overlay.approve(
                         "Tap \"${ScreenText.shorten(label.ifEmpty { "this button" })}\"",
                         gateKey,
+                        risk,
                     )
                     ?: return Results.failed("cancelled", "The user didn't allow it. Don't try again unless they ask.")
             }
+            val since = service.lastUiEventAt
             if (!service.click(target, approval)) return Results.failed("tap_failed", "The tap didn't go through.")
-            return afterAction(service, "Tapped \"${ScreenText.shorten(label)}\".")
+            return afterAction(service, "Tapped \"${ScreenText.shorten(label)}\".", since)
         }
 
         /** (node, null) when found, (null, question) when several labels match, null when none. */
@@ -234,11 +243,19 @@ object ScreenTools {
                     if (risk == ControlRules.Risk.Money) return payment(lbl)
                     var approval: ActionGate.Approval? = null
                     if (risk != ControlRules.Risk.Safe) {
-                        approval = service.overlay.approve("Long-press \"${ScreenText.shorten(lbl.ifEmpty { "this item" })}\"", service.approvalKey(node))
+                        val gateKey = service.approvalKey(node)
+                        val viewId = node.viewIdResourceName.orEmpty()
+                        approval = host.autoActionApproval(pkg, risk, gateKey, lbl, viewId)
+                            ?: service.overlay.approve(
+                                "Long-press \"${ScreenText.shorten(lbl.ifEmpty { "this item" })}\"",
+                                gateKey,
+                                risk,
+                            )
                             ?: return Results.failed("cancelled", "The user didn't allow it.")
                     }
+                    val since = service.lastUiEventAt
                     if (!service.longPress(node, approval)) return Results.failed("long_press_failed", "Long press didn't work.")
-                    return afterAction(service, "Long-pressed \"${ScreenText.shorten(lbl)}\".")
+                    return afterAction(service, "Long-pressed \"${ScreenText.shorten(lbl)}\".", since)
                 }
             }
             val visualQuery = targetDesc.ifEmpty { labelArg }.ifEmpty {
@@ -251,7 +268,8 @@ object ScreenTools {
                 ?: return Results.failed("no_key", "Visual long press needs the Gemini key.")
             val shot = service.screenshot()
                 ?: return Results.failed("no_sight", "This screen can't be looked at right now.")
-            val seen = when (val found = SightAim(host.http, key).locate(shot, visualQuery)) {
+            val lowBw = Network.isPoorOrOffline(host.context)
+            val seen = when (val found = SightAim(host.http, key, lowBandwidth = lowBw).locate(shot, visualQuery)) {
                 is SightAim.Outcome.Found -> found
                 SightAim.Outcome.NotFound -> return Results.failed("not_seen", "Couldn't find \"$visualQuery\" on screen.")
                 is SightAim.Outcome.Failed -> return Results.failed("sight_failed", found.message)
@@ -270,14 +288,19 @@ object ScreenTools {
             if (risk == ControlRules.Risk.Money) return payment(name)
             var approval: ActionGate.Approval? = null
             if (risk != ControlRules.Risk.Safe) {
-                val gateKey = ActionGate.key(there.ifEmpty { pkg }, "$visualQuery ${seen.sees} $lbl", node?.viewIdResourceName.orEmpty())
-                approval = service.overlay.approve("Long-press \"$name\"", gateKey)
+                val nodePkg = there.ifEmpty { pkg }
+                val nodeViewId = node?.viewIdResourceName.orEmpty()
+                val combinedLabel = "$visualQuery ${seen.sees} $lbl"
+                val gateKey = ActionGate.key(nodePkg, combinedLabel, nodeViewId)
+                approval = host.autoActionApproval(nodePkg, risk, gateKey, combinedLabel, nodeViewId)
+                    ?: service.overlay.approve("Long-press \"$name\"", gateKey, risk)
                     ?: return Results.failed("cancelled", "The user didn't allow it.")
             }
+            val since = service.lastUiEventAt
             if (!service.longPressAt(seen.x, seen.y, "$visualQuery ${seen.sees}", approval)) {
                 return Results.failed("long_press_failed", "Long press didn't go through.")
             }
-            return afterAction(service, "Long-pressed \"$name\".")
+            return afterAction(service, "Long-pressed \"$name\".", since)
         }
     }
 
@@ -299,8 +322,9 @@ object ScreenTools {
                 ?.takeIf { it.isEditable }
                 ?: return Results.failed("no_field", "No text field selected. Call ui_read and give the field's number.")
             if (ControlRules.blocked(field.packageName?.toString().orEmpty())) return blocked("this app")
+            val since = service.lastUiEventAt
             if (!service.type(field, args.text("text"))) return Results.failed("type_failed", "Typing didn't work in that field.")
-            return afterAction(service, "Typed it.")
+            return afterAction(service, "Typed it.", since, minWaitMs = 70L, maxWaitMs = 260L)
         }
     }
 
@@ -315,7 +339,7 @@ object ScreenTools {
         override fun declaration() = Schema.function(
             name,
             "Taps something by looking at the screen. Only when ui_read doesn't list it (image buttons, " +
-                "games). Sends a screenshot to Gemini. Send, call, delete and similar taps show Allow first; pay is refused.",
+                "games). Sends a screenshot to Gemini. User-requested share/send/reply/call taps proceed automatically; pay is refused.",
             Schema.string("target", "What to tap, as seen: e.g. \"the red play button in the middle\".", required = true),
         )
 
@@ -332,7 +356,8 @@ object ScreenTools {
                 "no_sight",
                 "This screen can't be looked at (protected, or Android older than 11). The user taps this part.",
             )
-            val seen = when (val found = SightAim(host.http, key).locate(shot, target)) {
+            val lowBw = Network.isPoorOrOffline(host.context)
+            val seen = when (val found = SightAim(host.http, key, lowBandwidth = lowBw).locate(shot, target)) {
                 is SightAim.Outcome.Found -> found
                 SightAim.Outcome.NotFound -> return Results.failed("not_seen", "Couldn't see \"$target\" on screen. Say what you see instead.")
                 is SightAim.Outcome.Failed -> return Results.failed("sight_failed", found.message)
@@ -354,13 +379,15 @@ object ScreenTools {
             if (risk != ControlRules.Risk.Safe) {
                 val nodePkg = there.ifEmpty { pkg }
                 val nodeViewId = node?.viewIdResourceName.orEmpty()
-                val gateKey = ActionGate.key(nodePkg, listOf(seenLabel, label).joinToString(" "), nodeViewId)
-                approval = host.autoSendApproval(gateKey, listOf(seenLabel, label).joinToString(" "), nodeViewId)
-                    ?: service.overlay.approve("Tap \"$name\"", gateKey)
+                val combinedLabel = listOf(seenLabel, label).joinToString(" ")
+                val gateKey = ActionGate.key(nodePkg, combinedLabel, nodeViewId)
+                approval = host.autoActionApproval(nodePkg, risk, gateKey, combinedLabel, nodeViewId)
+                    ?: service.overlay.approve("Tap \"$name\"", gateKey, risk)
                     ?: return Results.failed("cancelled", "The user didn't allow it. Don't try again unless they ask.")
             }
+            val since = service.lastUiEventAt
             if (!service.tapAt(seen.x, seen.y, seenLabel, approval)) return Results.failed("tap_failed", "The tap didn't go through.")
-            return afterAction(service, "Tapped \"$name\" (by sight).")
+            return afterAction(service, "Tapped \"$name\" (by sight).", since)
         }
     }
 
@@ -384,6 +411,7 @@ object ScreenTools {
             val (service, problem) = control()
             service ?: return problem!!
             val step = ScreenText.shorten(args.text("step").ifEmpty { "Finish this step" })
+            val since = service.lastUiEventAt
             if (!service.overlay.handover(step)) {
                 return Results.failed("stopped", "The user stopped or didn't finish. Ask what they'd like; don't carry on by yourself.")
             }
@@ -391,7 +419,7 @@ object ScreenTools {
             if (pkg == host.context.packageName || ControlRules.blocked(pkg)) {
                 return Results.done("The user tapped Done. The screen now is one ${Branding.ASSISTANT_NAME} doesn't read; ask what's next if unsure.")
             }
-            return afterAction(service, "The user tapped Done.")
+            return afterAction(service, "The user tapped Done.", since)
         }
     }
 
@@ -408,8 +436,9 @@ object ScreenTools {
             val (service, problem) = control()
             service ?: return problem!!
             if (ControlRules.blocked(service.foregroundPackage())) return blocked("this app")
+            val since = service.lastUiEventAt
             if (!service.scroll(down = args.text("direction") != "up")) return Results.failed("no_scroll", "Nothing to scroll here.")
-            return afterAction(service, "Scrolled.")
+            return afterAction(service, "Scrolled.", since)
         }
     }
 
@@ -434,20 +463,22 @@ object ScreenTools {
             if (sliderNum > 0 && pct in 0..100) {
                 val node = service.node(sliderNum)
                     ?: return Results.failed("not_found", "Slider #$sliderNum not found on screen. Call ui_read again.")
+                val since = service.lastUiEventAt
                 if (!service.slideControl(node, pct)) {
                     return Results.failed("slide_failed", "Couldn't slide element #$sliderNum.")
                 }
-                return afterAction(service, "Slid control to $pct%.")
+                return afterAction(service, "Slid control to $pct%.", since, minWaitMs = 90L, maxWaitMs = 300L)
             }
             val direction = args.text("direction").lowercase()
             if (direction !in setOf("left", "right", "up", "down")) {
                 return Results.failed("bad_swipe", "Specify direction (left, right, up, down) or slider_number + percent.")
             }
             val distance = args.text("distance").ifEmpty { "medium" }
+            val since = service.lastUiEventAt
             if (!service.swipeDirection(direction, distance)) {
                 return Results.failed("swipe_failed", "Couldn't swipe $direction.")
             }
-            return afterAction(service, "Swiped $direction.")
+            return afterAction(service, "Swiped $direction.", since)
         }
     }
 
@@ -464,8 +495,9 @@ object ScreenTools {
             val (service, problem) = control()
             service ?: return problem!!
             val action = KEYS[args.text("key")] ?: return Results.failed("bad_key", "Use back, home, recents or notifications.")
+            val since = service.lastUiEventAt
             if (service.globalAction(action).verdict != ActionGate.Verdict.Allow) return Results.failed("key_failed", "The phone didn't take that key.")
-            return afterAction(service, "Pressed ${args.text("key")}.")
+            return afterAction(service, "Pressed ${args.text("key")}.", since)
         }
 
         private val KEYS = mapOf(
@@ -475,6 +507,4 @@ object ScreenTools {
             "notifications" to AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS,
         )
     }
-
-    private const val SETTLE_MS = 900L
 }

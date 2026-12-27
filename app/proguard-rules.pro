@@ -12,3 +12,16 @@
 
 # Our SpeexDSP echo canceller: the JNI functions are named after this class and its methods.
 -keep class app.shilex.android.audio.EchoCanceller { *; }
+
+# Modern JSch SSH client (com.github.mwiede:jsch) loads JCE ciphers/KEX dynamically.
+-keep class com.jcraft.jsch.** { *; }
+-keep class com.jcraft.jsch.jce.** { *; }
+-keep class com.jcraft.jsch.jcraft.** { *; }
+-keep public class * implements com.jcraft.jsch.UserInfo { *; }
+-keep public class * implements com.jcraft.jsch.UIKeyboardInteractive { *; }
+-dontwarn org.ietf.jgss.**
+-dontwarn java.lang.management.**
+-dontwarn com.sun.jna.platform.win32.**
+-dontwarn org.apache.logging.log4j.**
+-dontwarn org.newsclub.net.unix.**
+-dontwarn org.slf4j.**

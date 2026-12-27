@@ -73,7 +73,7 @@ object BugBasePolicyParser {
             )
         }
 
-        val finalName = detectedName.ifBlank {
+        val finalName = cleanProgramTitle(detectedName).ifBlank {
             extractTitleFromUrl(programUrl).ifBlank { "BugBase Program" }
         }
         val minDelayMs = (60_000L / ratePerMin.coerceAtLeast(1)).coerceIn(250L, 10_000L)
@@ -117,17 +117,55 @@ object BugBasePolicyParser {
             .joinToString("") { "%02x".format(it) }
     }
 
-    private fun detectSectionHeading(lower: String): Section? = when {
-        lower.startsWith("out of scope") || lower.startsWith("out-of-scope") || lower.startsWith("excluded") -> Section.OutOfScope
-        lower.startsWith("in scope") || lower.startsWith("in-scope") || lower.startsWith("target assets") || lower.startsWith("scope:") || lower == "scope" -> Section.InScope
-        lower.startsWith("allowed") || lower.startsWith("eligible vulnerabilities") || lower.startsWith("vulnerability categories") -> Section.Allowed
-        lower.startsWith("prohibited") || lower.startsWith("not allowed") || lower.startsWith("rules:") || lower.startsWith("restrictions") || lower.startsWith("testing rules") -> Section.Prohibited
-        lower.startsWith("account") || lower.startsWith("test account") -> Section.Account
-        lower.startsWith("auth") || lower.startsWith("authentication") || lower.startsWith("credentials") -> Section.Auth
-        lower.startsWith("disclosure") -> Section.Disclosure
-        lower.startsWith("reward") || lower.startsWith("bounty") || lower.startsWith("payout") -> Section.Rewards
-        lower.startsWith("special instructions") || lower.startsWith("notes") || lower.startsWith("program updates") -> Section.Special
-        else -> null
+    internal fun cleanProgramTitle(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val stripped = trimmed
+            .replace(Regex("""\s*[|\-–—]\s*BugBase.*$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^BugBase\s*[|\-–—:]\s*""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        return stripped.ifBlank { trimmed }
+    }
+
+    private fun detectSectionHeading(lower: String): Section? {
+        val normalized = lower.trimEnd(':').trim()
+        return when {
+            normalized.startsWith("out of scope") ||
+                normalized.startsWith("out-of-scope") ||
+                normalized.startsWith("assets out of scope") ||
+                normalized.startsWith("excluded") ||
+                normalized.startsWith("non-qualifying") -> Section.OutOfScope
+            normalized.startsWith("in scope") ||
+                normalized.startsWith("in-scope") ||
+                normalized.startsWith("assets in scope") ||
+                normalized.startsWith("target assets") ||
+                normalized.startsWith("targets in scope") ||
+                normalized.startsWith("eligible assets") ||
+                normalized == "scope" ||
+                lower.startsWith("scope:") -> Section.InScope
+            normalized.startsWith("allowed") ||
+                normalized.startsWith("eligible vulnerabilities") ||
+                normalized.startsWith("qualifying vulnerabilities") ||
+                normalized.startsWith("vulnerability categories") ||
+                normalized.startsWith("focus areas") -> Section.Allowed
+            normalized.startsWith("prohibited") ||
+                normalized.startsWith("not allowed") ||
+                normalized.startsWith("program rules") ||
+                normalized.startsWith("scope & rules") ||
+                normalized.startsWith("testing rules") ||
+                normalized.startsWith("restrictions") ||
+                normalized.startsWith("safe harbor") ||
+                lower.startsWith("rules:") -> Section.Prohibited
+            normalized.startsWith("account") || normalized.startsWith("test account") -> Section.Account
+            normalized.startsWith("auth") || normalized.startsWith("authentication") || normalized.startsWith("credentials") -> Section.Auth
+            normalized.startsWith("disclosure") -> Section.Disclosure
+            normalized.startsWith("reward") || normalized.startsWith("bounty") || normalized.startsWith("payout") -> Section.Rewards
+            normalized.startsWith("special instructions") ||
+                normalized.startsWith("notes") ||
+                normalized.startsWith("program updates") ||
+                normalized.startsWith("guidelines") -> Section.Special
+            else -> null
+        }
     }
 
     private fun consumeLine(
@@ -143,7 +181,12 @@ object BugBasePolicyParser {
         rewardLines: MutableList<String>,
         specialLines: MutableList<String>,
     ) {
-        val cleaned = line.removePrefix("-").removePrefix("*").removePrefix("•").trim()
+        val cleaned = line
+            .removePrefix("-")
+            .removePrefix("*")
+            .removePrefix("•")
+            .replace(Regex("""^\d+[.)]\s+"""), "")
+            .trim()
         if (cleaned.isEmpty()) return
         when (section) {
             Section.InScope -> extractRules(cleaned).forEach { inScope.putIfAbsent(ruleKey(it), it) }

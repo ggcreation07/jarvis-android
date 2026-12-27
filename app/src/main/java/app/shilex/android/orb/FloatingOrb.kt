@@ -10,29 +10,57 @@ import android.os.Looper
 import android.provider.Settings as AndroidSettings
 import android.view.Gravity
 import android.view.WindowManager
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.shilex.android.AssistActivity
 import app.shilex.android.Branding
 import app.shilex.android.Diag
 import app.shilex.android.MainActivity
+import app.shilex.android.R
 import app.shilex.android.assistant.Phase
 import app.shilex.android.assistant.VoiceSession
+import app.shilex.android.data.AvatarStyle
 import app.shilex.android.data.Settings
 import app.shilex.android.local.LocalPhase
 import app.shilex.android.local.LocalTurn
 import app.shilex.android.ui.ShilexTheme
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -102,16 +130,25 @@ object FloatingOrb {
         }
     }
 
-    private fun sizePx(context: Context, active: Boolean): Int {
-        val dp = if (active) ACTIVE_ORB_DP else IDLE_ORB_DP
+    private fun sizePx(context: Context, active: Boolean, isAnime: Boolean = Settings(context).avatarStyle == AvatarStyle.Anime): Int {
+        val dp = when {
+            !active -> IDLE_ORB_DP
+            isAnime -> ACTIVE_ANIME_DP
+            else -> ACTIVE_ORB_DP
+        }
         return (dp * context.resources.displayMetrics.density).roundToInt()
     }
 
-    private fun applySize(context: Context, active: Boolean, forceBottomCenter: Boolean) {
+    private fun applySize(
+        context: Context,
+        active: Boolean,
+        forceBottomCenter: Boolean,
+        isAnime: Boolean = Settings(context).avatarStyle == AvatarStyle.Anime,
+    ) {
         val p = params ?: return
         val density = context.resources.displayMetrics.density
         val screen = context.resources.displayMetrics
-        val nextSize = sizePx(context, active)
+        val nextSize = sizePx(context, active, isAnime)
         if (nextSize == currentSizePx && !forceBottomCenter) return
         val centerX = p.x + p.width / 2
         val centerY = p.y + p.height / 2
@@ -131,8 +168,9 @@ object FloatingOrb {
     private fun show(context: Context, startActive: Boolean) {
         val windows = context.getSystemService(WindowManager::class.java)
         val density = context.resources.displayMetrics.density
-        val size = sizePx(context, startActive)
         val settings = Settings(context)
+        val startAnime = settings.avatarStyle == AvatarStyle.Anime
+        val size = sizePx(context, startActive, startAnime)
         val screen = context.resources.displayMetrics
         val defaultX = (screen.widthPixels - size) / 2
         val defaultY = (screen.heightPixels - size - (BOTTOM_MARGIN_DP * density).roundToInt()).coerceAtLeast(0)
@@ -161,10 +199,12 @@ object FloatingOrb {
             val state by session.state.collectAsStateWithLifecycle()
             val localPhase by local.phase.collectAsStateWithLifecycle()
             val level by session.level.collectAsStateWithLifecycle()
-            val prefs = androidx.compose.runtime.remember { Settings(context) }
-            var avatarStyle by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(prefs.avatarStyle) }
-            var assistantCategory by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(prefs.assistantCategory) }
-            var avatarCharacterId by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(prefs.activeAvatarCharacterId()) }
+            val prefs = remember { Settings(context) }
+            var avatarStyle by remember { mutableStateOf(prefs.avatarStyle) }
+            var assistantCategory by remember { mutableStateOf(prefs.assistantCategory) }
+            var avatarCharacterId by remember { mutableStateOf(prefs.activeAvatarCharacterId()) }
+            var animeControlsVisible by remember { mutableStateOf(false) }
+
             androidx.compose.runtime.DisposableEffect(prefs) {
                 val listener = prefs.watch {
                     avatarStyle = prefs.avatarStyle
@@ -181,17 +221,40 @@ object FloatingOrb {
                 else -> Phase.Off
             }
             val isActive = phase != Phase.Off
-            LaunchedEffect(isActive) {
-                applySize(context, active = isActive, forceBottomCenter = false)
+            val isAnime = avatarStyle == AvatarStyle.Anime
+            LaunchedEffect(isActive, isAnime) {
+                applySize(context, active = isActive, forceBottomCenter = false, isAnime = isAnime)
             }
+            LaunchedEffect(animeControlsVisible) {
+                if (animeControlsVisible) {
+                    delay(5_500L)
+                    animeControlsVisible = false
+                }
+            }
+
             ShilexTheme {
                 Box(
                     Modifier
                         .fillMaxSize()
                         .aspectRatio(1f)
-                        .semantics { contentDescription = "${Branding.ASSISTANT_NAME}: tap to talk, double-tap to type" }
-                        .pointerInput(Unit) {
-                            detectTapGestures(onTap = { tap(context) }, onDoubleTap = { TypeBox.show(context) })
+                        .semantics {
+                            contentDescription = if (isAnime) {
+                                "${Branding.ASSISTANT_NAME}: tap for Full Screen, double-tap to type"
+                            } else {
+                                "${Branding.ASSISTANT_NAME}: tap to talk, double-tap to type"
+                            }
+                        }
+                        .pointerInput(isAnime) {
+                            detectTapGestures(
+                                onTap = {
+                                    if (isAnime) {
+                                        animeControlsVisible = !animeControlsVisible
+                                    } else {
+                                        tap(context)
+                                    }
+                                },
+                                onDoubleTap = { TypeBox.show(context) },
+                            )
                         }
                         .pointerInput(Unit) {
                             detectDragGestures(
@@ -205,7 +268,7 @@ object FloatingOrb {
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (avatarStyle == app.shilex.android.data.AvatarStyle.Anime) {
+                    if (isAnime) {
                         val lastAssistantReply = state.lines.lastOrNull { !it.fromUser }?.text.orEmpty()
                         val lastUserMessage = state.lines.lastOrNull { it.fromUser }?.text.orEmpty()
                         app.shilex.android.ui.AnimeTalkingAvatar(
@@ -217,6 +280,65 @@ object FloatingOrb {
                             latestUserMessage = lastUserMessage,
                             modifier = Modifier.fillMaxSize(),
                         )
+
+                        AnimatedVisibility(
+                            visible = animeControlsVisible,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .background(Color.Black.copy(alpha = 0.76f), RoundedCornerShape(999.dp))
+                                    .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        animeControlsVisible = false
+                                        openFullScreenStage(context)
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("floating_fullscreen_button")
+                                        .semantics { contentDescription = "Open full screen anime" },
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_fullscreen),
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.size(4.dp))
+                                    Text(
+                                        text = "Full Screen",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                }
+                                FilledIconButton(
+                                    onClick = {
+                                        animeControlsVisible = false
+                                        tap(context)
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("floating_voice_button"),
+                                    colors = IconButtonDefaults.filledIconButtonColors(
+                                        containerColor = Color.White.copy(alpha = 0.16f),
+                                        contentColor = Color.White,
+                                    ),
+                                ) {
+                                    Icon(
+                                        imageVector = if (isActive) Icons.Filled.Close else app.shilex.android.ui.MicIcon,
+                                        contentDescription = if (phase == Phase.Speaking) "Interrupt" else if (isActive) "Stop" else "Talk",
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
                     } else {
                         HomeAssistOrb(phase = phase, level = level, modifier = Modifier.fillMaxSize())
                     }
@@ -227,9 +349,19 @@ object FloatingOrb {
             .onSuccess {
                 host = orb
                 params = p
-                Diag.i("orb: shown (active=$startActive, size=${if (startActive) ACTIVE_ORB_DP else IDLE_ORB_DP}dp)")
+                Diag.i("orb: shown (active=$startActive, size=${if (startActive) if (startAnime) ACTIVE_ANIME_DP else ACTIVE_ORB_DP else IDLE_ORB_DP}dp)")
             }
             .onFailure { Diag.w("orb: couldn't show (${it.javaClass.simpleName})") }
+    }
+
+    /** Hides the compact floating overlay and launches [FullScreenAnimeStage] while keeping the live session running. */
+    private fun openFullScreenStage(context: Context) {
+        dismiss(context)
+        context.startActivity(
+            Intent(context, AssistActivity::class.java)
+                .putExtra(AssistActivity.EXTRA_START_FULLSCREEN, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+        )
     }
 
     private fun hide(context: Context) {
@@ -298,6 +430,7 @@ object FloatingOrb {
     }
 
     private const val ACTIVE_ORB_DP = 196
+    private const val ACTIVE_ANIME_DP = 224
     private const val IDLE_ORB_DP = 88
     private const val BOTTOM_MARGIN_DP = 32f
 }

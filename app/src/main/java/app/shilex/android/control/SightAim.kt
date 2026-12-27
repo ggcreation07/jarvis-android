@@ -22,7 +22,11 @@ import java.io.ByteArrayOutputStream
  * target, then repeats with a finer grid on the cells around it. The screenshot goes to
  * Gemini only for this request and is never stored or logged.
  */
-class SightAim(private val http: OkHttpClient, private val apiKey: String) {
+class SightAim(
+    private val http: OkHttpClient,
+    private val apiKey: String,
+    private val lowBandwidth: Boolean = false,
+) {
     sealed interface Outcome {
         data class Found(val x: Float, val y: Float, val sees: String) : Outcome
         data object NotFound : Outcome
@@ -49,7 +53,8 @@ class SightAim(private val http: OkHttpClient, private val apiKey: String) {
 
     /** Describes the live screenshot visually so the model sees icons, menus, sliders and layout. */
     suspend fun describeScreen(shot: Bitmap, focusQuestion: String = ""): DescribeOutcome = withContext(Dispatchers.IO) {
-        val scale = minOf(1f, VISION_MAX_SIDE / maxOf(shot.width.toFloat(), shot.height.toFloat()))
+        val targetMaxSide = if (lowBandwidth) LOW_BW_VISION_MAX_SIDE else VISION_MAX_SIDE
+        val scale = minOf(1f, targetMaxSide / maxOf(shot.width.toFloat(), shot.height.toFloat()))
         val scaled = if (scale < 1f) {
             Bitmap.createScaledBitmap(shot, (shot.width * scale).toInt().coerceAtLeast(1), (shot.height * scale).toInt().coerceAtLeast(1), true)
         } else {
@@ -155,7 +160,8 @@ class SightAim(private val http: OkHttpClient, private val apiKey: String) {
     private fun draw(shot: Bitmap, grid: AimGrid): Bitmap {
         val a = grid.area
         val crop = Bitmap.createBitmap(shot, a.left.toInt(), a.top.toInt(), a.width.toInt(), a.height.toInt())
-        val scale = minOf(1f, MAX_SIDE / maxOf(a.width, a.height))
+        val targetMax = if (lowBandwidth) LOW_BW_MAX_SIDE else MAX_SIDE
+        val scale = minOf(1f, targetMax / maxOf(a.width, a.height))
         val out = Bitmap.createScaledBitmap(crop, (a.width * scale).toInt(), (a.height * scale).toInt(), true)
             .copy(Bitmap.Config.ARGB_8888, true)
         val canvas = Canvas(out)
@@ -172,14 +178,18 @@ class SightAim(private val http: OkHttpClient, private val apiKey: String) {
         return out
     }
 
-    private fun jpeg(bitmap: Bitmap): ByteArray =
-        ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 80, it) }.toByteArray()
+    private fun jpeg(bitmap: Bitmap): ByteArray {
+        val quality = if (lowBandwidth) 58 else 80
+        return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, quality, it) }.toByteArray()
+    }
 
     private companion object {
         const val ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
         const val MODEL = "gemini-flash-latest"
         const val MAX_SIDE = 1024f
+        const val LOW_BW_MAX_SIDE = 768f
         const val VISION_MAX_SIDE = 1280f
+        const val LOW_BW_VISION_MAX_SIDE = 800f
         const val LABEL_PX = 22f
         const val FAILED = "Gemini couldn't look at the screen just now."
     }

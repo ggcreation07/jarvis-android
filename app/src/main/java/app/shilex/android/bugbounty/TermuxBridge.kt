@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import app.shilex.android.Diag
+import app.shilex.android.data.KeyVault
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -16,6 +17,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withTimeoutOrNull
+
+enum class TermuxTransport { SSH, RUN_COMMAND }
 
 /** Metadata for one supported safe Termux reconnaissance/analysis CLI tool. */
 data class TermuxToolSpec(
@@ -35,6 +38,8 @@ data class TermuxEnvironmentStatus(
     val discoveryOutput: String = "",
     val connectionState: TermuxConnectionState = TermuxConnectionState.NotChecked,
     val autoRunEnabled: Boolean = false,
+    val transportMode: TermuxTransport = TermuxTransport.SSH,
+    val sshConfig: TermuxSshConfig = TermuxSshConfig(),
 )
 
 sealed class TermuxDispatchResult {
@@ -60,6 +65,8 @@ object TermuxBridge {
     const val TERMUX_HOME_DIR = "/data/data/com.termux/files/home"
     const val SETUP_COMMAND =
         "mkdir -p ~/.termux && (grep -q '^allow-external-apps' ~/.termux/termux.properties 2>/dev/null && sed -i 's/^allow-external-apps.*/allow-external-apps = true/' ~/.termux/termux.properties || echo 'allow-external-apps = true' >> ~/.termux/termux.properties) && termux-reload-settings"
+    const val SSH_SETUP_COMMAND =
+        "pkg update -y && pkg install openssh -y && (grep -q '^PasswordAuthentication yes' \$PREFIX/etc/ssh/sshd_config 2>/dev/null || echo 'PasswordAuthentication yes' >> \$PREFIX/etc/ssh/sshd_config) && echo \"Username: \$(whoami)  Port: 8022\" && passwd && pkill sshd 2>/dev/null; sshd && (ss -tlnp 2>/dev/null || netstat -tln 2>/dev/null) | grep 8022"
 
     const val EXTRA_COMMAND_PATH = "com.termux.RUN_COMMAND_PATH"
     const val EXTRA_ARGUMENTS = "com.termux.RUN_COMMAND_ARGUMENTS"
@@ -70,6 +77,10 @@ object TermuxBridge {
 
     private const val PREFS_NAME = "jarvis_termux_prefs"
     private const val KEY_AUTO_RUN = "auto_run_safe_recon"
+    private const val KEY_TRANSPORT = "termux_transport_mode"
+    private const val KEY_SSH_HOST = "termux_ssh_host"
+    private const val KEY_SSH_PORT = "termux_ssh_port"
+    private const val KEY_SSH_USER = "termux_ssh_user"
     private const val MAX_LOG_ITEMS = 30
 
     val SUPPORTED_TOOLS: List<TermuxToolSpec> = listOf(
@@ -108,10 +119,82 @@ object TermuxBridge {
     private val _chainStatus = MutableStateFlow("")
     val chainStatus: StateFlow<String> = _chainStatus.asStateFlow()
 
+    private val _transportMode = MutableStateFlow(TermuxTransport.SSH)
+    val transportMode: StateFlow<TermuxTransport> = _transportMode.asStateFlow()
+
+    private val _sshConfig = MutableStateFlow(TermuxSshConfig())
+    val sshConfig: StateFlow<TermuxSshConfig> = _sshConfig.asStateFlow()
+
     fun loadPreferences(context: Context) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         _autoRunEnabled.value = prefs.getBoolean(KEY_AUTO_RUN, false)
+        val savedMode = prefs.getString(KEY_TRANSPORT, null)
+        _transportMode.value = TermuxTransport.entries.firstOrNull { it.name == savedMode } ?: TermuxTransport.SSH
+        val hasPwd = KeyVault(context.applicationContext).read(KeyVault.TERMUX_SSH_PASSWORD)?.isNotEmpty() == true
+        _sshConfig.value = TermuxSshConfig(
+            host = prefs.getString(KEY_SSH_HOST, TermuxSshConfig.DEFAULT_HOST).orEmpty().ifBlank { TermuxSshConfig.DEFAULT_HOST },
+            port = prefs.getInt(KEY_SSH_PORT, TermuxSshConfig.DEFAULT_PORT).takeIf { it in 1..65535 } ?: TermuxSshConfig.DEFAULT_PORT,
+            username = prefs.getString(KEY_SSH_USER, "").orEmpty(),
+            hasPassword = hasPwd,
+        )
     }
+
+    fun setTransportMode(context: Context, mode: TermuxTransport) {
+        _transportMode.value = mode
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_TRANSPORT, mode.name).apply()
+        _connectionState.value = TermuxConnectionState.NotChecked
+    }
+
+    fun saveSshConfig(
+        context: Context,
+        host: String,
+        port: Int,
+        username: String,
+        password: String?,
+    ): String? {
+        val appCtx = context.applicationContext
+        val vault = KeyVault(appCtx)
+        val existingPwd = vault.read(KeyVault.TERMUX_SSH_PASSWORD).orEmpty()
+        val effectivePwd = if (!password.isNullOrEmpty()) password else existingPwd
+        val cleanHost = host.trim().ifEmpty { TermuxSshConfig.DEFAULT_HOST }
+        val cleanUser = username.trim()
+        val validationError = TermuxSshClient.validateConfig(cleanHost, port, cleanUser, effectivePwd)
+        if (validationError != null) return validationError
+
+        appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_SSH_HOST, cleanHost)
+            .putInt(KEY_SSH_PORT, port)
+            .putString(KEY_SSH_USER, cleanUser)
+            .putString(KEY_TRANSPORT, TermuxTransport.SSH.name)
+            .apply()
+        if (!password.isNullOrEmpty()) {
+            vault.write(KeyVault.TERMUX_SSH_PASSWORD, password)
+        }
+        _transportMode.value = TermuxTransport.SSH
+        _sshConfig.value = TermuxSshConfig(cleanHost, port, cleanUser, hasPassword = true)
+        return null
+    }
+
+    suspend fun clearSshCredentials(context: Context) {
+        TermuxSshClient.disconnect()
+        val appCtx = context.applicationContext
+        KeyVault(appCtx).remove(KeyVault.TERMUX_SSH_PASSWORD)
+        appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .remove(KEY_SSH_USER)
+            .apply()
+        _sshConfig.value = _sshConfig.value.copy(username = "", hasPassword = false)
+        _connectionState.value = TermuxConnectionState.NotChecked
+    }
+
+    suspend fun disconnectSsh() {
+        TermuxSshClient.disconnect()
+        if (_transportMode.value == TermuxTransport.SSH) {
+            _connectionState.value = TermuxConnectionState.NotChecked
+        }
+    }
+
+    suspend fun resetSshHostKey(context: Context): Boolean = TermuxSshClient.resetHostKey(context)
 
     fun setAutoRunEnabled(context: Context, enabled: Boolean) {
         _autoRunEnabled.value = enabled
@@ -205,10 +288,11 @@ object TermuxBridge {
             pluginErrMessage = SecretRedactor.redact(result.pluginErrMessage).take(600),
         )
         if (safeResult.isPluginFailure) {
-            val hint = if (safeResult.pluginErrMessage.contains("allow-external-apps", ignoreCase = true)) {
-                "Open Termux and run the Setup Command below (allow-external-apps = true), then tap Test & Discover."
-            } else {
-                "Check Termux RUN_COMMAND permission and that the tool is installed."
+            val hint = when {
+                safeResult.pluginErrMessage.contains("allow-external-apps", ignoreCase = true) ->
+                    "Open Termux and run the Setup Command below (allow-external-apps = true), then tap Test & Discover."
+                safeResult.stderr.isNotBlank() -> safeResult.stderr
+                else -> "Check Termux RUN_COMMAND permission and that the tool is installed."
             }
             _connectionState.value = TermuxConnectionState.Error(
                 reason = safeResult.pluginErrMessage.ifBlank { "Termux plugin error ${safeResult.pluginErrCode}" },
@@ -237,11 +321,16 @@ object TermuxBridge {
         val installed = isTermuxInstalled(context)
         val serviceOk = installed && isRunCommandServiceAvailable(context)
         val permOk = hasRunCommandPermission(context)
-        val effectiveConn = when {
-            !installed -> TermuxConnectionState.TermuxNotInstalled
-            !serviceOk -> TermuxConnectionState.ServiceUnavailable
-            !permOk -> TermuxConnectionState.PermissionRequired
-            else -> _connectionState.value
+        val mode = _transportMode.value
+        val effectiveConn = if (mode == TermuxTransport.SSH) {
+            _connectionState.value
+        } else {
+            when {
+                !installed -> TermuxConnectionState.TermuxNotInstalled
+                !serviceOk -> TermuxConnectionState.ServiceUnavailable
+                !permOk -> TermuxConnectionState.PermissionRequired
+                else -> _connectionState.value
+            }
         }
         return TermuxEnvironmentStatus(
             termuxInstalled = installed,
@@ -255,6 +344,8 @@ object TermuxBridge {
             discoveryOutput = lastDiscoveryText,
             connectionState = effectiveConn,
             autoRunEnabled = _autoRunEnabled.value,
+            transportMode = mode,
+            sshConfig = _sshConfig.value,
         )
     }
 
@@ -277,7 +368,7 @@ object TermuxBridge {
 
     /** Generates a read-only probe that detects Termux tools in both `/usr/bin` and `~/go/bin`. */
     fun buildToolDiscoveryCommand(): String =
-        "export PATH=\"\$PATH:\$HOME/go/bin\"; echo JARVIS_PONG; for t in dig nslookup host whois curl openssl jq nmap subfinder httpx; do p=\$(command -v \"\$t\" 2>/dev/null || true); [ -n \"\$p\" ] && echo \"JARVIS_OK:\$t:\$p\"; done; true"
+        "export PATH=\"$TERMUX_BIN_DIR:\$HOME/go/bin:\$PATH\"; echo JARVIS_PONG; for t in dig nslookup host whois curl openssl jq nmap subfinder httpx; do p=\$(command -v \"\$t\" 2>/dev/null || true); [ -n \"\$p\" ] && echo \"JARVIS_OK:\$t:\$p\"; done; true"
 
     /** Dispatches a scope-validated command to Termux. Honors [userConfirmed] or opt-in [autoRunEnabled]. */
     fun dispatchAuthorizedCommand(
@@ -316,6 +407,9 @@ object TermuxBridge {
         userConfirmed: Boolean,
         timeoutMs: Long = 25_000L,
     ): Pair<TermuxDispatchResult, TermuxExecutionResult?> {
+        if (_transportMode.value == TermuxTransport.SSH) {
+            return executeViaSsh(context, rawCommand, program, rateLimiter, userConfirmed, timeoutMs)
+        }
         val reqId = requestSeq.incrementAndGet()
         val deferred = CompletableDeferred<TermuxExecutionResult>()
         pendingReplies[reqId] = deferred
@@ -347,17 +441,159 @@ object TermuxBridge {
             )
             _connectionState.value = TermuxConnectionState.Error(
                 reason = "No reply from Termux within ${timeoutMs / 1000}s.",
-                setupHint = "Make sure Termux has 'allow-external-apps = true' in ~/.termux/termux.properties and run termux-reload-settings.",
+                setupHint = "Try switching to SSH mode (127.0.0.1:8022), or check 'allow-external-apps = true' in ~/.termux/termux.properties.",
             )
             _executionLog.value = (listOf(timeoutResult) + _executionLog.value).take(MAX_LOG_ITEMS)
             return dispatch to timeoutResult
         }
+        if (!reply.isPluginFailure && !reply.timedOut && program != null) {
+            val store = BugBountyStore.get(context)
+            store.recordTermuxOutput(program.id, rawCommand, reply)
+            val combined = buildString {
+                if (reply.stdout.isNotBlank()) appendLine(reply.stdout.trim())
+                if (reply.stderr.isNotBlank()) appendLine("[stderr] ${reply.stderr.trim()}")
+            }.trim()
+            if (combined.isNotEmpty()) {
+                store.addEvidence(
+                    programId = program.id,
+                    kind = "Termux (${rawCommand.take(40)})",
+                    target = rawCommand,
+                    summary = "Exit code ${reply.exitCode} from authorized Termux command.",
+                    rawSnippet = SecretRedactor.redact(combined),
+                )
+            }
+        }
         return dispatch to reply
     }
 
-    /** Dispatches the read-only tool-discovery probe and optionally awaits the real round-trip reply. */
-    suspend fun testConnectionAndDiscoverTools(context: Context, timeoutMs: Long = 10_000L): TermuxDispatchResult {
+    private suspend fun executeViaSsh(
+        context: Context,
+        rawCommand: String,
+        program: BugBountyProgram?,
+        rateLimiter: RateLimitTracker,
+        userConfirmed: Boolean,
+        timeoutMs: Long,
+    ): Pair<TermuxDispatchResult, TermuxExecutionResult?> {
+        val verdict = ScopeProtectionEngine.validateCommand(rawCommand, program)
+        when (verdict) {
+            is ScopeVerdict.Blocked -> return TermuxDispatchResult.Blocked(verdict.code, verdict.reason) to null
+            is ScopeVerdict.NeedsConfirmation -> if (!userConfirmed && !_autoRunEnabled.value) {
+                return TermuxDispatchResult.Blocked("confirmation_required", verdict.reason) to null
+            }
+            is ScopeVerdict.Allowed -> Unit
+        }
+        if (program != null) {
+            rateLimiter.checkAndAcquire(program)?.let { rateBlock ->
+                if (rateBlock is ScopeVerdict.Blocked) {
+                    return TermuxDispatchResult.Blocked(rateBlock.code, rateBlock.reason) to null
+                }
+            }
+        }
+        val tokens = ScopeProtectionEngine.tokenize(rawCommand.trim())
+        if (tokens.isEmpty()) return TermuxDispatchResult.Blocked("empty_command", "Command is empty.") to null
+        val binary = tokens.first()
+        if (!Regex("^[a-zA-Z0-9._-]+$").matches(binary)) {
+            return TermuxDispatchResult.Blocked("invalid_binary", "Invalid tool binary name.") to null
+        }
+        val args = tokens.drop(1)
+        if (args.any { arg -> arg.any { it.isISOControl() } }) {
+            return TermuxDispatchResult.Blocked("invalid_arguments", "Command arguments contain control characters.") to null
+        }
+
+        loadPreferences(context)
+        val cfg = _sshConfig.value
+        val pwd = KeyVault(context.applicationContext).read(KeyVault.TERMUX_SSH_PASSWORD).orEmpty()
+        TermuxSshClient.validateConfig(cfg.host, cfg.port, cfg.username, pwd)?.let { msg ->
+            val hint = "Open Termux, run: pkg install openssh -y && passwd && sshd, then enter Host (127.0.0.1), Port (8022), Username (whoami), and Password."
+            _connectionState.value = TermuxConnectionState.Error(msg, hint)
+            return TermuxDispatchResult.Unavailable(msg, hint) to null
+        }
+
+        val resolvedPath = discoveredPaths[binary]
+            ?.takeIf { it.startsWith(TERMUX_BIN_DIR) || it.startsWith("$TERMUX_HOME_DIR/") }
+        val shellCommand = TermuxSshClient.buildShellCommand(tokens, resolvedPath)
+        val reqId = requestSeq.incrementAndGet()
+        val reply = TermuxSshClient.execute(
+            context = context,
+            config = cfg,
+            password = pwd,
+            command = shellCommand,
+            requestId = reqId,
+            displayCommand = rawCommand,
+            timeoutMs = timeoutMs,
+        )
+        onCommandResult(reqId, rawCommand, reply)
+
+        if (reply.timedOut) {
+            _connectionState.value = TermuxConnectionState.Error(
+                reason = "SSH command timed out after ${timeoutMs / 1000}s.",
+                setupHint = "Check that Termux sshd is active and the target responds.",
+            )
+        } else if (!reply.isPluginFailure && program != null) {
+            val store = BugBountyStore.get(context)
+            store.recordTermuxOutput(program.id, rawCommand, reply)
+            val combined = buildString {
+                if (reply.stdout.isNotBlank()) appendLine(reply.stdout.trim())
+                if (reply.stderr.isNotBlank()) appendLine("[stderr] ${reply.stderr.trim()}")
+            }.trim()
+            if (combined.isNotEmpty()) {
+                store.addEvidence(
+                    programId = program.id,
+                    kind = "Termux SSH (${rawCommand.take(40)})",
+                    target = rawCommand,
+                    summary = "Exit code ${reply.exitCode} from authorized Termux SSH command.",
+                    rawSnippet = SecretRedactor.redact(combined),
+                )
+            }
+        }
+        return TermuxDispatchResult.Sent(
+            command = rawCommand,
+            message = "Executed via Termux SSH (${cfg.username}@${cfg.host}:${cfg.port}).",
+            requestId = reqId,
+        ) to reply
+    }
+
+    /** Dispatches the read-only tool-discovery probe and awaits the real round-trip reply (SSH or RUN_COMMAND). */
+    suspend fun testConnectionAndDiscoverTools(context: Context, timeoutMs: Long = 12_000L): TermuxDispatchResult {
         _connectionState.value = TermuxConnectionState.Checking
+        if (_transportMode.value == TermuxTransport.SSH) {
+            loadPreferences(context)
+            val cfg = _sshConfig.value
+            val pwd = KeyVault(context.applicationContext).read(KeyVault.TERMUX_SSH_PASSWORD).orEmpty()
+            TermuxSshClient.validateConfig(cfg.host, cfg.port, cfg.username, pwd)?.let { msg ->
+                val hint = "In Termux run: pkg update && pkg install openssh -y, passwd, sshd, whoami — then enter Host, Port 8022, Username & Password."
+                _connectionState.value = TermuxConnectionState.Error(msg, hint)
+                return TermuxDispatchResult.Unavailable(msg, hint)
+            }
+            val reqId = requestSeq.incrementAndGet()
+            val reply = TermuxSshClient.execute(
+                context = context,
+                config = cfg,
+                password = pwd,
+                command = buildToolDiscoveryCommand(),
+                requestId = reqId,
+                displayCommand = "tool-discovery",
+                timeoutMs = timeoutMs,
+            )
+            onCommandResult(reqId, "tool-discovery", reply)
+            if (reply.isPluginFailure) {
+                return TermuxDispatchResult.Unavailable(
+                    reason = reply.pluginErrMessage.ifBlank { "SSH connection failed." },
+                    setupSteps = reply.stderr.ifBlank { "Verify sshd is running in Termux on ${cfg.host}:${cfg.port}." },
+                )
+            }
+            if (reply.timedOut) {
+                val hint = "Ensure sshd is running in Termux and reachable at ${cfg.host}:${cfg.port}."
+                _connectionState.value = TermuxConnectionState.Error("SSH discovery timed out.", hint)
+                return TermuxDispatchResult.Unavailable("SSH discovery timed out.", hint)
+            }
+            return TermuxDispatchResult.Sent(
+                command = "tool-discovery",
+                message = "SSH Connected (${cfg.username}@${cfg.host}:${cfg.port})! Detected ${discoveredBinaries.size} tool(s): ${discoveredBinaries.joinToString(", ").ifEmpty { "none yet — check install hints" }}.",
+                requestId = reqId,
+            )
+        }
+
         val reqId = requestSeq.incrementAndGet()
         val deferred = CompletableDeferred<TermuxExecutionResult>()
         pendingReplies[reqId] = deferred
@@ -383,11 +619,11 @@ object TermuxBridge {
             pendingReplies.remove(reqId)
             _connectionState.value = TermuxConnectionState.Error(
                 reason = "Termux did not reply. Usually 'allow-external-apps = true' is not enabled in Termux.",
-                setupHint = "Tap 'Copy Setup Cmd', open Termux, paste & run it, then tap 'Test & Discover' again.",
+                setupHint = "Switch to SSH mode (recommended) or tap 'Copy Setup Cmd', run it in Termux, then tap 'Test & Discover' again.",
             )
             return TermuxDispatchResult.Unavailable(
                 reason = "Termux did not reply within ${timeoutMs / 1000}s.",
-                setupSteps = "Run the Setup Command in Termux to enable allow-external-apps = true and reload settings.",
+                setupSteps = "Switch to SSH mode or enable allow-external-apps = true in Termux.",
             )
         }
         if (reply.isPluginFailure) {

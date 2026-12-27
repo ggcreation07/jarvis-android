@@ -21,13 +21,15 @@ import kotlin.concurrent.withLock
  * coalesced blocks so long voice replies play smoothly even over jittery cellular connections.
  */
 internal class PcmJitterQueue(
-    private val prebufferMs: Long = DEFAULT_PREBUFFER_MS,
-    private val rebufferMs: Long = DEFAULT_REBUFFER_MS,
+    prebufferMs: Long = DEFAULT_PREBUFFER_MS,
+    rebufferMs: Long = DEFAULT_REBUFFER_MS,
     private val maxWriteBytes: Int = DEFAULT_MAX_WRITE_BYTES,
 ) {
     data class Chunk(val pcm: ByteArray, val sampleRate: Int)
     data class Batch(val pcm: ByteArray, val sampleRate: Int, val firstOfReply: Boolean)
 
+    private var prebufferMs: Long = prebufferMs
+    private var rebufferMs: Long = rebufferMs
     private val queue = ArrayDeque<Chunk>()
     private var bufferedBytes = 0L
     private var replyOpen = false
@@ -36,6 +38,11 @@ internal class PcmJitterQueue(
     private var activeRate = 0
 
     val isEmpty: Boolean get() = queue.isEmpty()
+
+    fun setLowNetworkMode(enabled: Boolean) {
+        prebufferMs = if (enabled) LOW_NET_PREBUFFER_MS else FAST_PREBUFFER_MS
+        rebufferMs = if (enabled) LOW_NET_REBUFFER_MS else FAST_REBUFFER_MS
+    }
 
     fun enqueue(pcm: ByteArray, sampleRate: Int): Boolean {
         if (pcm.isEmpty() || sampleRate <= 0) return false
@@ -126,6 +133,10 @@ internal class PcmJitterQueue(
     companion object {
         const val DEFAULT_PREBUFFER_MS = 320L
         const val DEFAULT_REBUFFER_MS = 220L
+        const val FAST_PREBUFFER_MS = 200L
+        const val FAST_REBUFFER_MS = 180L
+        const val LOW_NET_PREBUFFER_MS = 440L
+        const val LOW_NET_REBUFFER_MS = 360L
         const val DEFAULT_MAX_WRITE_BYTES = 8_192 // ~170 ms at 24 kHz mono 16-bit
     }
 }
@@ -157,6 +168,14 @@ class Speaker {
 
     /** Set true to clamp call-boost AudioTrack volume to 0.72f to prevent speaker clipping/modem AEC gating. */
     @Volatile var aecSafeVolume = false
+
+    /** Adapts jitter pre-buffering for weak/poor mobile connections vs fast connections. */
+    @Volatile var lowNetworkMode: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            lock.withLock { jitter.setLowNetworkMode(value) }
+        }
 
     /** Optional built-in speaker target on API 28+ so Bluetooth A2DP/wired headsets don't steal call audio. */
     @Volatile var preferredCallDevice: AudioDeviceInfo? = null
@@ -194,7 +213,8 @@ class Speaker {
         val durationMs = pcm.size / 2L * 1000L / sampleRate
         lock.withLock {
             val first = jitter.enqueue(pcm, sampleRate)
-            val prebufferMargin = if (first) LEAD_IN_MS + PcmJitterQueue.DEFAULT_PREBUFFER_MS else 0L
+            val bufferTarget = if (lowNetworkMode) PcmJitterQueue.LOW_NET_PREBUFFER_MS else PcmJitterQueue.FAST_PREBUFFER_MS
+            val prebufferMargin = if (first) LEAD_IN_MS + bufferTarget else 0L
             audibleUntil = maxOf(audibleUntil, now) + durationMs + prebufferMargin
             wake.signalAll()
         }

@@ -662,5 +662,76 @@ class AnimeAvatarTest {
         }
         assertTrue("Calm idle should smoothly settle back waist-up (${settled.zoom})", settled.zoom > 1.38f)
     }
+
+    @Test
+    fun calmIdleAndCommandPhrasesStayWaistUpWithoutHardcodedTriggers() {
+        val choreographer = DynamicStageChoreographer(MotionSeed.fromEntropy(777L))
+        // Even if the user types or says command-like text, silent/listening phase stays stomach/waist-up.
+        val calmState = choreographer.step(
+            dtSeconds = 0.016f,
+            phase = Phase.Listening,
+            signal = app.shilex.android.audio.SpeechSignal(userEmotionHintText = "chal kar dikhao"),
+            emotion = AnimeEmotion.Listening,
+        )
+        assertTrue("Default full screen must frame stomach/waist-up (${calmState.zoom})", calmState.zoom > 1.55f)
+        assertEquals(StageMotionStyle.Calm, calmState.motionStyle)
+        assertTrue("Close-up should hide ground floor shadow", calmState.shadowAlpha < 0.05f)
+    }
+
+    @Test
+    fun dynamicMotionStylesAndFullBodyRigReactToLiveMoodAndVoiceEnergy() {
+        val energetic = app.shilex.android.audio.SpeechSignal(
+            hasLiveAudio = true,
+            speakingEnvelope = 0.85f,
+            speakingPitch = 0.72f,
+            speakingRate = 1.38f,
+            syllablePulse = 0.80f,
+            turnSerial = 1,
+        )
+
+        // Confident neutral energetic speaking -> Walk stride + head-to-feet zoom-out + shadow.
+        val walkChoreographer = DynamicStageChoreographer(MotionSeed.fromEntropy(777L))
+        var walking = walkChoreographer.step(0.016f, Phase.Off, app.shilex.android.audio.SpeechSignal())
+        val xSamples = mutableListOf<Float>()
+        repeat(95) {
+            walking = walkChoreographer.step(0.02f, Phase.Speaking, energetic, emotion = AnimeEmotion.Neutral)
+            xSamples += walking.panXNorm
+        }
+        assertTrue("Energetic conversation must zoom camera out head-to-feet (${walking.zoom})", walking.zoom < 1.0f)
+        assertEquals(StageMotionStyle.Walk, walking.motionStyle)
+        assertTrue("Zoomed-out motion must show floor contact shadow (${walking.shadowAlpha})", walking.shadowAlpha > 0.70f)
+        assertTrue("Dynamic walk must travel smoothly across stage (${xSamples.max() - xSamples.min()})", (xSamples.max() - xSamples.min()) > 0.05f)
+
+        // Funny / upbeat Happy -> Groove.
+        val grooveState = walkChoreographer.step(0.02f, Phase.Speaking, energetic, emotion = AnimeEmotion.Funny)
+        assertEquals(StageMotionStyle.Groove, grooveState.motionStyle)
+
+        // Surprised with sharp vocal spike -> Hop.
+        val hopState = walkChoreographer.step(0.02f, Phase.Speaking, energetic.copy(syllablePulse = 0.90f), emotion = AnimeEmotion.Surprised)
+        assertEquals(StageMotionStyle.Hop, hopState.motionStyle)
+
+        // Thinking / Curiosity -> Poise.
+        val poiseState = walkChoreographer.step(0.02f, Phase.Speaking, energetic.copy(speakingEnvelope = 0.45f), emotion = AnimeEmotion.Thinking)
+        assertEquals(StageMotionStyle.Poise, poiseState.motionStyle)
+
+        // Verify articulated alternating legs span across gait cycle cleanly.
+        val spec = AnimeCharacterCatalog.all.first()
+        val strideA = AnimeFullBodyRig.computePose(spec, StageMotionStyle.Walk, walkPhase = 0.4f, intensity = 1f)
+        val strideB = AnimeFullBodyRig.computePose(spec, StageMotionStyle.Walk, walkPhase = 3.54f, intensity = 1f)
+        assertTrue(
+            "Alternating stride must swing left & right ankles apart (${strideA.leftLeg.ankleX} vs ${strideB.leftLeg.ankleX})",
+            kotlin.math.abs(strideA.leftLeg.ankleX - strideB.leftLeg.ankleX) > 0.05f,
+        )
+        assertTrue("Full body feet stay near ground level", strideA.leftLeg.ankleY in 1.55f..1.86f)
+
+        // Returning to idle glides smoothly back to stomach-up close-up.
+        var settled = walking
+        repeat(180) {
+            settled = walkChoreographer.step(0.02f, Phase.Off, app.shilex.android.audio.SpeechSignal())
+        }
+        assertTrue("Camera should return smoothly to stomach-up close-up (${settled.zoom})", settled.zoom > 1.55f)
+        assertEquals(StageMotionStyle.Calm, settled.motionStyle)
+    }
 }
+
 

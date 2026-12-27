@@ -133,10 +133,15 @@ class NumberOverlay(private val service: ControlService) {
             ActionGate.Verdict.Allow -> if (service.click(node)) Picked("", true) else Picked("That tap didn't go through.", false)
             ActionGate.Verdict.Refuse -> Picked(ActionGate.say(decision), false)
             ActionGate.Verdict.NeedsApproval -> {
+                val pkg = node.packageName?.toString().orEmpty()
                 val key = service.approvalKey(node)
+                if (decision.risk == ControlRules.Risk.Outgoing && service.overlay.hasTrustedPackage(pkg)) {
+                    val approval = ActionGate.grant(key, SystemClock.elapsedRealtime())
+                    return if (service.click(node, approval)) Picked("", true) else Picked("That tap didn't go through.", false)
+                }
                 val what = "Tap \"${ScreenText.shorten(service.labelOf(node).ifEmpty { fallbackName })}\""
                 scope.launch {
-                    val approval = service.overlay.approve(what, key)
+                    val approval = service.overlay.approve(what, key, decision.risk)
                     if (approval != null) service.click(node, approval)
                 }
                 Picked(ActionGate.say(decision), false)

@@ -69,6 +69,7 @@ class KeyVault(context: Context) {
 
     companion object {
         const val GEMINI_KEY = "gemini_api_key"
+        const val TERMUX_SSH_PASSWORD = "termux_ssh_password"
         private const val KEYSTORE = "AndroidKeyStore"
         private const val ALIAS = "shilex_vault"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"

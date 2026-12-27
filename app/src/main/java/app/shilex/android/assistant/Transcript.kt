@@ -6,6 +6,7 @@ data class Line(
     val text: String,
     val speakerId: String? = null,
     val speakerLabel: String? = null,
+    val commands: List<String> = emptyList(),
 )
 
 /** Builds conversation lines from streamed transcription pieces, splitting when active user speaker switches. */
@@ -24,9 +25,36 @@ class Transcript(private val limit: Int = 60) {
         val last = lines.lastOrNull()
         val sameSpeaker = !fromUser || last == null || (last.speakerId == speakerId && last.speakerLabel == speakerLabel)
         if (open && last != null && last.fromUser == fromUser && sameSpeaker) {
-            lines[lines.lastIndex] = last.copy(text = (last.text + piece).replace(SPACES, " ").trim())
+            val joined = if (last.text.isEmpty()) piece else last.text + piece
+            lines[lines.lastIndex] = last.copy(text = joined.replace(HORIZONTAL_SPACES, " ").trim(' ', '\t'))
         } else {
-            lines += Line(nextId++, fromUser, piece.trim(), speakerId = speakerId, speakerLabel = speakerLabel)
+            lines += Line(
+                id = nextId++,
+                fromUser = fromUser,
+                text = piece.replace(HORIZONTAL_SPACES, " ").trim(' ', '\t'),
+                speakerId = speakerId,
+                speakerLabel = speakerLabel,
+            )
+            if (lines.size > limit) lines.removeAt(0)
+            open = true
+        }
+        return lines.toList()
+    }
+
+    /** Attaches exact, standalone commands to the current or new assistant turn (separate from chat prose). */
+    @Synchronized
+    fun attachCommands(rawCommands: List<String>): List<Line> {
+        val clean = rawCommands
+            .map { it.trim().removePrefix("$ ").trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (clean.isEmpty()) return lines.toList()
+        val last = lines.lastOrNull()
+        if (open && last != null && !last.fromUser) {
+            val merged = (last.commands + clean).distinct()
+            lines[lines.lastIndex] = last.copy(commands = merged)
+        } else {
+            lines += Line(id = nextId++, fromUser = false, text = "", commands = clean)
             if (lines.size > limit) lines.removeAt(0)
             open = true
         }
@@ -65,6 +93,6 @@ class Transcript(private val limit: Int = 60) {
     }
 
     private companion object {
-        val SPACES = Regex("""\s+""")
+        val HORIZONTAL_SPACES = Regex("""[ \t]+""")
     }
 }

@@ -20,10 +20,13 @@ import app.shilex.android.audio.SpeechExpressionBus
 import app.shilex.android.audio.VOICE_LEVEL
 import app.shilex.android.audio.headphonesConnected
 import app.shilex.android.audio.pcmLevel
+import app.shilex.android.bugbounty.BugBountyStore
 import app.shilex.android.data.AssistantCategory
 import app.shilex.android.data.KeyCheckResult
 import app.shilex.android.data.KeyVault
+import app.shilex.android.data.LiveModels
 import app.shilex.android.data.Network
+import app.shilex.android.data.NetworkQuality
 import app.shilex.android.data.Settings
 import app.shilex.android.data.UsageStats
 import app.shilex.android.data.checkGeminiKey
@@ -56,6 +59,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -70,6 +75,8 @@ data class UiState(
     val permissionNeeded: String? = null,
     /** True while the microphone is actively capturing voice for this session (false during typed chat). */
     val micActive: Boolean = false,
+    /** Live network reachability/quality for Gemini and web features. */
+    val networkQuality: NetworkQuality = NetworkQuality.Good,
 )
 
 /**
@@ -81,7 +88,13 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val vault = KeyVault(app)
     private val settings = Settings(app)
-    private val http = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
+        .pingInterval(15, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .connectionPool(ConnectionPool(4, 2, TimeUnit.MINUTES))
+        .build()
     private val client = LiveClient(http)
     private val speaker = Speaker()
     private val mic = MicRecorder(
@@ -127,7 +140,12 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     /** Set by MainActivity; apps can only be opened directly while JARVIS is on screen. */
     @Volatile var screenVisible = false
 
-    private val _state = MutableStateFlow(UiState(hasKey = vault.read(KeyVault.GEMINI_KEY) != null))
+    private val _state = MutableStateFlow(
+        UiState(
+            hasKey = vault.read(KeyVault.GEMINI_KEY) != null,
+            networkQuality = Network.assess(app).quality,
+        ),
+    )
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     val activeSpeaker: StateFlow<SpeakerMatchResult?> = speakerRecognition.activeMatch
@@ -145,7 +163,9 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             SpeechExpressionBus.onInterrupted()
         }
         BusyCallManager.hydrate(app)
-        speakerRecognition.refreshIdleStatus()
+        if (speakerRecognition.isEnabled()) {
+            speakerRecognition.refreshIdleStatus()
+        }
         val savedLines = runCatching { memory.recentTranscript() }.getOrDefault(emptyList())
         if (savedLines.isNotEmpty()) {
             val profileNames = if (speakerRecognition.isEnabled()) {
@@ -155,12 +175,17 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             }
             savedLines.forEach { saved ->
                 val label = saved.speakerId.takeIf { it.isNotEmpty() }?.let { profileNames[it] }
-                transcript.add(
-                    fromUser = saved.fromUser,
-                    piece = saved.text,
-                    speakerId = saved.speakerId.ifEmpty { null },
-                    speakerLabel = label,
-                )
+                if (saved.text.isNotBlank()) {
+                    transcript.add(
+                        fromUser = saved.fromUser,
+                        piece = saved.text,
+                        speakerId = saved.speakerId.ifEmpty { null },
+                        speakerLabel = label,
+                    )
+                }
+                if (saved.commands.isNotEmpty()) {
+                    transcript.attachCommands(saved.commands)
+                }
                 transcript.endTurn()
             }
             _state.update { it.copy(lines = transcript.snapshot()) }
@@ -183,6 +208,10 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
 
     /** True only when this session is using the microphone (false during pure typing chat). */
     val usesMic: Boolean get() = wanted && micWanted
+
+    /** True while Busy Call AI speakerphone mode is actively handling a call. */
+    val isBusyCallActive: Boolean get() = busyCallActive
+
     @Volatile private var resumeHandle: String? = null
     @Volatile private var droppingReply = false
     @Volatile private var interruptedByVoice = false
@@ -193,7 +222,12 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     @Volatile private var busyCallInstruction: String? = null
     @Volatile private var busyRecentUserText = ""
     @Volatile private var busyOwnerMatchStreak = 0
+    @Volatile private var waitingForReconnectNet = false
+    @Volatile private var networkUnwatch: (() -> Unit)? = null
     private var retries = 0
+    private var connectJob: Job? = null
+    private var slowConnectJob: Job? = null
+    private var modelRefreshJob: Job? = null
     private var reconnectJob: Job? = null
     private var micRetryJob: Job? = null
 
@@ -234,10 +268,32 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
      */
     fun start(firstText: String? = null, recordUser: Boolean = true, useMic: Boolean = true) {
         if (firstText != null && recordUser) {
+            SpeechExpressionBus.onUserText(firstText)
             recordChatLine(fromUser = true, text = firstText)
+        }
+        val net = Network.assess(app)
+        _state.update { it.copy(networkQuality = net.quality) }
+        speaker.lowNetworkMode = net.quality == NetworkQuality.Poor
+        if (net.isPoorOrOffline) {
+            VoiceService.networkIssueTone(
+                app,
+                net.quality,
+                fromUserAction = true,
+                communicationOutput = speaker.communicationOutput,
+            )
+        }
+        if (!wanted && net.isOffline && !useMic && firstText != null) {
+            recordChatLine(fromUser = false, text = Network.OFFLINE_REPLY)
+            LocalTurn.get(app).speak(Network.OFFLINE_REPLY)
+            return
         }
         // Typed or followed-up during an existing session (Home, Assist, or floating orb).
         if (wanted && firstText != null) {
+            if (net.isOffline) {
+                recordChatLine(fromUser = false, text = Network.OFFLINE_REPLY)
+                LocalTurn.get(app).speak(Network.OFFLINE_REPLY)
+                return
+            }
             if (_state.value.phase == Phase.Speaking || speaker.isAudible()) {
                 interrupt("typed follow-up", expectNewReply = true)
             }
@@ -263,6 +319,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         wanted = true
         micWanted = useMic
         socketReady = false
+        waitingForReconnectNet = false
         retries = 0
         resumeHandle = null
         clearPreRoll()
@@ -272,9 +329,10 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         resetTurnLog()
         speakerRecognition.resetSession()
         musicAsked = false
-        Diag.i("session: start (useMic=$useMic, headphones=${headphonesConnected(app)})")
+        startNetworkWatch()
+        Diag.i("session: start (useMic=$useMic, net=${net.quality}, headphones=${headphonesConnected(app)})")
         talkOver.reset(newConversation = true)
-        _state.update { it.copy(micActive = useMic) }
+        _state.update { it.copy(micActive = useMic, networkQuality = net.quality) }
         if (useMic) {
             // Keep the microphone foreground service alive only when the mic is actually used.
             VoiceService.start(app)
@@ -445,6 +503,14 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         clearPreRoll()
         speechGate.setBluetoothMode(false)
         speechGate.reset(resetFloor = true)
+        waitingForReconnectNet = false
+        stopNetworkWatch()
+        connectJob?.cancel()
+        connectJob = null
+        slowConnectJob?.cancel()
+        slowConnectJob = null
+        modelRefreshJob?.cancel()
+        modelRefreshJob = null
         reconnectJob?.cancel()
         reconnectJob = null
         micRetryJob?.cancel()
@@ -458,12 +524,19 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         mic.stop()
         client.close()
         speaker.flush()
+        speaker.lowNetworkMode = false
         transcript.endTurn()
         persistConversationMemory()
         speakerRecognition.resetSession()
         VoiceService.stop(app)
         SpeechExpressionBus.onSessionIdle()
-        _state.update { it.copy(phase = Phase.Off, micActive = false) }
+        _state.update {
+            it.copy(
+                phase = Phase.Off,
+                micActive = false,
+                networkQuality = Network.assess(app).quality,
+            )
+        }
         _level.value = 0f
     }
 
@@ -588,6 +661,17 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         }
     }
 
+    /** Attaches exact standalone commands to the current/next assistant chat turn (outside normal chat prose). */
+    fun recordChatCommands(commands: List<String>) {
+        if (commands.isEmpty()) return
+        lastActivity = SystemClock.elapsedRealtime()
+        val updated = transcript.attachCommands(commands)
+        _state.update { it.copy(lines = updated) }
+        if (!busyCallActive) {
+            runCatching { saveTranscriptSnapshot(updated) }
+        }
+    }
+
     /** Clears the visible conversation lines from the Home screen. */
     fun clearChat() {
         transcript.clear()
@@ -601,7 +685,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         runCatching {
             saveTranscriptSnapshot(lines)
             lines.takeLast(10).forEach { line ->
-                if (canSaveSpeakerMemory(line.speakerId)) {
+                if (line.text.isNotBlank() && canSaveSpeakerMemory(line.speakerId)) {
                     memory.addChatHighlight(line.text, fromUser = line.fromUser, speakerId = line.speakerId.orEmpty())
                 }
             }
@@ -610,7 +694,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
 
     private fun saveTranscriptSnapshot(lines: List<Line>) {
         val nowMs = System.currentTimeMillis()
-        memory.saveRecentTranscript(lines.map { ChatMemory(it.text, it.fromUser, nowMs, it.speakerId.orEmpty()) })
+        memory.saveRecentTranscript(lines.map { ChatMemory(it.text, it.fromUser, nowMs, it.speakerId.orEmpty(), it.commands) })
     }
 
     private fun activeSpeakerTag(fromUser: Boolean): Pair<String?, String?> {
@@ -664,21 +748,108 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         preRollHasSpeech = false
     }
 
+    private fun startNetworkWatch() {
+        if (networkUnwatch != null) return
+        networkUnwatch = Network.watch(app) { status ->
+            _state.update { it.copy(networkQuality = status.quality) }
+            speaker.lowNetworkMode = status.quality == NetworkQuality.Poor
+            if (!wanted) return@watch
+            if (status.isPoorOrOffline) {
+                VoiceService.networkIssueTone(
+                    app,
+                    status.quality,
+                    fromUserAction = false,
+                    communicationOutput = speaker.communicationOutput,
+                )
+            } else if (waitingForReconnectNet && !socketReady) {
+                waitingForReconnectNet = false
+                reconnectJob?.cancel()
+                reconnectJob = null
+                scope.launch {
+                    if (wanted && !socketReady) connect()
+                }
+            }
+        }
+    }
+
+    private fun stopNetworkWatch() {
+        networkUnwatch?.invoke()
+        networkUnwatch = null
+    }
+
+    private fun scheduleOfflineWaitReconnect() {
+        waitingForReconnectNet = true
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            while (isActive && wanted && !Network.online(app)) {
+                delay(OFFLINE_WAIT_MS)
+            }
+            waitingForReconnectNet = false
+            if (isActive && wanted && !socketReady) {
+                if (retries > 2) resumeHandle = null
+                connect()
+            }
+        }
+    }
+
     private fun connect() {
         val key = vault.read(KeyVault.GEMINI_KEY)
         if (key == null) {
             wanted = false
             micWanted = false
             socketReady = false
+            waitingForReconnectNet = false
+            stopNetworkWatch()
             VoiceService.stop(app)
             FloatingOrb.sync(app)
             _state.update { it.copy(hasKey = false, phase = Phase.Off, micActive = false) }
             return
         }
+        startNetworkWatch()
         socketReady = false
-        _state.update { it.copy(phase = Phase.Connecting, problem = null) }
+        connectJob?.cancel()
+        slowConnectJob?.cancel()
+        val net = Network.assess(app)
+        speaker.lowNetworkMode = net.quality == NetworkQuality.Poor
+        _state.update { it.copy(phase = Phase.Connecting, problem = null, networkQuality = net.quality) }
+        if (net.isOffline) {
+            Diag.w("socket: offline before connect, waiting for network")
+            VoiceService.networkIssueTone(
+                app,
+                NetworkQuality.Offline,
+                fromUserAction = false,
+                communicationOutput = speaker.communicationOutput,
+            )
+            scheduleOfflineWaitReconnect()
+            return
+        }
         connectAt = SystemClock.elapsedRealtime()
-        Diag.i("socket: connecting (try ${retries + 1}, resume=${resumeHandle != null}, model=${settings.model})")
+        val compactForLowNet = net.quality == NetworkQuality.Poor
+        Diag.i("socket: connecting (try ${retries + 1}, resume=${resumeHandle != null}, model=${settings.model}, net=${net.quality})")
+        slowConnectJob = scope.launch {
+            delay(SLOW_CONNECT_MS)
+            if (wanted && !socketReady) {
+                Diag.w("socket: slow handshake (> ${SLOW_CONNECT_MS}ms), tuning for weak network")
+                speaker.lowNetworkMode = true
+                _state.update {
+                    if (it.networkQuality == NetworkQuality.Good) it.copy(networkQuality = NetworkQuality.Poor) else it
+                }
+                VoiceService.networkIssueTone(
+                    app,
+                    NetworkQuality.Poor,
+                    fromUserAction = false,
+                    communicationOutput = speaker.communicationOutput,
+                )
+            }
+        }
+        connectJob = scope.launch(Dispatchers.IO) {
+            val setup = buildSetupPayload(compactForLowNet)
+            if (!isActive || !wanted) return@launch
+            client.connect(key, setup, this@VoiceSession)
+        }
+    }
+
+    private fun buildSetupPayload(compactForLowNet: Boolean): LiveProtocol.Setup {
         val systemInstruction = if (busyCallActive && busyCallInstruction != null) {
             busyCallInstruction!!
         } else {
@@ -688,34 +859,47 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             val phoneLocked = runCatching { LockedUse.locked(app) }.getOrDefault(false)
             val otherOrUnknownActive = recOn && match != null && !match.isPrimarySpeaker &&
                 match.status != RecognitionStatus.NO_PROFILES && match.status != RecognitionStatus.DISABLED
-            val memoryContext = when {
+            val baseMemoryContext = when {
                 phoneLocked -> ""
                 recOn && enrolledCount > 0 && match != null -> {
                     val active = match.takeIf { it.status == RecognitionStatus.IDENTIFIED }?.speaker
                     if (active != null && active.memoryScope != SpeakerMemoryScope.NONE) {
                         ConversationMemoryRules.buildScopedPromptContext(
-                            notes = memory.notes(),
-                            calls = memory.busyCalls(),
-                            highlights = memory.chatHighlights(),
+                            notes = if (compactForLowNet) memory.notes().takeLast(6) else memory.notes(),
+                            calls = if (compactForLowNet) memory.busyCalls().takeLast(4) else memory.busyCalls(),
+                            highlights = if (compactForLowNet) memory.chatHighlights().takeLast(6) else memory.chatHighlights(),
                             speakerId = active.id,
                             scope = active.memoryScope,
                             includeCalls = true,
                         )
                     } else {
-                        // Unknown / uncertain voice: withhold personal notes
                         ""
                     }
                 }
                 else -> ConversationMemoryRules.buildPromptContext(
-                    notes = memory.notes(),
-                    calls = memory.busyCalls(),
-                    highlights = memory.chatHighlights(),
+                    notes = if (compactForLowNet) memory.notes().takeLast(6) else memory.notes(),
+                    calls = if (compactForLowNet) memory.busyCalls().takeLast(4) else memory.busyCalls(),
+                    highlights = if (compactForLowNet) memory.chatHighlights().takeLast(6) else memory.chatHighlights(),
                 )
             }
+            val huntingContext = if (!phoneLocked && !otherOrUnknownActive) {
+                BugBountyStore.get(app).buildHuntingPromptContext().let { ctx ->
+                    if (compactForLowNet) ctx.take(700) else ctx
+                }
+            } else {
+                ""
+            }
+            val memoryContext = listOf(baseMemoryContext, huntingContext)
+                .filter { it.isNotBlank() }
+                .joinToString("\n\n")
             Instructions.build(
                 replyLanguage = settings.replyLanguage,
                 now = java.time.ZonedDateTime.now(),
-                habits = if (settings.learning && !otherOrUnknownActive) Habits.get(app).summaryUnlessLocked(app, java.time.LocalTime.now().hour) else "",
+                habits = if (!compactForLowNet && settings.learning && !otherOrUnknownActive) {
+                    Habits.get(app).summaryUnlessLocked(app, java.time.LocalTime.now().hour)
+                } else {
+                    ""
+                },
                 userName = if (otherOrUnknownActive) "" else settings.userName,
                 assistantName = settings.assistantName,
                 assistantCategory = settings.assistantCategory,
@@ -724,7 +908,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 speakerContext = SpeakerContextBuilder.buildPromptSection(match, enrolledCount, recOn),
             )
         }
-        val setup = LiveProtocol.Setup(
+        return LiveProtocol.Setup(
             model = settings.model,
             systemInstruction = systemInstruction,
             voice = settings.voice,
@@ -732,7 +916,6 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             resumeHandle = resumeHandle,
             tools = tools.declarations(),
         )
-        client.connect(key, setup, this)
     }
 
     override fun onEvent(event: LiveEvent) {
@@ -740,7 +923,12 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         when (event) {
             LiveEvent.SetupComplete -> {
                 Diag.i("socket: ready in ${SystemClock.elapsedRealtime() - connectAt} ms")
+                slowConnectJob?.cancel()
+                slowConnectJob = null
+                waitingForReconnectNet = false
                 retries = 0
+                val net = Network.assess(app)
+                speaker.lowNetworkMode = net.quality == NetworkQuality.Poor
                 if (micWanted) ensureMicStarted()
                 val buffered = synchronized(preRollLock) {
                     val out = if (micWanted && preRollHasSpeech) preRoll.toList() else emptyList()
@@ -750,7 +938,25 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                     out
                 }
                 buffered.forEach { client.sendAudio(it) }
-                _state.update { it.copy(phase = Phase.Listening, problem = null, micActive = micWanted) }
+                _state.update {
+                    it.copy(
+                        phase = Phase.Listening,
+                        problem = null,
+                        micActive = micWanted,
+                        networkQuality = net.quality,
+                    )
+                }
+                if (net.quality == NetworkQuality.Good) {
+                    val key = vault.read(KeyVault.GEMINI_KEY)
+                    if (key != null && modelRefreshJob?.isActive != true) {
+                        modelRefreshJob = scope.launch(Dispatchers.IO) {
+                            delay(MODEL_REFRESH_DELAY_MS)
+                            if (wanted && socketReady && Network.assess(app).quality == NetworkQuality.Good) {
+                                LiveModels.refreshIfDue(http, key)
+                            }
+                        }
+                    }
+                }
                 val textToSend = pendingText
                 pendingText = null
                 if (textToSend != null) {
@@ -878,6 +1084,8 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
 
     override fun onClosed(problem: String?) {
         socketReady = false
+        slowConnectJob?.cancel()
+        slowConnectJob = null
         if (!wanted) {
             mic.stop()
             return
@@ -895,15 +1103,46 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             return
         }
         retries = if (cleanReset) 0 else retries + 1
-        val waitMs = if (cleanReset) 300L else (1_000L * retries).coerceAtMost(MAX_RETRY_DELAY_MS)
-        Diag.w("socket: lost (${problem ?: "closed"}), reconnecting in $waitMs ms (try $retries)")
-        _state.update { it.copy(phase = Phase.Connecting) }
+        val net = Network.assess(app)
+        val effectiveQuality = if (!cleanReset && net.quality == NetworkQuality.Good && retries >= 2) {
+            NetworkQuality.Poor
+        } else {
+            net.quality
+        }
+        speaker.lowNetworkMode = effectiveQuality == NetworkQuality.Poor
+        if (!cleanReset && (net.isPoorOrOffline || retries >= 1)) {
+            VoiceService.networkIssueTone(
+                app,
+                if (net.isOffline) NetworkQuality.Offline else NetworkQuality.Poor,
+                fromUserAction = false,
+                communicationOutput = speaker.communicationOutput,
+            )
+        }
+        val waitMs = if (cleanReset) {
+            250L
+        } else {
+            when (retries) {
+                1 -> 350L
+                2 -> 900L
+                3 -> 1_800L
+                else -> MAX_RETRY_DELAY_MS
+            }
+        }
+        Diag.w("socket: lost (${problem ?: "closed"}), reconnecting in $waitMs ms (try $retries, net=$effectiveQuality)")
+        _state.update { it.copy(phase = Phase.Connecting, networkQuality = effectiveQuality) }
+        if (net.isOffline) {
+            scheduleOfflineWaitReconnect()
+            return
+        }
+        waitingForReconnectNet = false
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
             delay(waitMs)
             while (isActive && wanted && !Network.online(app)) {
+                waitingForReconnectNet = true
                 delay(OFFLINE_WAIT_MS)
             }
+            waitingForReconnectNet = false
             if (isActive && wanted) {
                 if (retries > 2) resumeHandle = null // stale resume handle: open a fresh session
                 connect()
@@ -1069,8 +1308,10 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     }
 
     companion object {
-        private const val MAX_RETRY_DELAY_MS = 12_000L
-        private const val OFFLINE_WAIT_MS = 2_000L
+        private const val MAX_RETRY_DELAY_MS = 5_000L
+        private const val OFFLINE_WAIT_MS = 2_500L
+        private const val SLOW_CONNECT_MS = 3_000L
+        private const val MODEL_REFRESH_DELAY_MS = 8_000L
         private const val MIC_RETRY_MS = 350L
         private const val MIC_RETRY_LIMIT = 15
         private const val PRE_ROLL_CHUNKS = 25 // up to 2.5 s while SetupComplete finishes

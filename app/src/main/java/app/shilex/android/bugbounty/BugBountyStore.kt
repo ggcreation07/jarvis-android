@@ -154,13 +154,20 @@ class BugBountyStore(private val storageFile: File) {
         }
     }
 
-    fun updateProgress(programId: String, phase: String? = null, noteToAppend: String? = null) {
+    fun updateProgress(
+        programId: String,
+        phase: String? = null,
+        noteToAppend: String? = null,
+        replaceNotes: String? = null,
+    ) {
         mutateProgram(programId) { p ->
-            val nextNotes = if (!noteToAppend.isNullOrBlank()) {
-                val safe = SecretRedactor.redact(noteToAppend.trim())
-                if (p.progressNotes.isBlank()) safe else "${p.progressNotes}\n$safe"
-            } else {
-                p.progressNotes
+            val nextNotes = when {
+                replaceNotes != null -> SecretRedactor.redact(replaceNotes.trim())
+                !noteToAppend.isNullOrBlank() -> {
+                    val safe = SecretRedactor.redact(noteToAppend.trim())
+                    if (p.progressNotes.isBlank()) safe else "${p.progressNotes}\n$safe"
+                }
+                else -> p.progressNotes
             }
             p.copy(
                 testingPhase = phase?.trim()?.takeIf { it.isNotEmpty() } ?: p.testingPhase,
@@ -168,6 +175,170 @@ class BugBountyStore(private val storageFile: File) {
                 updatedAtMs = System.currentTimeMillis(),
             )
         }
+    }
+
+    fun recordReconObservation(
+        programId: String,
+        subdomains: Collection<String> = emptyList(),
+        liveHosts: Collection<String> = emptyList(),
+        technologies: Collection<String> = emptyList(),
+        openPorts: Collection<String> = emptyList(),
+        completedChecks: Collection<String> = emptyList(),
+        customAssets: Collection<String> = emptyList(),
+    ) {
+        mutateProgram(programId) { p ->
+            val cur = p.reconMemory
+            val nextMem = ReconMemory(
+                subdomains = mergeDistinctCapped(cur.subdomains, subdomains, 150),
+                liveHosts = mergeDistinctCapped(cur.liveHosts, liveHosts, 100),
+                technologies = mergeDistinctCapped(cur.technologies, technologies, 60),
+                openPorts = mergeDistinctCapped(cur.openPorts, openPorts, 60),
+                completedChecks = mergeDistinctCapped(cur.completedChecks, completedChecks, 50),
+                customAssets = mergeDistinctCapped(cur.customAssets, customAssets, 80),
+            )
+            p.copy(reconMemory = nextMem, updatedAtMs = System.currentTimeMillis())
+        }
+    }
+
+    fun recordHttpReport(programId: String, report: HttpAnalysisReport) {
+        val techClean = report.technologies.map { it.trim() }.filter { it.isNotEmpty() }
+        recordReconObservation(
+            programId = programId,
+            liveHosts = listOf("${report.target} (${report.statusLine})"),
+            technologies = techClean,
+            completedChecks = listOf("HTTP/TLS check: ${report.target} (${report.statusLine})"),
+        )
+    }
+
+    fun recordTermuxOutput(programId: String, rawCommand: String, result: TermuxExecutionResult) {
+        val program = _snapshot.value.programs.firstOrNull { it.id == programId } ?: return
+        val tokens = ScopeProtectionEngine.tokenize(rawCommand.trim())
+        val binary = tokens.firstOrNull()?.substringAfterLast('/')?.lowercase().orEmpty()
+        val combined = SecretRedactor.redact("${result.stdout}\n${result.stderr}")
+
+        val foundSubs = linkedSetOf<String>()
+        val foundHosts = linkedSetOf<String>()
+        val foundTech = linkedSetOf<String>()
+        val foundPorts = linkedSetOf<String>()
+
+        if (binary in setOf("subfinder", "dig", "host", "nslookup")) {
+            DOMAIN_EXTRACT_REGEX.findAll(combined).forEach { m ->
+                val dom = m.value.lowercase().trimEnd('.')
+                if (ScopeProtectionEngine.validateTarget(dom, program) !is ScopeVerdict.Blocked) {
+                    foundSubs += dom
+                }
+            }
+        }
+        if (binary in setOf("httpx", "curl")) {
+            URL_EXTRACT_REGEX.findAll(combined).forEach { m ->
+                val u = m.value.trimEnd('.', ',', ';')
+                if (ScopeProtectionEngine.validateTarget(u, program) !is ScopeVerdict.Blocked) {
+                    foundHosts += u
+                }
+            }
+            for (line in combined.lineSequence()) {
+                val trim = line.trim()
+                val lower = trim.lowercase()
+                if (lower.startsWith("server:") || lower.startsWith("x-powered-by:")) {
+                    foundTech += trim.take(80)
+                }
+                if (binary == "httpx" && trim.startsWith("http", ignoreCase = true)) {
+                    foundHosts += trim.take(160)
+                    Regex("""\[([^\]]+)]""").findAll(trim).forEach { bm ->
+                        val inner = bm.groupValues[1].trim()
+                        if (inner.isNotEmpty() && inner.none { it.isDigit() && inner.length <= 3 }) {
+                            foundTech += inner.take(80)
+                        }
+                    }
+                }
+            }
+        }
+        if (binary == "nmap") {
+            PORT_LINE_REGEX.findAll(combined).forEach { m ->
+                foundPorts += m.value.trim().replace(Regex("""\s+"""), " ")
+            }
+        }
+
+        val checkSummary = if (binary.isNotBlank()) {
+            "$binary: ${rawCommand.take(70)} (exit ${result.exitCode})"
+        } else {
+            rawCommand.take(70)
+        }
+        recordReconObservation(
+            programId = programId,
+            subdomains = foundSubs,
+            liveHosts = foundHosts,
+            technologies = foundTech,
+            openPorts = foundPorts,
+            completedChecks = listOf(checkSummary),
+        )
+    }
+
+    /** Builds a compact, secret-redacted bug hunting memory summary for JARVIS live prompts. */
+    fun buildHuntingPromptContext(maxChars: Int = 1800): String {
+        val snap = _snapshot.value
+        if (snap.programs.isEmpty()) return ""
+        val active = snap.selectedProgram
+        val text = buildString {
+            appendLine("Saved Bug Bounty programs (${snap.programs.size}):")
+            snap.programs.take(6).forEach { p ->
+                val mark = if (p.id == active?.id) " [ACTIVE]" else ""
+                appendLine("- ${p.name}$mark (${p.platform}, phase=${p.testingPhase}, inScope=${p.policy.inScope.size}, findings=${p.findings.size})")
+            }
+            if (active != null) {
+                appendLine("Active program details — ${active.name}:")
+                if (active.programUrl.isNotBlank()) appendLine("- URL: ${active.programUrl}")
+                if (active.policy.needsRecheck) appendLine("- WARNING: Policy changed, scope re-check required before testing.")
+                appendLine("- In-scope: ${active.policy.inScope.take(10).joinToString(", ") { it.pattern }.ifEmpty { "none" }}")
+                if (active.policy.outOfScope.isNotEmpty()) {
+                    appendLine("- Out-of-scope: ${active.policy.outOfScope.take(8).joinToString(", ") { it.pattern }}")
+                }
+                val mem = active.reconMemory
+                if (mem.subdomains.isNotEmpty()) {
+                    appendLine("- Discovered subdomains (${mem.subdomains.size}): ${mem.subdomains.take(10).joinToString(", ")}")
+                }
+                if (mem.liveHosts.isNotEmpty()) {
+                    appendLine("- Live hosts/URLs (${mem.liveHosts.size}): ${mem.liveHosts.take(8).joinToString(", ")}")
+                }
+                if (mem.technologies.isNotEmpty()) {
+                    appendLine("- Detected tech: ${mem.technologies.take(8).joinToString(", ")}")
+                }
+                if (mem.openPorts.isNotEmpty()) {
+                    appendLine("- Open ports: ${mem.openPorts.take(8).joinToString("; ")}")
+                }
+                if (mem.customAssets.isNotEmpty()) {
+                    appendLine("- Noted endpoints/assets: ${mem.customAssets.take(10).joinToString(", ")}")
+                }
+                if (mem.completedChecks.isNotEmpty()) {
+                    appendLine("- Already checked (${mem.completedChecks.size}): ${mem.completedChecks.takeLast(5).joinToString(" | ")}")
+                }
+                if (active.progressNotes.isNotBlank()) {
+                    appendLine("- Hunting notes: ${active.progressNotes.take(260)}")
+                }
+                val openTasks = active.pendingTasks.filterNot { it.done }
+                if (openTasks.isNotEmpty()) {
+                    appendLine("- Pending tasks (${openTasks.size}): ${openTasks.take(6).joinToString("; ") { it.title }}")
+                }
+                if (active.findings.isNotEmpty()) {
+                    appendLine("- Findings (${active.findings.size}): ${active.findings.take(6).joinToString("; ") { "${it.title} [${it.severity.label}/${it.status.label}] on ${it.asset}" }}")
+                }
+            }
+        }.trim()
+        return SecretRedactor.redact(text).take(maxChars)
+    }
+
+    private fun mergeDistinctCapped(existing: List<String>, additions: Collection<String>, cap: Int): List<String> {
+        if (additions.isEmpty()) return existing
+        val map = linkedMapOf<String, String>()
+        existing.forEach { item ->
+            val clean = SecretRedactor.redact(item.trim())
+            if (clean.isNotEmpty()) map[clean.lowercase()] = clean
+        }
+        additions.forEach { item ->
+            val clean = SecretRedactor.redact(item.trim())
+            if (clean.isNotEmpty()) map.putIfAbsent(clean.lowercase(), clean)
+        }
+        return map.values.toList().takeLast(cap)
     }
 
     fun addFinding(
@@ -376,6 +547,10 @@ class BugBountyStore(private val storageFile: File) {
     }
 
     companion object {
+        private val DOMAIN_EXTRACT_REGEX = Regex("""\b[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?){1,}\b""", RegexOption.IGNORE_CASE)
+        private val URL_EXTRACT_REGEX = Regex("""https?://[^\s,;)>"']+""", RegexOption.IGNORE_CASE)
+        private val PORT_LINE_REGEX = Regex("""(?m)^\d{1,5}/(?:tcp|udp)\s+open\s+[^\r\n]{1,60}""")
+
         @Volatile private var instance: BugBountyStore? = null
 
         fun get(context: Context): BugBountyStore =

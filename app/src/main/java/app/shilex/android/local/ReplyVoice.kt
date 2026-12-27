@@ -26,11 +26,29 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
         private set
     private var partDone: ((Int) -> Unit)? = null
     private var lastPart = 0
+    private var pendingReply: Pair<String, Float>? = null
+    private val pendingTimeout = Runnable {
+        if (pendingReply != null && !ready) {
+            pendingReply = null
+            Diag.w("local: TTS warmup timed out for reply")
+            onReplyDone()
+        }
+    }
 
     fun warmUp() {
         if (tts != null) return
         tts = TextToSpeech(context) { status ->
             ready = status == TextToSpeech.SUCCESS
+            if (!ready) {
+                main.post {
+                    main.removeCallbacks(pendingTimeout)
+                    if (pendingReply != null) {
+                        pendingReply = null
+                        onReplyDone()
+                    }
+                }
+                return@TextToSpeech
+            }
             tts?.language = Locale("en", "IN")
             tts?.setAudioAttributes(
                 AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build(),
@@ -93,6 +111,14 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
                     if (utteranceId == REPLY) main.post { partDone = null; onReplyDone() }
                 }
             })
+            main.post {
+                main.removeCallbacks(pendingTimeout)
+                val queued = pendingReply ?: return@post
+                pendingReply = null
+                if (!reply(queued.first, queued.second)) {
+                    onReplyDone()
+                }
+            }
         }
     }
 
@@ -106,14 +132,21 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
         )
     }
 
-    /** Speaks a turn's reply; false if the voice isn't ready (nothing is spoken then). */
+    /** Speaks a turn's reply, queueing once if TTS is still warming up. */
     fun reply(text: String, speechRate: Float = 1.0f): Boolean {
-        val voice = tts?.takeIf { ready } ?: return false
+        if (tts == null) warmUp()
+        val engine = tts ?: return false
+        if (!ready) {
+            pendingReply = text to speechRate
+            main.removeCallbacks(pendingTimeout)
+            main.postDelayed(pendingTimeout, WARMUP_TIMEOUT_MS)
+            return true
+        }
         val clampedRate = speechRate.coerceIn(0.85f, 1.15f)
-        applyCategoryVoice(voice)
-        runCatching { voice.setSpeechRate(clampedRate) }
+        applyCategoryVoice(engine)
+        runCatching { engine.setSpeechRate(clampedRate) }
         SpeechExpressionBus.registerTtsUtterance(REPLY, text, clampedRate)
-        voice.speak(text, TextToSpeech.QUEUE_FLUSH, VoiceVolume.ttsParams(), REPLY)
+        engine.speak(text, TextToSpeech.QUEUE_FLUSH, VoiceVolume.ttsParams(), REPLY)
         return true
     }
 
@@ -122,6 +155,8 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
      * was spoken to the end (a stopped or failed part is never reported). False if not ready.
      */
     fun parts(parts: List<String>, speechRate: Float = 1.0f, done: (Int) -> Unit): Boolean {
+        pendingReply = null
+        main.removeCallbacks(pendingTimeout)
         val voice = tts?.takeIf { ready } ?: return false
         if (parts.isEmpty()) return reply("", speechRate)
         val clampedRate = speechRate.coerceIn(0.85f, 1.15f)
@@ -140,6 +175,8 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
 
     /** Stops speaking now (headphones unplugged during a private briefing); the reply counts as done. */
     fun stop() {
+        pendingReply = null
+        main.removeCallbacks(pendingTimeout)
         partDone = null
         tts?.stop()
         restoreAssistantAttributes()
@@ -217,6 +254,8 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
         pickVoiceForCategory(voices, category, preferMarathi)
 
     fun shutDown() {
+        pendingReply = null
+        main.removeCallbacks(pendingTimeout)
         SpeechExpressionBus.onTtsEnded(null, interrupted = false)
         tts?.shutdown()
         tts = null
@@ -225,6 +264,7 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
 
     companion object {
         const val WARMUP_MS = 1_200L
+        private const val WARMUP_TIMEOUT_MS = 1_800L
         private const val REPLY = "reply"
         private const val LOUD_NOTICE = "loud_notice"
         private const val PART = "part:"

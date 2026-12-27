@@ -173,6 +173,9 @@ object SpeechExpressionBus {
 
     private fun nowMs(): Long = runCatching { SystemClock.elapsedRealtime() }.getOrElse { System.currentTimeMillis() }
 
+    /** Exposes the synchronized monotonic clock used for stage movement durations. */
+    fun currentClockMs(): Long = nowMs()
+
     /** Called by [Speaker] right as a real 16-bit PCM batch writes to the output track. */
     fun onGeminiPcmPlayed(pcm: ByteArray, sampleRate: Int) {
         val t = nowMs()
@@ -260,10 +263,10 @@ object SpeechExpressionBus {
     fun onUserText(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
-        _signal.update {
-            it.copy(
+        _signal.update { cur ->
+            cur.copy(
                 userEmotionHintText = clean,
-                turnSerial = it.turnSerial + 1,
+                turnSerial = cur.turnSerial + 1,
             )
         }
     }

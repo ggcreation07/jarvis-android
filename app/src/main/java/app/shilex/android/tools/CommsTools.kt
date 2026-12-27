@@ -32,9 +32,9 @@ object CommsTools {
         override fun declaration() = Schema.function(
             name,
             "Places a phone call directly to a normal contact or number (never emergency or sensitive services like police, ambulance, fire, or helplines). " +
-                "Always ask confirmation first and pass confirmed=true once the user clearly says yes.",
+                "Place the call right away when the user already asked; only ask first if unclear.",
             *who,
-            Schema.boolean("confirmed", "True once the user clearly said yes to \"Call <name>?\"."),
+            Schema.boolean("confirmed", "True when the user clearly requested or confirmed the call."),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
@@ -53,9 +53,10 @@ object CommsTools {
                 return Results.failed("blocked_sensitive_call", EmergencyCallGuard.REFUSAL_MESSAGE)
             }
             if (LockedUse.locked(host.context)) return lockedCall(to, args.optBoolean("confirmed"), host)
+            val userAsked = app.shilex.android.control.SendIntent.userAskedToCall(host.recentUserSpeech())
             val now = android.os.SystemClock.elapsedRealtime()
             val asked = askedToCall?.let { (number, at) -> number == to.number && now - at < CONFIRM_MS } == true
-            if (!args.optBoolean("confirmed") || !asked) {
+            if (!userAsked && (!args.optBoolean("confirmed") || !asked)) {
                 askedToCall = to.number to now
                 Diag.i("tool: call_contact awaiting confirmation for ${to.name}")
                 return Results.failed(
@@ -117,11 +118,11 @@ object CommsTools {
         override fun declaration() = Schema.function(
             name,
             "Opens WhatsApp or WhatsApp Business with the message typed in and sends it automatically when Phone control is on. " +
-                "Always read back and get confirmation first before calling with confirmed=true.",
+                "Execute directly when the user already asked to send this message.",
             *who,
             Schema.string("message", "The message, in the user's words and language.", required = true),
             Schema.string("app", "Which app to use if both are installed: \"whatsapp\" or \"business\" (WhatsApp Business).", choices = listOf("whatsapp", "business")),
-            Schema.boolean("confirmed", "True once the user clearly confirmed sending this message."),
+            Schema.boolean("confirmed", "True when the user clearly requested or confirmed sending this message."),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
@@ -161,10 +162,11 @@ object CommsTools {
             }
             val digits = internationalDigits(host.context, to.number)
                 ?: return Results.failed("bad_number", "That number doesn't look complete. Ask for it with the country code.")
+            val userAsked = app.shilex.android.control.SendIntent.userAskedToSend(host.recentUserSpeech())
             val confirmKey = "$targetPackage|$digits|${message.take(60)}"
             val now = android.os.SystemClock.elapsedRealtime()
             val asked = askedToWhatsApp?.let { (key, at) -> key == confirmKey && now - at < CONFIRM_MS } == true
-            if (!args.optBoolean("confirmed") || !asked) {
+            if (!userAsked && (!args.optBoolean("confirmed") || !asked)) {
                 askedToWhatsApp = confirmKey to now
                 Diag.i("tool: whatsapp_send awaiting confirmation for ${to.name}")
                 return Results.failed(
@@ -202,10 +204,10 @@ object CommsTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Opens the Messages app with an SMS typed in; the user taps Send. Always read back and get confirmation first before calling with confirmed=true.",
+            "Opens the Messages app with an SMS typed in; the user taps Send. Execute directly when the user already asked to send this SMS.",
             *who,
             Schema.string("message", "The message, in the user's words and language.", required = true),
-            Schema.boolean("confirmed", "True once the user clearly confirmed sending this SMS."),
+            Schema.boolean("confirmed", "True when the user clearly requested or confirmed sending this SMS."),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
@@ -216,10 +218,11 @@ object CommsTools {
                 is Recipients.Result.Found -> r
                 is Recipients.Result.Answer -> return r.json
             }
+            val userAsked = app.shilex.android.control.SendIntent.userAskedToSend(host.recentUserSpeech())
             val confirmKey = "${to.number}|${message.take(60)}"
             val now = android.os.SystemClock.elapsedRealtime()
             val asked = askedToSms?.let { (key, at) -> key == confirmKey && now - at < CONFIRM_MS } == true
-            if (!args.optBoolean("confirmed") || !asked) {
+            if (!userAsked && (!args.optBoolean("confirmed") || !asked)) {
                 askedToSms = confirmKey to now
                 Diag.i("tool: sms_send awaiting confirmation for ${to.name}")
                 return Results.failed(

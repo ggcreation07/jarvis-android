@@ -111,11 +111,8 @@ jobs:
             fi
           fi
           if [ -z "$ACTIVE_KS" ] || [ ! -s "$ACTIVE_KS" ]; then
-            echo "::warning::No valid keystore found. Generating robust fallback debug keystore."
-            keytool -genkey -v -keystore "$RUNNER_TEMP/fallback.keystore" -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US" 2>/dev/null || true
-            ACTIVE_KS="$RUNNER_TEMP/fallback.keystore"
-            ACTIVE_PW="android"
-            ACTIVE_ALIAS="androiddebugkey"
+            echo "::error::No fixed signing keystore found (debug.keystore, debug.keystore.base64, or SHILEX_KEYSTORE_BASE64). Refusing to generate a random key because that would break in-place APK updates."
+            exit 1
           fi
           ACTIVE_CERT=$(keytool -list -v -keystore "$ACTIVE_KS" -storepass "$ACTIVE_PW" -alias "$ACTIVE_ALIAS" 2>/dev/null | awk -F'SHA256: ' '/SHA256:/{print $2; exit}' | tr -d ':' | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
           if [ "${#ACTIVE_CERT}" -ne 64 ]; then

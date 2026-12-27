@@ -193,9 +193,9 @@ class NavActions(private val context: Context) {
     private companion object {
         const val YOUTUBE = YouTubePick.YOUTUBE
         const val OPEN_WAIT_MS = 8_000L
-        const val TRIES = 16
-        const val STEP_MS = 600L
-        const val SKIP_TRIES = 15 // about 9 s: YouTube offers Skip after 5 s
+        const val TRIES = 30
+        const val STEP_MS = 220L
+        const val SKIP_TRIES = 36 // about 8 s: YouTube offers Skip after 5 s
         const val HELP = "You can say: open YouTube, show numbers, tap five, tap Subscribe, scroll down, go back, " +
             "go home, hide numbers, cancel, or stop listening. In Hindi: numbers dikhao, paanch dabao, neeche scroll karo, wapas jao. " +
             "Microphone off turns listening off completely."

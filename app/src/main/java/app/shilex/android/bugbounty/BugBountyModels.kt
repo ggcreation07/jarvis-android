@@ -107,6 +107,15 @@ data class ProgramPolicy(
     val needsRecheck: Boolean = false,
 )
 
+data class ReconMemory(
+    val subdomains: List<String> = emptyList(),
+    val liveHosts: List<String> = emptyList(),
+    val technologies: List<String> = emptyList(),
+    val openPorts: List<String> = emptyList(),
+    val completedChecks: List<String> = emptyList(),
+    val customAssets: List<String> = emptyList(),
+)
+
 data class BugBountyProgram(
     val id: String,
     val name: String,
@@ -116,6 +125,7 @@ data class BugBountyProgram(
     val policy: ProgramPolicy = ProgramPolicy(),
     val testingPhase: String = "Scope Review",
     val progressNotes: String = "",
+    val reconMemory: ReconMemory = ReconMemory(),
     val findings: List<BugBountyFinding> = emptyList(),
     val evidence: List<EvidenceItem> = emptyList(),
     val pendingTasks: List<PendingTask> = emptyList(),
@@ -208,6 +218,7 @@ internal object BugBountyJson {
         put("policy", encodePolicy(p.policy))
         put("testingPhase", p.testingPhase)
         put("progressNotes", p.progressNotes)
+        put("reconMemory", encodeReconMemory(p.reconMemory))
         put("notes", p.notes)
         put("updatedAtMs", p.updatedAtMs)
         put("findings", JSONArray().apply {
@@ -279,6 +290,7 @@ internal object BugBountyJson {
             policy = decodePolicy(o.optJSONObject("policy")),
             testingPhase = o.optString("testingPhase", "Scope Review"),
             progressNotes = o.optString("progressNotes", ""),
+            reconMemory = decodeReconMemory(o.optJSONObject("reconMemory")),
             notes = o.optString("notes", ""),
             updatedAtMs = o.optLong("updatedAtMs", 0L),
             findings = o.optJSONArray("findings").mapObjects { f ->
@@ -333,6 +345,24 @@ internal object BugBountyJson {
             },
         )
     }
+
+    private fun encodeReconMemory(m: ReconMemory) = JSONObject().apply {
+        put("subdomains", JSONArray(m.subdomains))
+        put("liveHosts", JSONArray(m.liveHosts))
+        put("technologies", JSONArray(m.technologies))
+        put("openPorts", JSONArray(m.openPorts))
+        put("completedChecks", JSONArray(m.completedChecks))
+        put("customAssets", JSONArray(m.customAssets))
+    }
+
+    private fun decodeReconMemory(o: JSONObject?) = if (o == null) ReconMemory() else ReconMemory(
+        subdomains = o.optJSONArray("subdomains").toStringList(),
+        liveHosts = o.optJSONArray("liveHosts").toStringList(),
+        technologies = o.optJSONArray("technologies").toStringList(),
+        openPorts = o.optJSONArray("openPorts").toStringList(),
+        completedChecks = o.optJSONArray("completedChecks").toStringList(),
+        customAssets = o.optJSONArray("customAssets").toStringList(),
+    )
 
     private fun <T> JSONArray?.mapObjects(transform: (JSONObject) -> T): List<T> {
         if (this == null) return emptyList()

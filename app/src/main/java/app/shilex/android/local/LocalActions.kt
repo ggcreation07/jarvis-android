@@ -22,7 +22,7 @@ import app.shilex.android.notify.IncomingFormatter
 import app.shilex.android.notify.IncomingMonitor
 import app.shilex.android.notify.NotificationWatch
 import app.shilex.android.notify.Replies
-import app.shilex.android.tools.AppMatch
+import app.shilex.android.tools.AppTools
 import app.shilex.android.tools.InfoTools
 import app.shilex.android.tools.InstalledApp
 import java.text.SimpleDateFormat
@@ -312,11 +312,7 @@ class LocalActions(private val context: Context) {
         return real ?: found.firstOrNull()?.takeUnless { it is LocalCommand.OpenApp && ControlService.instance?.numbers?.showing == true }
     }
 
-    private fun apps(name: String): List<InstalledApp> {
-        val pm = context.packageManager
-        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        return AppMatch.find(name, pm.queryIntentActivities(launcher, 0).map { InstalledApp(it.loadLabel(pm).toString(), it.activityInfo.packageName) })
-    }
+    private fun apps(name: String): List<InstalledApp> = AppTools.findMatchingApps(context, name)
 
     private fun openApp(name: String): LocalResult {
         val pm = context.packageManager

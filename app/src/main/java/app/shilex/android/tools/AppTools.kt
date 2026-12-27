@@ -1,5 +1,6 @@
 package app.shilex.android.tools
 
+import android.content.Context
 import android.content.Intent
 import app.shilex.android.Branding
 import app.shilex.android.BuildConfig
@@ -27,7 +28,35 @@ object AppMatch {
 
 /** Opening any installed app by name. */
 object AppTools {
+    private const val APP_CACHE_TTL_MS = 30_000L
+    @Volatile private var cachedApps: List<InstalledApp> = emptyList()
+    @Volatile private var cachedAtMs = 0L
+
     fun all(): List<PhoneTool> = listOf(OpenApp)
+
+    /** Cached launcher app lookup (refreshes every 30s or immediately on cache miss). */
+    fun findMatchingApps(context: Context, query: String): List<InstalledApp> {
+        val fresh = AppMatch.find(query, launcherApps(context, forceRefresh = false))
+        if (fresh.isNotEmpty()) return fresh
+        // On cache miss, re-query once in case the app was just installed.
+        return AppMatch.find(query, launcherApps(context, forceRefresh = true))
+    }
+
+    private fun launcherApps(context: Context, forceRefresh: Boolean): List<InstalledApp> {
+        val now = System.currentTimeMillis()
+        val snapshot = cachedApps
+        if (!forceRefresh && snapshot.isNotEmpty() && now - cachedAtMs < APP_CACHE_TTL_MS) {
+            return snapshot
+        }
+        val pm = context.packageManager
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        return pm.queryIntentActivities(launcher, 0).map {
+            InstalledApp(it.loadLabel(pm).toString(), it.activityInfo.packageName)
+        }.also {
+            cachedApps = it
+            cachedAtMs = System.currentTimeMillis()
+        }
+    }
 
     private object OpenApp : PhoneTool {
         override val name = "open_app"
@@ -45,11 +74,7 @@ object AppTools {
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
             val pm = host.context.packageManager
-            val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val apps = pm.queryIntentActivities(launcher, 0).map {
-                InstalledApp(it.loadLabel(pm).toString(), it.activityInfo.packageName)
-            }
-            val matches = AppMatch.find(args.text("name"), apps)
+            val matches = findMatchingApps(host.context, args.text("name"))
             val app = when {
                 matches.isEmpty() -> return Results.failed("not_found", "No app called ${args.text("name")} is installed.")
                 matches.size > 1 -> return Results.ask("Several apps match. Ask which.", matches.take(6).map { it.label })
@@ -75,15 +100,22 @@ object AppTools {
         if (!control.waitFor(app.packageName, OPEN_WAIT_MS)) {
             return Results.done("$done ${app.label} is still loading. Call ui_read in a moment.")
         }
-        delay(SETTLE_MS)
         control.overlay.showActive()
         if (ControlRules.blocked(app.packageName)) {
             return Results.done("Opened ${app.label}. ${Branding.ASSISTANT_NAME} doesn't read or touch this app; the user takes it from here.")
         }
-        val snap = control.snapshot() ?: return Results.done(done)
+        delay(140L)
+        var snap = control.snapshot()
+        var waited = 140L
+        while ((snap == null || snap.elements.isEmpty()) && waited < OPEN_SETTLE_MAX_MS) {
+            delay(70L)
+            waited += 70L
+            snap = control.snapshot()
+        }
+        snap ?: return Results.done(done)
         return Results.done("$done Screen now:\n" + ScreenText.describe(snap.appLabel, snap.elements, snap.more))
     }
 
     private const val OPEN_WAIT_MS = 6_000L
-    private const val SETTLE_MS = 800L
+    private const val OPEN_SETTLE_MAX_MS = 560L
 }

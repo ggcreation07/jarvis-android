@@ -6,6 +6,7 @@ import app.shilex.android.camera.CameraLensRouter
 import app.shilex.android.camera.SilentCameraCapture
 import app.shilex.android.control.SightAim
 import app.shilex.android.data.KeyVault
+import app.shilex.android.data.Network
 import org.json.JSONObject
 
 /**
@@ -67,7 +68,11 @@ object CameraTools {
                     host.sendLiveFrame(shot.jpeg)
                     val query = rawQuestion.ifEmpty { host.recentUserSpeech() }
                     when (
-                        val seen = SightAim(host.http, key).describeCameraFrame(
+                        val seen = SightAim(
+                            host.http,
+                            key,
+                            lowBandwidth = Network.isPoorOrOffline(host.context),
+                        ).describeCameraFrame(
                             jpegBytes = shot.jpeg,
                             isFrontCamera = shot.lens == CameraLens.Front,
                             question = query,

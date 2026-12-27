@@ -44,6 +44,8 @@ class ControlService : AccessibilityService() {
 
     // Numbers from the last ui_read, so "tap 4" means what the model just saw.
     @Volatile private var lastNodes: Map<Int, AccessibilityNodeInfo> = emptyMap()
+    @Volatile var lastUiEventAt: Long = 0L
+        private set
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -84,7 +86,11 @@ class ControlService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null || !numbersLazy.isInitialized() || !numbers.showing) return
+        if (event == null) return
+        if (event.packageName?.toString() != packageName) {
+            lastUiEventAt = android.os.SystemClock.elapsedRealtime()
+        }
+        if (!numbersLazy.isInitialized() || !numbers.showing) return
         runCatching {
             numbers.onScreenEvent(event)
         }.onFailure { Diag.w("control: onAccessibilityEvent error: ${it.message}") }
@@ -379,9 +385,9 @@ class ControlService : AccessibilityService() {
             else -> 0.5f
         }
         val dur = when (distance.lowercase()) {
-            "short" -> 220L
-            "long" -> 420L
-            else -> 320L
+            "short" -> 160L
+            "long" -> 320L
+            else -> 230L
         }
         val dir = direction.lowercase().trim()
         val (x1, y1, x2, y2) = when (dir) {
@@ -431,13 +437,13 @@ class ControlService : AccessibilityService() {
         val alreadySystemUi = foregroundPackage() == "com.android.systemui"
         if (!alreadySystemUi) {
             performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
-            delay(500)
+            delay(220)
         }
         var slider = findBrightnessSlider()
         if (slider == null) {
             val m = resources.displayMetrics
-            swipe(m.widthPixels * 0.5f, m.heightPixels * 0.16f, m.widthPixels * 0.5f, m.heightPixels * 0.65f, 320L)
-            delay(420)
+            swipe(m.widthPixels * 0.5f, m.heightPixels * 0.16f, m.widthPixels * 0.5f, m.heightPixels * 0.65f, 220L)
+            delay(200)
             slider = findBrightnessSlider()
         }
         if (slider == null) {
@@ -454,12 +460,12 @@ class ControlService : AccessibilityService() {
             else -> current
         }
         val moved = slideControl(slider, next)
-        delay(250)
+        delay(120)
         if (!alreadySystemUi) {
             repeat(2) {
                 if (foregroundPackage() == "com.android.systemui") {
                     performGlobalAction(GLOBAL_ACTION_BACK)
-                    delay(180)
+                    delay(90)
                 }
             }
         }
@@ -675,12 +681,28 @@ class ControlService : AccessibilityService() {
         val end = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < end) {
             if (foregroundPackage() == packageName) return true
-            delay(250)
+            delay(60)
         }
         return false
     }
 
-    private fun tap(x: Float, y: Float) = swipe(x, y, x, y, durationMs = 60)
+    /**
+     * Waits briefly after an action for the next accessibility UI update instead of sleeping a flat 900 ms.
+     * Once a UI event arrives after [sinceEventAt], waits 70 ms for adjacent views to finish layout.
+     */
+    suspend fun awaitSettle(sinceEventAt: Long, minWaitMs: Long = 140L, maxWaitMs: Long = 420L) {
+        val started = android.os.SystemClock.elapsedRealtime()
+        if (minWaitMs > 0L) delay(minWaitMs)
+        while (android.os.SystemClock.elapsedRealtime() - started < maxWaitMs) {
+            if (lastUiEventAt > sinceEventAt) {
+                delay(70L)
+                return
+            }
+            delay(50L)
+        }
+    }
+
+    private fun tap(x: Float, y: Float) = swipe(x, y, x, y, durationMs = 35L)
 
     private fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 300): Boolean = runCatching {
         overlay.showActive()

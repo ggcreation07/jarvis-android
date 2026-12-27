@@ -2,6 +2,7 @@ package app.shilex.android.tools
 
 import android.content.Intent
 import android.net.Uri
+import app.shilex.android.assistant.VoiceSession
 import app.shilex.android.bugbounty.BugBountyNavigator
 import app.shilex.android.bugbounty.BugBountyStore
 import app.shilex.android.bugbounty.FindingSeverity
@@ -24,8 +25,10 @@ import org.json.JSONObject
  */
 object BugBountyTools {
     fun all(): List<PhoneTool> = listOf(
+        ShowCommands,
         OpenProfile,
         ProgramInfo,
+        HuntingMemory,
         CheckScope,
         ImportPolicy,
         SafeRecon,
@@ -42,8 +45,8 @@ object BugBountyTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Opens the Bug Bounty Dashboard OR opens the user's BugBase profile / selected program URL in their own browser (using their existing logged-in session; never touches passwords or cookies).",
-            Schema.string("destination", "What to open.", required = false, choices = listOf("dashboard", "bugbase_profile", "selected_program")),
+            "Opens the Bug Bounty Dashboard, opens the built-in In-App BugBase Browser (so the user can log into bugbase.ai and tap Sync This Page Scope), OR opens BugBase in an external browser.",
+            Schema.string("destination", "What to open.", required = false, choices = listOf("dashboard", "bugbase_browser", "bugbase_profile", "selected_program")),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
@@ -61,6 +64,10 @@ object BugBountyTools {
             }
             if (!url.startsWith("https://", ignoreCase = true)) {
                 return Results.failed("unsafe_url", "Only HTTPS URLs can be opened for BugBase.")
+            }
+            if (dest == "bugbase_browser") {
+                BugBountyNavigator.openBugBaseBrowser(url)
+                return Results.done("Opened BugBase inside the In-App Browser. Log in on bugbase.ai, open any program page, and tap 'Sync This Page Scope to JARVIS'.")
             }
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             return host.openApp(intent, "BugBase", "Opened ${if (dest == "selected_program" && program != null) program.name else "BugBase"} in your browser.")
@@ -210,6 +217,7 @@ object BugBountyTools {
                             summary = "${report.statusLine} | ${report.observations.firstOrNull().orEmpty()}",
                             rawSnippet = report.redactedHeaders,
                         )
+                        store.recordHttpReport(program.id, report)
                         Results.done(
                             "${report.target}: ${report.statusLine}. TLS: ${report.tlsSummary}. " +
                                 "Tech: ${report.technologies.joinToString(", ").ifEmpty { "none disclosed" }}. " +
@@ -371,9 +379,9 @@ object BugBountyTools {
             }
             val status = TermuxBridge.environmentStatus(host.context)
             val connText = when (val c = status.connectionState) {
-                TermuxConnectionState.NotChecked -> "Not checked yet"
+                TermuxConnectionState.NotChecked -> "Not connected yet"
                 TermuxConnectionState.TermuxNotInstalled -> "Termux not installed"
-                TermuxConnectionState.ServiceUnavailable -> "RunCommandService missing (install Termux from F-Droid/GitHub)"
+                TermuxConnectionState.ServiceUnavailable -> "RunCommandService missing (install Termux from F-Droid/GitHub or use SSH)"
                 TermuxConnectionState.PermissionRequired -> "RUN_COMMAND permission required"
                 TermuxConnectionState.Checking -> "Checking..."
                 is TermuxConnectionState.Connected -> "Connected (${c.detectedCount} tool(s) detected)"
@@ -381,12 +389,12 @@ object BugBountyTools {
             }
             val installedList = status.tools.filter { it.installed }.map { it.binary }
             val missing = status.tools.filterNot { it.installed }.take(5).joinToString("; ") { "${it.binary}: ${it.installHint}" }
+            val sshInfo = "${status.sshConfig.username.ifBlank { "<unset>" }}@${status.sshConfig.host}:${status.sshConfig.port}, passwordSet=${status.sshConfig.hasPassword}"
             return Results.done(
-                "${probeNote}Termux installed=${status.termuxInstalled}, service=${status.runCommandServiceAvailable}, " +
-                    "RUN_COMMAND permission=${status.runCommandPermissionGranted}, connection=$connText, " +
-                    "autoRunSafeRecon=${status.autoRunEnabled}. " +
-                    "Detected tools: ${installedList.joinToString(", ").ifEmpty { "none detected yet — tap Test & Discover in dashboard" }}. " +
-                    "Missing hints: $missing. Setup: ${TermuxBridge.SETUP_COMMAND}",
+                "${probeNote}Transport=${status.transportMode.name}, SSH=($sshInfo), TermuxInstalled=${status.termuxInstalled}, " +
+                    "connection=$connText, autoRunSafeRecon=${status.autoRunEnabled}. " +
+                    "Detected tools: ${installedList.joinToString(", ").ifEmpty { "none detected yet — tap Connect SSH & Discover in Bug Bounty dashboard" }}. " +
+                    "Missing hints: $missing. SSH Setup in Termux: pkg update && pkg install openssh -y && passwd && sshd && ss -tlnp | grep 8022 && whoami",
             )
         }
     }
@@ -473,6 +481,99 @@ object BugBountyTools {
                 "Step ${idx + 1} (${step.kind}: `${step.command}`)\n${res.compactSummary(500)}"
             }.joinToString("\n---\n")
             return Results.done("Completed ${results.size} real Termux recon step(s) on $target:\n$summary")
+        }
+    }
+
+    private object HuntingMemory : PhoneTool {
+        override val name = "bugbounty_hunting_memory"
+
+        override fun declaration() = Schema.function(
+            name,
+            "Recalls OR saves persistent bug hunting memory for the active program (discovered subdomains, endpoints/assets, testing phase, hunting notes, and verification tasks) so JARVIS remembers all past hunting progress.",
+            Schema.string("action", "Action to perform.", required = true, choices = listOf("summary", "save_note", "set_phase", "add_asset", "add_task", "toggle_task")),
+            Schema.string("text", "Note text, phase name, endpoint/subdomain/asset, or task title."),
+            Schema.string("task_id", "Task ID prefix (for toggle_task)."),
+        )
+
+        override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
+            val store = BugBountyStore.get(host.context)
+            val action = args.text("action").ifEmpty { "summary" }
+            if (action == "summary") {
+                val summary = store.buildHuntingPromptContext(2400)
+                return Results.done(
+                    if (summary.isBlank()) {
+                        "No bug hunting programs or recon memory saved yet. Open BugBase or import a program policy to start."
+                    } else {
+                        summary
+                    },
+                )
+            }
+            val program = store.selectedProgram()
+                ?: return Results.failed("no_program", "Select or import a bug bounty program first.")
+            val text = args.text("text").trim()
+            return when (action) {
+                "save_note" -> {
+                    if (text.isEmpty()) return Results.failed("missing_text", "Provide note text to remember.")
+                    store.updateProgress(program.id, noteToAppend = text)
+                    Results.done("Saved hunting note for ${program.name}.")
+                }
+                "set_phase" -> {
+                    if (text.isEmpty()) return Results.failed("missing_text", "Provide the new testing phase.")
+                    store.updateProgress(program.id, phase = text)
+                    Results.done("Updated ${program.name} testing phase to '$text'.")
+                }
+                "add_asset" -> {
+                    if (text.isEmpty()) return Results.failed("missing_text", "Provide endpoint, subdomain, or asset to remember.")
+                    store.recordReconObservation(program.id, customAssets = listOf(text))
+                    Results.done("Remembered asset/endpoint '$text' under ${program.name}.")
+                }
+                "add_task" -> {
+                    if (text.isEmpty()) return Results.failed("missing_text", "Provide task title to add.")
+                    val t = store.addTask(program.id, text)
+                    Results.done("Added verification task '${t.title}' (${t.id.take(6)}) for ${program.name}.")
+                }
+                "toggle_task" -> {
+                    val q = args.text("task_id").ifEmpty { text }
+                    val task = program.pendingTasks.firstOrNull {
+                        it.id == q || it.id.startsWith(q) || it.title.equals(q, ignoreCase = true)
+                    } ?: return Results.failed("not_found", "Pending task not found in ${program.name}.")
+                    store.toggleTask(program.id, task.id)
+                    Results.done("Toggled task '${task.title}' to ${if (!task.done) "done" else "pending"}.")
+                }
+                else -> Results.failed("bad_action", "Unknown action.")
+            }
+        }
+    }
+
+    private object ShowCommands : PhoneTool {
+        override val name = "show_commands"
+
+        override fun declaration() = Schema.function(
+            name,
+            "Displays runnable Termux/shell/bug-hunting commands in SEPARATE copyable cards inside chat (completely outside normal chat text, each with its own Copy button so the user can paste directly into Termux). Always use this when the user asks for commands in chat.",
+            Schema.strings("commands", "List of exact runnable commands (one standalone command per item; NO prose, NO numbering, NO # comments)."),
+            Schema.string("command", "Optional single runnable command if not passing commands array."),
+        )
+
+        override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
+            val collected = mutableListOf<String>()
+            val arr = args.optJSONArray("commands")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optString(i).trim()
+                    if (item.isNotEmpty() && item != "null") collected += item
+                }
+            }
+            val single = args.text("command")
+            if (single.isNotEmpty()) collected += single
+            if (collected.isEmpty()) {
+                return Results.failed("empty_commands", "Provide at least one runnable command.")
+            }
+            VoiceSession.get(host.context).recordChatCommands(collected)
+            return Results.done(
+                "Showed ${collected.size} separate command card(s) with individual Copy buttons in chat. " +
+                    "Reply briefly in plain chat text WITHOUT repeating or embedding the commands inside your reply.",
+            )
         }
     }
 }

@@ -7,6 +7,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -27,6 +28,7 @@ import app.shilex.android.learn.Habits
 import app.shilex.android.data.Settings as AppSettings
 import app.shilex.android.R
 import app.shilex.android.control.ActionGate
+import app.shilex.android.control.ControlRules
 import app.shilex.android.control.ControlService
 import app.shilex.android.control.LockedUse
 import app.shilex.android.control.ScreenShareOutcome
@@ -106,6 +108,8 @@ class ToolRunner(
     // What the user said and which tools ran since the last turn, for [afterTurn].
     private val heard = StringBuffer()
     private val turnUserText = StringBuffer()
+    private val recentSessionIntent = StringBuffer()
+    @Volatile private var recentIntentAt = 0L
     @Volatile private var offDone = false
     @Volatile private var dictatingAt = -DICTATION_MS
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -142,7 +146,7 @@ class ToolRunner(
                     Results.failed("duplicate", "This exact action was just done. Tell the user; repeat only if they ask again in new words.")
                 } else if (
                     trust.verdict(capability!!) == TurnTrust.Verdict.AskUser &&
-                    !userAuthorizedSendTool(capability.tool) &&
+                    !userAuthorizedAfterScreen(capability.tool) &&
                     !allowedAfterScreen(capability.title)
                 ) {
                     Diag.i("tool: ${call.name} held, screen text was read this turn")
@@ -190,9 +194,24 @@ class ToolRunner(
         if (text.isNotBlank()) {
             cancelPendingChatStop()
             Habits.get(context).stopExpecting()
+            turnUserText.append(' ').append(text)
+            if (SendIntent.isCancelIntent(text)) {
+                recentSessionIntent.setLength(0)
+                recentIntentAt = 0L
+            } else {
+                val now = SystemClock.elapsedRealtime()
+                if (now - recentIntentAt > INTENT_WINDOW_MS) {
+                    recentSessionIntent.setLength(0)
+                }
+                if (recentSessionIntent.isNotEmpty()) recentSessionIntent.append(' ')
+                recentSessionIntent.append(text)
+                if (recentSessionIntent.length > MAX_INTENT_CHARS) {
+                    recentSessionIntent.delete(0, recentSessionIntent.length - MAX_INTENT_CHARS)
+                }
+                recentIntentAt = now
+            }
         }
         heard.append(text)
-        if (text.isNotBlank()) turnUserText.append(' ').append(text)
         offCommand(heard.toString())
         phoneCommand(heard.toString())
     }
@@ -280,10 +299,10 @@ class ToolRunner(
         }
     }
 
-    /** JARVIS's own Allow card, which only a finger can press. No card (control off): not allowed. */
+    /** JARVIS's own Allow card, cached for the session once tapped so it never pops up repeatedly. */
     private suspend fun allowedAfterScreen(title: String): Boolean {
         val overlay = ControlService.instance?.overlay?.takeUnless { it.stopped } ?: return false
-        return overlay.confirm("$title (asked after reading the screen)")
+        return overlay.confirmScreenAction(title)
     }
 
     /** Opens the app a tool queued, once the reply has been spoken. */
@@ -315,25 +334,69 @@ class ToolRunner(
     fun reset() {
         pending = null
         turnUserText.setLength(0)
+        recentSessionIntent.setLength(0)
+        recentIntentAt = 0L
         cancelPendingChatStop()
         cancelled.clear()
         trust.userSpoke()
     }
 
+    private fun recentValidIntent(): String {
+        val now = SystemClock.elapsedRealtime()
+        if (recentIntentAt == 0L || now - recentIntentAt > INTENT_WINDOW_MS) return ""
+        return recentSessionIntent.toString().trim()
+    }
+
+    private fun effectiveUserSpeech(): String {
+        val turn = turnUserText.toString().trim()
+        val session = recentValidIntent()
+        return when {
+            turn.isEmpty() -> session
+            session.isEmpty() -> turn
+            SendIntent.isCancelIntent(turn) -> turn
+            turn in session -> session
+            else -> "$session $turn"
+        }
+    }
+
     override fun autoSendApproval(gateKey: String, label: String, viewId: String): ActionGate.Approval? {
         val effectiveViewId = viewId.ifEmpty { gateKey.substringAfterLast('|', "") }
-        if (!SendIntent.mayAutoSend(turnUserText.toString(), label, effectiveViewId)) return null
-        return ActionGate.grant(gateKey, android.os.SystemClock.elapsedRealtime())
+        if (!SendIntent.mayAutoSend(effectiveUserSpeech(), label, effectiveViewId)) return null
+        return ActionGate.grant(gateKey, SystemClock.elapsedRealtime())
+    }
+
+    override fun autoActionApproval(
+        packageName: String,
+        risk: ControlRules.Risk,
+        gateKey: String,
+        label: String,
+        viewId: String,
+    ): ActionGate.Approval? {
+        val effectiveViewId = viewId.ifEmpty { gateKey.substringAfterLast('|', "") }
+        val trusted = ControlService.instance?.overlay?.hasTrustedPackage(packageName) == true
+        if (!SendIntent.mayAutoApproveAction(effectiveUserSpeech(), risk, label, effectiveViewId, appTrustedInSession = trusted)) {
+            return null
+        }
+        return ActionGate.grant(gateKey, SystemClock.elapsedRealtime())
     }
 
     override fun setScreenSharing(enabled: Boolean): ScreenShareOutcome = onScreenShare(enabled)
 
-    override fun recentUserSpeech(): String = turnUserText.toString().ifBlank { heard.toString() }
+    override fun recentUserSpeech(): String = effectiveUserSpeech().ifBlank { heard.toString() }
 
     override fun sendLiveFrame(jpeg: ByteArray) = onLiveFrame(jpeg)
 
-    private fun userAuthorizedSendTool(tool: String): Boolean =
-        tool in MESSAGE_SEND_TOOLS && SendIntent.userAskedToSend(turnUserText.toString())
+    private fun userAuthorizedAfterScreen(tool: String): Boolean {
+        val speech = effectiveUserSpeech()
+        return when (tool) {
+            in MESSAGE_SEND_TOOLS -> SendIntent.userAskedToSend(speech)
+            "call_contact" -> SendIntent.userAskedToCall(speech)
+            "email_compose" -> SendIntent.userAskedToEmail(speech)
+            "book_tickets" -> SendIntent.userAskedToBook(speech)
+            "remember", "forget", "routine_save" -> SendIntent.userAskedForMemoryOrRoutine(tool, speech)
+            else -> false
+        }
+    }
 
     override fun openApp(intent: Intent, label: String, done: String, then: (suspend () -> String?)?): JSONObject {
         if (pending != null) {
@@ -415,6 +478,8 @@ class ToolRunner(
         private val MESSAGE_SEND_TOOLS = setOf("reply_send", "whatsapp_send", "sms_send")
         private val SPEAKER_TOOL_NAMES = SpeakerTools.all().map { it.name }.toSet()
         private const val DICTATION_MS = 60_000L
+        private const val INTENT_WINDOW_MS = 180_000L
+        private const val MAX_INTENT_CHARS = 400
         private const val CHAT_STOP_DEBOUNCE_MS = 1_200L
         private val CHAT_STOPS = setOf("band karo", "ban karo", "bandh karo", "band kar do", "bas", "bas karo", "stop", "stop it", "bye", "that s all", "thats all", "goodbye")
 

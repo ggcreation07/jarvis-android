@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -39,6 +40,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import app.shilex.android.bugbounty.BugBountyFinding
 import app.shilex.android.bugbounty.BugBountyProgram
@@ -51,6 +55,8 @@ import app.shilex.android.bugbounty.TermuxBridge
 import app.shilex.android.bugbounty.TermuxConnectionState
 import app.shilex.android.bugbounty.TermuxEnvironmentStatus
 import app.shilex.android.bugbounty.TermuxExecutionResult
+import app.shilex.android.bugbounty.TermuxSshConfig
+import app.shilex.android.bugbounty.TermuxTransport
 
 internal fun copyToClipboard(context: Context, label: String, text: String) {
     val mgr = context.getSystemService(ClipboardManager::class.java) ?: return
@@ -188,6 +194,11 @@ internal fun TermuxToolsCard(
     chainRunning: Boolean,
     chainStatus: String,
     statusMessage: String,
+    onSelectTransport: (TermuxTransport) -> Unit,
+    onSaveAndConnectSsh: (host: String, portText: String, username: String, password: String) -> Unit,
+    onDisconnectSsh: () -> Unit,
+    onResetSshHostKey: () -> Unit,
+    onCopySshSetup: () -> Unit,
     onRequestPermission: () -> Unit,
     onOpenAppInfo: () -> Unit,
     onOpenTermux: () -> Unit,
@@ -207,31 +218,56 @@ internal fun TermuxToolsCard(
     var customCmd by remember { mutableStateOf("") }
     var pastedResponse by remember { mutableStateOf("") }
 
+    var sshHost by remember(termuxStatus.sshConfig.host) { mutableStateOf(termuxStatus.sshConfig.host) }
+    var sshPort by remember(termuxStatus.sshConfig.port) { mutableStateOf(termuxStatus.sshConfig.port.toString()) }
+    var sshUsername by remember(termuxStatus.sshConfig.username) { mutableStateOf(termuxStatus.sshConfig.username) }
+    var sshPassword by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+
     val (connLabel, connColor) = when (val c = termuxStatus.connectionState) {
-        TermuxConnectionState.NotChecked -> "Not tested" to Muted
+        TermuxConnectionState.NotChecked -> "Not connected" to Muted
         TermuxConnectionState.TermuxNotInstalled -> "Termux missing" to MaterialTheme.colorScheme.error
         TermuxConnectionState.ServiceUnavailable -> "Old/stub Termux" to MaterialTheme.colorScheme.error
         TermuxConnectionState.PermissionRequired -> "Permission needed" to Warning
-        TermuxConnectionState.Checking -> "Testing..." to Accent
+        TermuxConnectionState.Checking -> "Connecting..." to Accent
         is TermuxConnectionState.Connected -> "Connected (${c.detectedCount} tools)" to Accent
         is TermuxConnectionState.Error -> "Error" to MaterialTheme.colorScheme.error
     }
 
-    Section("Termux Connection & Safe Recon") {
+    Section("External Termux App & Safe Recon") {
+        Text(
+            if (termuxStatus.termuxInstalled) {
+                "External Termux app detected on phone — JARVIS connects to your separate Termux app (not built inside JARVIS)."
+            } else {
+                "Termux is not built inside JARVIS. Install the separate Termux app on your phone (GitHub/F-Droid), then connect here."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = Muted,
+            modifier = Modifier.padding(bottom = 4.dp),
+        )
         Row(
             Modifier.fillMaxWidth().padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(Modifier.weight(1f)) {
-                Text("Termux Link", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    buildString {
-                        append(if (termuxStatus.termuxInstalled) "App OK" else "App missing")
-                        append(" · Service ")
-                        append(if (termuxStatus.runCommandServiceAvailable) "OK" else "missing")
-                        append(" · Perm ")
-                        append(if (termuxStatus.runCommandPermissionGranted) "OK" else "needed")
+                    if (termuxStatus.transportMode == TermuxTransport.SSH) "Termux SSH Link" else "Termux Intent Link",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    if (termuxStatus.transportMode == TermuxTransport.SSH) {
+                        val userPart = termuxStatus.sshConfig.username.ifBlank { "username?" }
+                        "$userPart@${termuxStatus.sshConfig.host}:${termuxStatus.sshConfig.port}" +
+                            if (termuxStatus.sshConfig.hasPassword) " · password saved" else " · password needed"
+                    } else {
+                        buildString {
+                            append(if (termuxStatus.termuxInstalled) "App OK" else "App missing")
+                            append(" · Service ")
+                            append(if (termuxStatus.runCommandServiceAvailable) "OK" else "missing")
+                            append(" · Perm ")
+                            append(if (termuxStatus.runCommandPermissionGranted) "OK" else "needed")
+                        }
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = Muted,
@@ -239,6 +275,26 @@ internal fun TermuxToolsCard(
             }
             Pill(connLabel, connColor)
         }
+
+        FlowRow(
+            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            FilterChip(
+                selected = termuxStatus.transportMode == TermuxTransport.SSH,
+                onClick = { onSelectTransport(TermuxTransport.SSH) },
+                label = { Text("SSH (Port 8022)") },
+                modifier = Modifier.testTag("termux_mode_ssh_chip"),
+            )
+            FilterChip(
+                selected = termuxStatus.transportMode == TermuxTransport.RUN_COMMAND,
+                onClick = { onSelectTransport(TermuxTransport.RUN_COMMAND) },
+                label = { Text("Intent Bridge") },
+                modifier = Modifier.testTag("termux_mode_intent_chip"),
+            )
+        }
+
         (termuxStatus.connectionState as? TermuxConnectionState.Error)?.let { err ->
             Column(
                 Modifier
@@ -254,43 +310,152 @@ internal fun TermuxToolsCard(
                 }
             }
         }
-        FlowRow(
-            Modifier.fillMaxWidth().padding(vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (termuxStatus.termuxInstalled && !termuxStatus.runCommandPermissionGranted) {
+
+        if (termuxStatus.transportMode == TermuxTransport.SSH) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = sshHost,
+                    onValueChange = { sshHost = it },
+                    singleLine = true,
+                    label = { Text("Host") },
+                    placeholder = { Text(TermuxSshConfig.DEFAULT_HOST) },
+                    modifier = Modifier.weight(1.7f).testTag("termux_ssh_host_input"),
+                )
+                OutlinedTextField(
+                    value = sshPort,
+                    onValueChange = { sshPort = it.filter(Char::isDigit).take(5) },
+                    singleLine = true,
+                    label = { Text("Port") },
+                    placeholder = { Text("8022") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f).testTag("termux_ssh_port_input"),
+                )
+            }
+            OutlinedTextField(
+                value = sshUsername,
+                onValueChange = { sshUsername = it },
+                singleLine = true,
+                label = { Text("Username (run 'whoami' in Termux)") },
+                placeholder = { Text("u0_a...") },
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp).testTag("termux_ssh_username_input"),
+            )
+            OutlinedTextField(
+                value = sshPassword,
+                onValueChange = { sshPassword = it },
+                singleLine = true,
+                label = {
+                    Text(
+                        if (termuxStatus.sshConfig.hasPassword) "Password (saved — type to change)" else "Password (set via 'passwd' in Termux)",
+                    )
+                },
+                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                trailingIcon = {
+                    TextButton(
+                        onClick = { showPassword = !showPassword },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text(if (showPassword) "Hide" else "Show") }
+                },
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp).testTag("termux_ssh_password_input"),
+            )
+            FlowRow(
+                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Button(
-                    onClick = onRequestPermission,
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("grant_termux_permission_button"),
-                ) { Text("Grant Permission") }
+                    onClick = { onSaveAndConnectSsh(sshHost, sshPort, sshUsername, sshPassword) },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("connect_termux_ssh_button"),
+                ) { Text("Connect SSH & Discover") }
                 OutlinedButton(
-                    onClick = onOpenAppInfo,
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("open_termux_app_info_button"),
-                ) { Text("App Settings") }
+                    onClick = onCopySshSetup,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("copy_termux_ssh_setup_button"),
+                ) { Text("Copy SSH Setup") }
+                if (termuxStatus.termuxInstalled) {
+                    OutlinedButton(
+                        onClick = onOpenTermux,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("open_termux_app_button"),
+                    ) { Text("Open Termux") }
+                } else {
+                    OutlinedButton(
+                        onClick = { openHttpsUrl(context, "https://github.com/termux/termux-app/releases") },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("get_termux_app_button"),
+                    ) { Text("Get Termux App") }
+                }
+                if (termuxStatus.connectionState is TermuxConnectionState.Connected) {
+                    TextButton(
+                        onClick = onDisconnectSsh,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("disconnect_termux_ssh_button"),
+                    ) { Text("Disconnect") }
+                }
+                TextButton(
+                    onClick = onResetSshHostKey,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("reset_ssh_hostkey_button"),
+                ) { Text("Reset Host Key") }
             }
-            Button(
-                onClick = onTestAndDiscover,
-                modifier = Modifier.heightIn(min = 48.dp).testTag("discover_termux_tools_button"),
-            ) { Text("Test & Discover") }
-            OutlinedButton(
-                onClick = onCopySetup,
-                modifier = Modifier.heightIn(min = 48.dp).testTag("copy_termux_setup_button"),
-            ) { Text("Copy Setup Cmd") }
-            if (termuxStatus.termuxInstalled) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(10.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text("Run in Termux to start SSH server:", style = MaterialTheme.typography.labelMedium)
+                Text(
+                    "pkg update && pkg install openssh -y\npasswd\nsshd\nss -tlnp | grep 8022\nwhoami",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = Muted,
+                )
+            }
+        } else {
+            FlowRow(
+                Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (termuxStatus.termuxInstalled && !termuxStatus.runCommandPermissionGranted) {
+                    Button(
+                        onClick = onRequestPermission,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("grant_termux_permission_button"),
+                    ) { Text("Grant Permission") }
+                    OutlinedButton(
+                        onClick = onOpenAppInfo,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("open_termux_app_info_button"),
+                    ) { Text("App Settings") }
+                }
+                Button(
+                    onClick = onTestAndDiscover,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("discover_termux_tools_button"),
+                ) { Text("Test & Discover") }
                 OutlinedButton(
-                    onClick = onOpenTermux,
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("open_termux_app_button"),
-                ) { Text("Open Termux") }
+                    onClick = onCopySetup,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("copy_termux_setup_button"),
+                ) { Text("Copy Setup Cmd") }
+                if (termuxStatus.termuxInstalled) {
+                    OutlinedButton(
+                        onClick = onOpenTermux,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("open_termux_app_button"),
+                    ) { Text("Open Termux") }
+                } else {
+                    OutlinedButton(
+                        onClick = { openHttpsUrl(context, "https://github.com/termux/termux-app/releases") },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("get_termux_app_intent_button"),
+                    ) { Text("Get Termux App") }
+                }
             }
+            Text(
+                "One-time setup in Termux (tap Copy Setup Cmd → paste in Termux):\n${TermuxBridge.SETUP_COMMAND}",
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                color = Muted,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
         }
-        Text(
-            "One-time setup in Termux (tap Copy Setup Cmd → paste in Termux):\n${TermuxBridge.SETUP_COMMAND}",
-            style = MaterialTheme.typography.bodySmall,
-            fontFamily = FontFamily.Monospace,
-            color = Muted,
-            modifier = Modifier.padding(bottom = 8.dp),
-        )
 
         HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant)
         Row(
@@ -609,14 +774,134 @@ private fun FindingRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun TasksAndProgressCard(program: BugBountyProgram, store: BugBountyStore) {
+internal fun TasksAndProgressCard(
+    program: BugBountyProgram,
+    store: BugBountyStore,
+    onFeedback: (String) -> Unit = {},
+) {
     var newTask by remember(program.id) { mutableStateOf("") }
-    Section("Testing Progress & Pending Tasks") {
+    var newAsset by remember(program.id) { mutableStateOf("") }
+    var notesDraft by remember(program.id, program.progressNotes) { mutableStateOf(program.progressNotes) }
+    val mem = program.reconMemory
+    val phases = listOf("Scope Review", "Recon", "Endpoint Mapping", "Vuln Testing", "Reporting")
+
+    Section("JARVIS Hunting Memory & Progress") {
+        Text(
+            "JARVIS automatically remembers discovered subdomains, live hosts, tech, ports, checks, notes, and tasks for ${program.name}.",
+            style = MaterialTheme.typography.bodySmall,
+            color = Muted,
+            modifier = Modifier.padding(bottom = 6.dp),
+        )
         InfoRow("Current phase", program.testingPhase)
-        if (program.progressNotes.isNotBlank()) {
-            Text(program.progressNotes, style = MaterialTheme.typography.bodySmall, color = Muted, modifier = Modifier.padding(bottom = 6.dp))
+        FlowRow(
+            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            phases.forEach { ph ->
+                FilterChip(
+                    selected = program.testingPhase.equals(ph, ignoreCase = true),
+                    onClick = {
+                        store.updateProgress(program.id, phase = ph)
+                        onFeedback("Phase set to $ph.")
+                    },
+                    label = { Text(ph) },
+                )
+            }
         }
+
+        if (mem.subdomains.isNotEmpty()) {
+            Text("Remembered Subdomains (${mem.subdomains.size})", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
+            FlowRow(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                mem.subdomains.take(15).forEach { Pill(it, Accent) }
+            }
+        }
+        if (mem.liveHosts.isNotEmpty()) {
+            Text("Live Hosts & URLs (${mem.liveHosts.size})", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
+            mem.liveHosts.take(8).forEach { hostLine ->
+                Text("• $hostLine", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = Muted)
+            }
+        }
+        if (mem.technologies.isNotEmpty()) {
+            Text("Tech Stack", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
+            FlowRow(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                mem.technologies.take(12).forEach { Pill(it, Accent) }
+            }
+        }
+        if (mem.openPorts.isNotEmpty()) {
+            Text("Open Ports", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
+            mem.openPorts.take(10).forEach { pLine ->
+                Text("• $pLine", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = Muted)
+            }
+        }
+        if (mem.customAssets.isNotEmpty()) {
+            Text("Noted Endpoints & Assets (${mem.customAssets.size})", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
+            FlowRow(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                mem.customAssets.take(15).forEach { Pill(it, Warning) }
+            }
+        }
+        if (mem.completedChecks.isNotEmpty()) {
+            Text("Recent Completed Checks (${mem.completedChecks.size})", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
+            mem.completedChecks.takeLast(5).forEach { chk ->
+                Text("✓ $chk", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = Muted)
+            }
+        }
+
+        Row(
+            Modifier.fillMaxWidth().padding(top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                value = newAsset,
+                onValueChange = { newAsset = it },
+                singleLine = true,
+                label = { Text("Remember endpoint / param / asset") },
+                modifier = Modifier.weight(1f).testTag("remember_asset_input"),
+            )
+            Button(
+                onClick = {
+                    if (newAsset.isNotBlank()) {
+                        store.recordReconObservation(program.id, customAssets = listOf(newAsset))
+                        onFeedback("Remembered '${newAsset.trim()}' in ${program.name} memory.")
+                        newAsset = ""
+                    }
+                },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("remember_asset_button"),
+            ) { Text("Save") }
+        }
+
+        OutlinedTextField(
+            value = notesDraft,
+            onValueChange = { notesDraft = it },
+            label = { Text("Hunting notes & next test ideas (auto-recalled by JARVIS)") },
+            minLines = 2,
+            maxLines = 5,
+            modifier = Modifier.fillMaxWidth().padding(top = 6.dp).testTag("hunting_notes_input"),
+        )
+        OutlinedButton(
+            onClick = {
+                store.updateProgress(program.id, replaceNotes = notesDraft)
+                onFeedback("Hunting notes saved to JARVIS memory.")
+            },
+            modifier = Modifier.padding(top = 6.dp).heightIn(min = 48.dp).testTag("save_hunting_notes_button"),
+        ) { Text("Save Hunting Notes") }
+
+        HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
         Row(
             Modifier.fillMaxWidth().padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,

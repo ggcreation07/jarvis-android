@@ -22,9 +22,11 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.FilledIconButton
@@ -101,8 +103,27 @@ fun FullScreenAnimeStage(
     }
 
     val liveSignal by SpeechExpressionBus.signal.collectAsStateWithLifecycle()
+    val liveEmotion = remember(
+        latestAssistantReply,
+        latestUserMessage,
+        phase,
+        liveSignal.spokenEmotionHintText,
+        liveSignal.userEmotionHintText,
+        liveSignal.speakingPaused,
+        liveSignal.speakingPitch,
+        liveSignal.listeningPitch,
+        liveSignal.listeningEnvelope,
+    ) {
+        AnimeEmotionDetector.detect(
+            latestReply = latestAssistantReply,
+            phase = phase,
+            latestUserMessage = latestUserMessage,
+            signal = liveSignal,
+        )
+    }
     val latestPhase by rememberUpdatedState(phase)
     val latestSignal by rememberUpdatedState(liveSignal)
+    val latestEmotion by rememberUpdatedState(liveEmotion)
     val latestLevel by rememberUpdatedState(level)
 
     val choreographer = remember { DynamicStageChoreographer() }
@@ -124,6 +145,7 @@ fun FullScreenAnimeStage(
                 dtSeconds = dt,
                 phase = latestPhase,
                 signal = latestSignal,
+                emotion = latestEmotion,
                 fallbackLevel = latestLevel,
             )
         }
@@ -199,31 +221,40 @@ fun FullScreenAnimeStage(
                 ),
         )
 
-        // 2. Character viewport: default waist-up close-up, dynamically zooming out & moving on live voice chat.
+        // 2. Character viewport: default stomach/waist-up close-up, smoothly zooming out head-to-feet during movements.
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(top = 64.dp, bottom = 148.dp)
+                .clipToBounds()
                 .clickable(remember { MutableInteractionSource() }, indication = null) {
                     onAvatarTap()
                 },
             contentAlignment = Alignment.BottomCenter,
         ) {
-            val baseAvatarSize = minOf(maxWidth, maxHeight * 0.68f)
+            val fullHeight = minOf(maxHeight * 0.94f, maxWidth * 1.56f)
+            val fullWidth = fullHeight / AnimeFullBodyRig.FULL_BODY_HEIGHT_RATIO
 
-            // Perspective ground contact shadow fading in seamlessly as the camera pulls back dynamically.
+            // Perspective ground contact shadow tracking the character across the floor during full-body zoom-out.
             if (camState.shadowAlpha > 0.02f) {
                 Canvas(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 148.dp)
-                        .size(width = baseAvatarSize * 0.68f, height = 34.dp),
+                        .padding(bottom = 8.dp)
+                        .size(width = fullWidth * 0.78f, height = 28.dp)
+                        .graphicsLayer {
+                            translationX = size.width * (camState.panXNorm * 1.45f / 0.78f)
+                        },
                 ) {
                     val sw = size.width * camState.shadowScale
                     val sh = size.height * camState.shadowScale
                     drawOval(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                Color.Black.copy(alpha = 0.46f * camState.shadowAlpha),
+                                Color.Black.copy(alpha = 0.50f * camState.shadowAlpha),
                                 spec.glowPrimary.copy(alpha = 0.16f * camState.shadowAlpha),
                                 Color.Transparent,
                             ),
@@ -236,20 +267,20 @@ fun FullScreenAnimeStage(
                 }
             }
 
-            // Connected animated anime companion (ZERO neck/shoulder cutout seams!).
+            // Full-body articulated anime companion: stomach-up at rest, head-to-feet on zoom-out movement.
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 158.dp)
-                    .size(baseAvatarSize)
-                    .aspectRatio(1f)
+                    .padding(bottom = 14.dp)
+                    .width(fullWidth)
+                    .height(fullHeight)
                     .graphicsLayer {
                         scaleX = camState.zoom
                         scaleY = camState.zoom
-                        translationX = size.width * camState.panXNorm
+                        translationX = size.width * camState.panXNorm * 1.45f
                         translationY = size.height * (camState.panYNorm + camState.characterBobYNorm)
                         rotationZ = camState.characterLeanDeg
-                        transformOrigin = TransformOrigin(0.5f, 0.92f)
+                        transformOrigin = TransformOrigin(0.5f, 0.07f)
                     },
                 contentAlignment = Alignment.Center,
             ) {
@@ -261,10 +292,13 @@ fun FullScreenAnimeStage(
                     latestReply = latestAssistantReply,
                     latestUserMessage = latestUserMessage,
                     preserveBottom = true,
+                    showFullBody = true,
                     showAmbientMist = false,
                     showStatusAccents = true,
                     stageWalkPhase = camState.actionPhase,
                     stageActionIntensity = camState.actionIntensity,
+                    stageMotionStyle = camState.motionStyle,
+                    stageJumpArcNorm = camState.jumpArcNorm,
                     contentDescription = "${spec.name}: $statusText",
                     modifier = Modifier.fillMaxSize(),
                 )

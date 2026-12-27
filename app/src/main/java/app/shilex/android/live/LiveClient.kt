@@ -26,7 +26,6 @@ class LiveClient(private val http: OkHttpClient) {
 
     fun connect(apiKey: String, setup: LiveProtocol.Setup, listener: Listener) {
         close()
-        LiveModels.refreshIfDue(http, apiKey)
         ready = false
         // The key goes in a header, not the URL, so it never shows up in logs.
         val request = Request.Builder()

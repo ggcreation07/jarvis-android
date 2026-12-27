@@ -14,6 +14,7 @@ import app.shilex.android.control.ControlService
 import app.shilex.android.control.ControlSession
 import app.shilex.android.control.LockedUse
 import app.shilex.android.data.Network
+import app.shilex.android.data.NetworkQuality
 import app.shilex.android.data.UsageStats
 import app.shilex.android.wake.WakePhrase
 import app.shilex.android.data.Settings
@@ -124,14 +125,107 @@ class LocalTurn private constructor(private val context: Context) {
      * without the microphone; the reply is spoken. A running Gemini chat gets it as the next turn.
      */
     fun typed(text: String) {
-        if (VoiceSession.get(context).active) {
-            VoiceSession.get(context).start(firstText = text, recordUser = true, useMic = false)
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        val session = VoiceSession.get(context)
+        if (session.active) {
+            if (!session.isBusyCallActive && !active && tryQuickLocalTyped(trimmed, session)) {
+                return
+            }
+            session.start(firstText = trimmed, recordUser = true, useMic = false)
             return
         }
-        if (!active && text.isNotBlank()) {
-            VoiceSession.get(context).recordChatLine(fromUser = true, text = text)
-            begin(text, listenAfter = false)
+        if (!active) {
+            session.recordChatLine(fromUser = true, text = trimmed)
+            begin(trimmed, listenAfter = false)
         }
+    }
+
+    /**
+     * Executes clear deterministic phone-control commands locally even while a Gemini session is active,
+     * bypassing the network roundtrip for instant response.
+     */
+    private fun tryQuickLocalTyped(text: String, session: VoiceSession): Boolean {
+        val cmd = LocalRouter.match(listOf(text), settings.assistantName) ?: return false
+        if (!isQuickTypedCommand(cmd)) return false
+        if (LockedUse.locked(context) && !LockedUse.allows(cmd)) return false
+        if (cmd is LocalCommand.OpenApp && app.shilex.android.tools.AppTools.findMatchingApps(context, cmd.name).size != 1) {
+            return false
+        }
+        if (cmd is LocalCommand.TapNumber && LocalRouter.unsureNumber(listOf(text))) return false
+        if (isScreenNavCommand(cmd) && ControlService.instance == null) return false
+
+        val started = SystemClock.elapsedRealtime()
+        val result = runCatching { actions.run(cmd, started) }.getOrNull() ?: return false
+        if (result.handOff) return false
+        session.recordChatLine(fromUser = true, text = text)
+        session.interrupt("local typed command")
+        Diag.i("local: quick-typed ${cmd.javaClass.simpleName} in ${SystemClock.elapsedRealtime() - started} ms")
+        heardFrom = started
+        record(cmd, result)
+        val formatted = if (result.reply.isNotBlank()) {
+            if (speakerRecognition.isEnabled()) {
+                SpeakerReplyFormatter.personalizeLocalReply(
+                    rawReply = result.reply,
+                    match = speakerRecognition.activeMatch.value,
+                    recognitionEnabled = true,
+                    enrolledCount = speakerRecognition.profiles.value.size,
+                    isPersonalQuery = false,
+                )
+            } else {
+                result.reply
+            }
+        } else {
+            ""
+        }
+        if (formatted.isNotBlank()) {
+            session.recordChatLine(fromUser = false, text = formatted)
+            if (!session.usesMic && !result.silent) {
+                speak(formatted)
+            }
+        }
+        return true
+    }
+
+    private fun isQuickTypedCommand(cmd: LocalCommand): Boolean = when (cmd) {
+        is LocalCommand.SetVolume,
+        is LocalCommand.StepVolume,
+        is LocalCommand.SetBrightness,
+        is LocalCommand.StepBrightness,
+        is LocalCommand.Mute,
+        is LocalCommand.Media,
+        is LocalCommand.Torch,
+        LocalCommand.Battery,
+        LocalCommand.Time,
+        LocalCommand.Date,
+        is LocalCommand.Timer,
+        is LocalCommand.Alarm,
+        is LocalCommand.OpenApp,
+        LocalCommand.Back,
+        LocalCommand.Home,
+        is LocalCommand.Scroll,
+        LocalCommand.ShowNumbers,
+        LocalCommand.ShowGrid,
+        LocalCommand.HideNumbers,
+        is LocalCommand.TapNumber,
+        is LocalCommand.TapLabel,
+        LocalCommand.OpenBugBounty,
+        LocalCommand.OpenBugBase,
+        -> true
+        else -> false
+    }
+
+    private fun isScreenNavCommand(cmd: LocalCommand): Boolean = when (cmd) {
+        LocalCommand.Back,
+        LocalCommand.Home,
+        is LocalCommand.Scroll,
+        LocalCommand.ShowNumbers,
+        LocalCommand.ShowGrid,
+        LocalCommand.HideNumbers,
+        is LocalCommand.TapNumber,
+        is LocalCommand.TapLabel,
+        -> true
+        else -> false
     }
 
     /**
@@ -145,12 +239,13 @@ class LocalTurn private constructor(private val context: Context) {
     }
 
     private fun begin(text: String, listenAfter: Boolean) {
+        SpeechExpressionBus.onUserText(text)
         active = true; typedTurn = !listenAfter; followUp = listenAfter
         endAfterReply = false; freshNext = true; mediaUntrusted = false; pendingReplyConsent = false
         FloatingOrb.sync(context)
         heardAt = SystemClock.elapsedRealtime().also { heardFrom = it }
         warmUpVoice()
-        main.postDelayed({ handle(listOf(text)) }, if (voice.ready) 0 else ReplyVoice.WARMUP_MS)
+        main.post { if (active) handle(listOf(text)) }
     }
 
     /** Says [text] aloud outside a turn (lock screen, a script that couldn't finish). */
@@ -294,7 +389,6 @@ class LocalTurn private constructor(private val context: Context) {
         // Phrases learned from earlier Gemini fallbacks run locally too.
         val command = actions.pick(texts, settings.assistantName) ?: personal.alias(texts) ?: habits()?.lookup(texts)
         if (command == null) texts.firstOrNull()?.let(personal::missed)
-        if (command == null) texts.firstOrNull()?.let(personal::missed)
         // Numbers on screen: the user is navigating, so anything that isn't a phone command is a
         // mishearing. Do nothing, keep listening and let them say it again (no Gemini guess).
         if (command == null && ControlService.instance?.numbers?.showing == true) {
@@ -401,28 +495,38 @@ class LocalTurn private constructor(private val context: Context) {
 
     /** Speaks the reply, then listens for the next command ([listenAgain] decides if the window stays open). */
     private fun reply(result: LocalResult) {
-        val match = speakerRecognition.activeMatch.value
-        val formatted = SpeakerReplyFormatter.personalizeLocalReply(
-            rawReply = result.reply,
-            match = match,
-            recognitionEnabled = speakerRecognition.isEnabled(),
-            enrolledCount = speakerRecognition.profiles.value.size,
-            isPersonalQuery = false,
-        )
+        val enabled = speakerRecognition.isEnabled()
+        val match = if (enabled) speakerRecognition.activeMatch.value else null
+        val formatted = if (enabled) {
+            SpeakerReplyFormatter.personalizeLocalReply(
+                rawReply = result.reply,
+                match = match,
+                recognitionEnabled = true,
+                enrolledCount = speakerRecognition.profiles.value.size,
+                isPersonalQuery = false,
+            )
+        } else {
+            result.reply
+        }
         if (typedTurn && formatted.isNotBlank()) {
             VoiceSession.get(context).recordChatLine(fromUser = false, text = formatted)
         }
         afterSpeech = ::listenAgain
-        if (formatted.isEmpty()) main.postDelayed({ afterSpeech() }, SETTLE_MS) else say(formatted, SpeakerReplyFormatter.speechRateFor(match))
+        val speechRate = if (enabled) SpeakerReplyFormatter.speechRateFor(match) else 1.0f
+        if (formatted.isEmpty()) main.postDelayed({ afterSpeech() }, SETTLE_MS) else say(formatted, speechRate)
     }
 
     private fun handOff(text: String?) {
-        // No internet: say so now (instead of silence while Gemini retries) and offer to turn on Wi-Fi.
-        if (!Network.online(context)) {
+        val net = Network.assess(context)
+        if (net.isOffline) {
+            VoiceService.networkIssueTone(context, NetworkQuality.Offline, fromUserAction = true)
             Diag.i("local: offline, Gemini not tried")
             if (typedTurn || ControlService.instance == null) return reply(LocalResult(Network.OFFLINE_REPLY))
             wifiFor = text.orEmpty()
             return reply(LocalResult("There's no internet. Shall I turn on Wi-Fi?"))
+        }
+        if (net.quality == NetworkQuality.Poor) {
+            VoiceService.networkIssueTone(context, NetworkQuality.Poor, fromUserAction = true)
         }
         val wasTyped = typedTurn
         if (!wasTyped) VoiceService.workingTone() // Gemini takes a moment: the user hears it was understood
@@ -470,10 +574,10 @@ class LocalTurn private constructor(private val context: Context) {
     }
 
     companion object {
-        private const val MIC_HANDOVER_MS = 300L
+        private const val MIC_HANDOVER_MS = 140L
         private const val QUIET_WAIT_MS = 1_500L // focus loss, then our own Pause, then the fade-out
-        private const val TONE_MS = 250L
-        private const val SETTLE_MS = 700L // the screen changes after a tap before listening again
+        private const val TONE_MS = 180L
+        private const val SETTLE_MS = 250L // the screen changes after a tap before listening again
         /** Commands after which listening closes (back to "Hey Jarvis", or off). */
         private val ENDS = setOf(LocalCommand.Stop, LocalCommand.StopListening, LocalCommand.TurnOff, LocalCommand.HandsFreeOff)
         private const val VOICE_IDLE_MS = 5 * 60_000L // keeps the speech model and voice loaded

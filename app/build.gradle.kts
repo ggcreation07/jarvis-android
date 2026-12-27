@@ -24,7 +24,7 @@ android {
             ?: dynamicVersionCode
         versionName = providers.gradleProperty("versionName").orNull
             ?: System.getenv("JARVIS_VERSION_NAME")
-            ?: "0.2.5"
+            ?: "0.2.6"
         val phonesOnly = providers.gradleProperty("phonesOnly").orNull == "true"
         ndk {
             abiFilters += if (phonesOnly) listOf("arm64-v8a", "armeabi-v7a") else listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -126,6 +126,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
     implementation(libs.okhttp)
+    implementation(libs.jsch)
     // On-device wake word (openWakeWord ONNX models), MIT licence.
     implementation(libs.onnxruntime.android)
     // Offline speech for local commands (Vosk, Apache 2.0); the model comes from fetchVoskModel.

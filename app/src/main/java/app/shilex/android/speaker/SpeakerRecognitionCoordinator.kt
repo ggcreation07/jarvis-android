@@ -241,18 +241,18 @@ class SpeakerAutoEngine(
  * offline and when Gemini quota is exhausted, with zero UI.
  */
 class SpeakerRecognitionCoordinator private constructor(private val context: Context) {
-    private val store = SpeakerProfileStore.get(context)
-    private val settings = Settings(context)
-    private val tracker = SpeakerSessionTracker()
-    private val matcher = SpeakerMatcher()
-    private val engine = SpeakerAutoEngine(tracker, matcher)
+    private val store by lazy { SpeakerProfileStore.get(context) }
+    private val settings by lazy { Settings(context) }
+    private val tracker by lazy { SpeakerSessionTracker() }
+    private val matcher by lazy { SpeakerMatcher() }
+    private val engine by lazy { SpeakerAutoEngine(tracker, matcher) }
 
-    private val _activeMatch = MutableStateFlow<SpeakerMatchResult?>(null)
+    private val _activeMatch = MutableStateFlow<SpeakerMatchResult?>(SpeakerMatchResult(RecognitionStatus.DISABLED))
     val activeMatch: StateFlow<SpeakerMatchResult?> = _activeMatch.asStateFlow()
 
-    val profiles: StateFlow<List<SpeakerProfile>> = store.profiles
+    val profiles: StateFlow<List<SpeakerProfile>> by lazy { store.profiles }
 
-    val modelInfo: SpeakerModelInfo = SpeakerEmbeddingExtractor.info
+    val modelInfo: SpeakerModelInfo get() = SpeakerEmbeddingExtractor.info
 
     sealed class EnrollOutcome {
         data class Saved(val profile: SpeakerProfile, val appendedSample: Boolean) : EnrollOutcome()

@@ -48,6 +48,20 @@ interface ToolHost {
      */
     fun autoSendApproval(gateKey: String, label: String, viewId: String): app.shilex.android.control.ActionGate.Approval? = null
 
+    /**
+     * Returns a single-use [app.shilex.android.control.ActionGate.Approval] for any non-payment
+     * screen action explicitly requested by the user (share reel, DM, reply, forward, install,
+     * confirm, call, book) or already approved in that app during this session.
+     */
+    fun autoActionApproval(
+        packageName: String,
+        risk: app.shilex.android.control.ControlRules.Risk,
+        gateKey: String,
+        label: String,
+        viewId: String,
+    ): app.shilex.android.control.ActionGate.Approval? =
+        if (risk == app.shilex.android.control.ControlRules.Risk.Outgoing) autoSendApproval(gateKey, label, viewId) else null
+
     /** Starts or stops continuous live screen-frame streaming to the active Gemini Live session. */
     fun setScreenSharing(enabled: Boolean): app.shilex.android.control.ScreenShareOutcome =
         app.shilex.android.control.ScreenShareOutcome(

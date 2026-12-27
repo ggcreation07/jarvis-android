@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.os.Build
 import app.shilex.android.Diag
+import app.shilex.android.data.Network
+import app.shilex.android.data.NetworkQuality
 import app.shilex.android.local.HindiWords
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +55,9 @@ object ScreenShareRules {
     const val DEFAULT_MAX_SIDE = 768
     const val DEFAULT_JPEG_QUALITY = 62
     const val DEFAULT_INTERVAL_MS = 1_200L
+    const val POOR_NETWORK_MAX_SIDE = 512
+    const val POOR_NETWORK_JPEG_QUALITY = 42
+    const val POOR_NETWORK_INTERVAL_MS = 2_400L
 
     fun scaleSize(width: Int, height: Int, maxSide: Int = DEFAULT_MAX_SIDE): Pair<Int, Int> {
         if (width <= 0 || height <= 0) return 0 to 0
@@ -134,14 +139,23 @@ class ScreenShare(
                         continue
                     }
                     skippedBlocked = false
+                    val netQuality = Network.assess(context).quality
+                    if (netQuality == NetworkQuality.Offline) {
+                        delay(WAIT_READY_MS)
+                        continue
+                    }
+                    val poorNet = netQuality == NetworkQuality.Poor
+                    val maxSide = if (poorNet) ScreenShareRules.POOR_NETWORK_MAX_SIDE else ScreenShareRules.DEFAULT_MAX_SIDE
+                    val quality = if (poorNet) ScreenShareRules.POOR_NETWORK_JPEG_QUALITY else ScreenShareRules.DEFAULT_JPEG_QUALITY
+                    val intervalMs = if (poorNet) ScreenShareRules.POOR_NETWORK_INTERVAL_MS else ScreenShareRules.DEFAULT_INTERVAL_MS
                     val shot = currentService.screenshot()
                     if (shot != null) {
-                        val jpeg = encodeFrame(shot)
+                        val jpeg = encodeFrame(shot, maxSide = maxSide, jpegQuality = quality)
                         if (jpeg != null && active && isSessionReady()) {
                             onFrame(jpeg)
                         }
                     }
-                    delay(ScreenShareRules.DEFAULT_INTERVAL_MS)
+                    delay(intervalMs)
                 }
             } finally {
                 active = false
@@ -168,10 +182,14 @@ class ScreenShare(
         }
     }
 
-    private suspend fun encodeFrame(raw: Bitmap): ByteArray? = withContext(Dispatchers.Default) {
+    private suspend fun encodeFrame(
+        raw: Bitmap,
+        maxSide: Int = ScreenShareRules.DEFAULT_MAX_SIDE,
+        jpegQuality: Int = ScreenShareRules.DEFAULT_JPEG_QUALITY,
+    ): ByteArray? = withContext(Dispatchers.Default) {
         var scaled: Bitmap? = null
         try {
-            val (w, h) = ScreenShareRules.scaleSize(raw.width, raw.height)
+            val (w, h) = ScreenShareRules.scaleSize(raw.width, raw.height, maxSide)
             if (w <= 0 || h <= 0) return@withContext null
             val target = if (w != raw.width || h != raw.height) {
                 Bitmap.createScaledBitmap(raw, w, h, true).also { scaled = it }
@@ -179,7 +197,7 @@ class ScreenShare(
                 raw
             }
             ByteArrayOutputStream().also { out ->
-                target.compress(Bitmap.CompressFormat.JPEG, ScreenShareRules.DEFAULT_JPEG_QUALITY, out)
+                target.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
             }.toByteArray()
         } catch (e: Exception) {
             Diag.w("screen-share: encode failed (${e.javaClass.simpleName})")

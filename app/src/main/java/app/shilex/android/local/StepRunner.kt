@@ -70,15 +70,15 @@ class StepRunner(context: Context, private val actions: LocalActions, private va
     }
 
     private fun pauseAfter(command: LocalCommand): Long = when (command) {
-        is LocalCommand.OpenApp -> 2_500L
-        LocalCommand.Back, LocalCommand.Home, is LocalCommand.Scroll, is LocalCommand.TapNumber -> 1_200L
-        else -> 400L
+        is LocalCommand.OpenApp -> 900L
+        LocalCommand.Back, LocalCommand.Home, is LocalCommand.Scroll, is LocalCommand.TapNumber -> 450L
+        else -> 160L
     }
 
     companion object {
         private const val PLAY_WAIT_MS = 12_000L
-        private const val SETTLE_MS = 1_500L
-        private const val POLL_MS = 500L
+        private const val SETTLE_MS = 600L
+        private const val POLL_MS = 180L
 
         /** The steps' replies as one sentence; "Done." when none had anything to say. Pure. */
         fun summary(replies: List<String>): String =

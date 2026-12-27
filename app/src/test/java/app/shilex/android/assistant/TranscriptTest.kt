@@ -41,4 +41,26 @@ class TranscriptTest {
         t.clear()
         assertEquals(emptyList<Line>(), t.snapshot())
     }
+
+    @Test
+    fun preservesNewlinesAndAttachesSeparateCommands() {
+        val t = Transcript()
+        t.add(fromUser = true, "Termux ssh command do")
+        t.attachCommands(listOf("$ pkg update && pkg install openssh -y", "sshd", "sshd"))
+        val lines = t.add(fromUser = false, "Ye commands Termux me chalao.\nPhir port 8022 check karo.")
+        assertEquals(2, lines.size)
+        val reply = lines[1]
+        assertEquals("Ye commands Termux me chalao.\nPhir port 8022 check karo.", reply.text)
+        assertEquals(listOf("pkg update && pkg install openssh -y", "sshd"), reply.commands)
+    }
+
+    @Test
+    fun attachesCommandsToExistingOpenAssistantLine() {
+        val t = Transcript()
+        t.add(fromUser = false, "Pehle update karo.\n")
+        val lines = t.attachCommands(listOf("pkg update", "ss -tlnp | grep 8022"))
+        assertEquals(1, lines.size)
+        assertEquals("Pehle update karo.\n", lines[0].text)
+        assertEquals(listOf("pkg update", "ss -tlnp | grep 8022"), lines[0].commands)
+    }
 }

@@ -25,6 +25,7 @@ data class ChatMemory(
     val fromUser: Boolean,
     val atMillis: Long,
     val speakerId: String = "",
+    val commands: List<String> = emptyList(),
 )
 
 /**

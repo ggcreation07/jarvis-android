@@ -40,6 +40,24 @@ enum class BackdropTheme {
     Warm,
 }
 
+/** Stylized cel-shaded lower-body garment silhouette matching each character's top outfit. */
+enum class LowerBodyStyle {
+    CyberSuit,
+    PleatedSkirt,
+    StreetJoggers,
+    FantasyTunic,
+    CasualDenim,
+}
+
+/** Character-matched color palette for seamless waist-to-shoe full-body rendering. */
+data class OutfitPalette(
+    val waistHemColor: Color,
+    val lowerGarmentColor: Color,
+    val trimColor: Color,
+    val shoeColor: Color,
+    val skinTone: Color = Color(0xFFF6D5C0),
+)
+
 /** Complete catalog entry for one selectable glowing transparent anime avatar character. */
 data class AnimeCharacterSpec(
     val id: String,
@@ -65,6 +83,13 @@ data class AnimeCharacterSpec(
     /** Tight mouth box used for lip-sync crossfade without ghosting eyes or cheeks. */
     val mouthOverlay: MouthOverlayRect,
     val hairLayout: HairLayout,
+    val lowerStyle: LowerBodyStyle = LowerBodyStyle.CasualDenim,
+    val outfit: OutfitPalette = OutfitPalette(
+        waistHemColor = Color(0xFF1E293B),
+        lowerGarmentColor = Color(0xFF1E293B),
+        trimColor = Color(0xFF38BDF8),
+        shoeColor = Color(0xFF0F172A),
+    ),
 )
 
 /**
@@ -98,6 +123,13 @@ object AnimeCharacterCatalog {
             eyesOverlay = EyesOverlayRect(0.45f, 0.70f, 0.24f, 0.35f),
             mouthOverlay = MouthOverlayRect(0.50f, 0.62f, 0.35f, 0.43f),
             hairLayout = HairLayout.CyberLeftFlow,
+            lowerStyle = LowerBodyStyle.CyberSuit,
+            outfit = OutfitPalette(
+                waistHemColor = Color(0xFF141B2E),
+                lowerGarmentColor = Color(0xFF18223A),
+                trimColor = Color(0xFF38BDF8),
+                shoeColor = Color(0xFF0B1222),
+            ),
         ),
         AnimeCharacterSpec(
             id = "f_sakura",
@@ -119,6 +151,13 @@ object AnimeCharacterCatalog {
             eyesOverlay = EyesOverlayRect(0.32f, 0.68f, 0.33f, 0.46f),
             mouthOverlay = MouthOverlayRect(0.42f, 0.58f, 0.47f, 0.57f),
             hairLayout = HairLayout.SymmetricLongHair,
+            lowerStyle = LowerBodyStyle.PleatedSkirt,
+            outfit = OutfitPalette(
+                waistHemColor = Color(0xFF3A2D4F),
+                lowerGarmentColor = Color(0xFF2D2542),
+                trimColor = Color(0xFFF472B6),
+                shoeColor = Color(0xFF3B1F2B),
+            ),
         ),
         AnimeCharacterSpec(
             id = "f_cloud",
@@ -140,6 +179,13 @@ object AnimeCharacterCatalog {
             eyesOverlay = EyesOverlayRect(0.33f, 0.67f, 0.33f, 0.46f),
             mouthOverlay = MouthOverlayRect(0.42f, 0.58f, 0.47f, 0.57f),
             hairLayout = HairLayout.SymmetricLongHair,
+            lowerStyle = LowerBodyStyle.StreetJoggers,
+            outfit = OutfitPalette(
+                waistHemColor = Color(0xFF1F2937),
+                lowerGarmentColor = Color(0xFF1E293B),
+                trimColor = Color(0xFF34D399),
+                shoeColor = Color(0xFFF1F5F9),
+            ),
         ),
         AnimeCharacterSpec(
             id = "f_star",
@@ -161,6 +207,13 @@ object AnimeCharacterCatalog {
             eyesOverlay = EyesOverlayRect(0.33f, 0.67f, 0.31f, 0.44f),
             mouthOverlay = MouthOverlayRect(0.42f, 0.58f, 0.45f, 0.55f),
             hairLayout = HairLayout.SymmetricLongHair,
+            lowerStyle = LowerBodyStyle.FantasyTunic,
+            outfit = OutfitPalette(
+                waistHemColor = Color(0xFF231F52),
+                lowerGarmentColor = Color(0xFF1E1B4B),
+                trimColor = Color(0xFFFBBF24),
+                shoeColor = Color(0xFF312E81),
+            ),
         ),
         AnimeCharacterSpec(
             id = "f_diya",
@@ -182,6 +235,14 @@ object AnimeCharacterCatalog {
             eyesOverlay = EyesOverlayRect(0.32f, 0.68f, 0.33f, 0.45f),
             mouthOverlay = MouthOverlayRect(0.42f, 0.58f, 0.49f, 0.57f),
             hairLayout = HairLayout.SymmetricLongHair,
+            lowerStyle = LowerBodyStyle.FantasyTunic,
+            outfit = OutfitPalette(
+                waistHemColor = Color(0xFF115E59),
+                lowerGarmentColor = Color(0xFF1E293B),
+                trimColor = Color(0xFF2DD4BF),
+                shoeColor = Color(0xFF4C1D95),
+                skinTone = Color(0xFFE7BA99),
+            ),
         ),
         AnimeCharacterSpec(
             id = "f_yuki",
@@ -203,6 +264,13 @@ object AnimeCharacterCatalog {
             eyesOverlay = EyesOverlayRect(0.31f, 0.69f, 0.32f, 0.44f),
             mouthOverlay = MouthOverlayRect(0.42f, 0.58f, 0.47f, 0.55f),
             hairLayout = HairLayout.SymmetricLongHair,
+            lowerStyle = LowerBodyStyle.PleatedSkirt,
+            outfit = OutfitPalette(
+                waistHemColor = Color(0xFF1E3A5F),
+                lowerGarmentColor = Color(0xFF1E293B),
+                trimColor = Color(0xFF7DD3FC),
+                shoeColor = Color(0xFFE2E8F0),
+            ),
         ),
 
         // ── Male (6 distinct styles) ──
@@ -226,6 +294,13 @@ object AnimeCharacterCatalog {
             eyesOverlay = EyesOverlayRect(0.33f, 0.67f, 0.29f, 0.42f),
             mouthOverlay = MouthOverlayRect(0.42f, 0.58f, 0.43f, 0.53f),
             hairLayout = HairLayout.UpperHairTufts,
+            lowerStyle = LowerBodyStyle.CyberSuit,
+            outfit = OutfitPalette(
+                waistHemColor = Color(0xFF111827),
+                lowerGarmentColor = Color(0xFF162033),
+                trimColor = Color(0xFF22D3EE),
+                shoeColor = Color(0xFF0B1120),
+            ),
         ),
         AnimeCharacterSpec(
             id = "m_kaze",
@@ -247,6 +322,13 @@ object AnimeCharacterCatalog {
             eyesOverlay = EyesOverlayRect(0.34f, 0.66f, 0.30f, 0.43f),
             mouthOverlay = MouthOverlayRect(0.42f, 0.58f, 0.44f, 0.54f),
             hairLayout = HairLayout.UpperHairTufts,
+            lowerStyle = LowerBodyStyle.StreetJoggers,
+            outfit = OutfitPalette(
+                waistHemColor = Color(0xFF1E293B),
+                lowerGarmentColor = Color(0xFF1F2937),
+                trimColor = Color(0xFF2DD4BF),
+                shoeColor = Color(0xFFE5E7EB),
+            ),
         ),
         AnimeCharacterSpec(
             id = "m_haru",
@@ -268,6 +350,13 @@ object AnimeCharacterCatalog {
             eyesOverlay = EyesOverlayRect(0.35f, 0.65f, 0.33f, 0.46f),
             mouthOverlay = MouthOverlayRect(0.42f, 0.58f, 0.46f, 0.56f),
             hairLayout = HairLayout.UpperHairTufts,
+            lowerStyle = LowerBodyStyle.CasualDenim,
+            outfit = OutfitPalette(
+                waistHemColor = Color(0xFF1E293B),
+                lowerGarmentColor = Color(0xFF334155),
+                trimColor = Color(0xFFFCD34D),
+                shoeColor = Color(0xFF1E1B18),
+            ),
         ),
         AnimeCharacterSpec(
             id = "m_ren",
@@ -289,6 +378,13 @@ object AnimeCharacterCatalog {
             eyesOverlay = EyesOverlayRect(0.34f, 0.66f, 0.31f, 0.44f),
             mouthOverlay = MouthOverlayRect(0.42f, 0.58f, 0.45f, 0.55f),
             hairLayout = HairLayout.UpperHairTufts,
+            lowerStyle = LowerBodyStyle.FantasyTunic,
+            outfit = OutfitPalette(
+                waistHemColor = Color(0xFF1E1B4B),
+                lowerGarmentColor = Color(0xFF1E293B),
+                trimColor = Color(0xFFCBD5E1),
+                shoeColor = Color(0xFF0F172A),
+            ),
         ),
         AnimeCharacterSpec(
             id = "m_aarav",
@@ -310,6 +406,14 @@ object AnimeCharacterCatalog {
             eyesOverlay = EyesOverlayRect(0.32f, 0.68f, 0.31f, 0.43f),
             mouthOverlay = MouthOverlayRect(0.41f, 0.59f, 0.48f, 0.57f),
             hairLayout = HairLayout.UpperHairTufts,
+            lowerStyle = LowerBodyStyle.CasualDenim,
+            outfit = OutfitPalette(
+                waistHemColor = Color(0xFF3E2723),
+                lowerGarmentColor = Color(0xFF1E3A5F),
+                trimColor = Color(0xFFF59E0B),
+                shoeColor = Color(0xFFF1F5F9),
+                skinTone = Color(0xFFE0B290),
+            ),
         ),
         AnimeCharacterSpec(
             id = "m_dev",
@@ -331,6 +435,14 @@ object AnimeCharacterCatalog {
             eyesOverlay = EyesOverlayRect(0.31f, 0.69f, 0.33f, 0.45f),
             mouthOverlay = MouthOverlayRect(0.41f, 0.59f, 0.49f, 0.57f),
             hairLayout = HairLayout.UpperHairTufts,
+            lowerStyle = LowerBodyStyle.StreetJoggers,
+            outfit = OutfitPalette(
+                waistHemColor = Color(0xFF064E3B),
+                lowerGarmentColor = Color(0xFF18181B),
+                trimColor = Color(0xFFFDE68A),
+                shoeColor = Color(0xFFF8FAFC),
+                skinTone = Color(0xFFE2B592),
+            ),
         ),
     )
 

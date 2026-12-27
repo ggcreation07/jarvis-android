@@ -8,7 +8,7 @@ import app.shilex.android.BuildConfig
  * local builds fall back to [DEFAULT_GITHUB_REPO]. No private GitHub token is ever embedded.
  */
 object UpdateConfig {
-    const val DEFAULT_GITHUB_REPO = "h4harshill/jarvis-android"
+    const val DEFAULT_GITHUB_REPO = "ggcreation07/jarvis-android"
     const val MANIFEST_FILENAME = "latest.json"
     const val LEGACY_MANIFEST_FILENAME = "version.json"
     const val FOREGROUND_CHECK_INTERVAL_MS = 30 * 60_000L

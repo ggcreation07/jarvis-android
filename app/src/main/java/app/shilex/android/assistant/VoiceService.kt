@@ -335,6 +335,21 @@ class VoiceService : Service() {
         /** A short soft tone: the request is understood and is being worked on (Gemini is slower). */
         fun workingTone() = tone(ToneGenerator.TONE_PROP_PROMPT, 60)
 
+        /** A subtle low double-chime when internet is missing or too weak for Gemini. */
+        fun networkIssueTone(
+            context: Context,
+            quality: app.shilex.android.data.NetworkQuality,
+            fromUserAction: Boolean = false,
+            communicationOutput: Boolean = false,
+        ) {
+            app.shilex.android.audio.NetworkCue.notifyIfDue(
+                context = context,
+                quality = quality,
+                fromUserAction = fromUserAction,
+                communicationOutput = communicationOutput,
+            )
+        }
+
         private fun micAllowed(context: Context) =
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 

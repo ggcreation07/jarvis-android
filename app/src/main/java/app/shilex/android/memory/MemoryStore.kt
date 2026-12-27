@@ -145,15 +145,23 @@ class MemoryStore(context: Context) {
         (0 until a.length()).mapNotNull { i ->
             a.optJSONObject(i)?.let { o ->
                 val text = o.optString("t")
-                if (text.isBlank()) null else ChatMemory(text, o.optBoolean("u", true), o.optLong("at"), o.optString("sid", ""))
+                val cmds = o.optJSONArray("cmds")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { idx -> arr.optString(idx).trim().takeIf { it.isNotEmpty() } }
+                }.orEmpty()
+                if (text.isBlank() && cmds.isEmpty()) null else ChatMemory(text, o.optBoolean("u", true), o.optLong("at"), o.optString("sid", ""), cmds)
             }
         }
     }
 
     fun saveRecentTranscript(lines: List<ChatMemory>) {
         val safe = lines
-            .filter { it.text.isNotBlank() && !MemoryRules.looksSecret(it.text) }
-            .map { it.copy(text = ConversationMemoryRules.cleanLine(it.text)) }
+            .filter { (it.text.isNotBlank() || it.commands.isNotEmpty()) && !MemoryRules.looksSecret(it.text) }
+            .map {
+                it.copy(
+                    text = ConversationMemoryRules.cleanLine(it.text),
+                    commands = it.commands.filterNot(MemoryRules::looksSecret),
+                )
+            }
             .takeLast(ConversationMemoryRules.MAX_TRANSCRIPT)
         saveChatMemoryList(RECENT_TRANSCRIPT, safe)
     }
@@ -202,6 +210,7 @@ class MemoryStore(context: Context) {
             items.map {
                 JSONObject().put("t", it.text).put("u", it.fromUser).put("at", it.atMillis).apply {
                     if (it.speakerId.isNotEmpty()) put("sid", it.speakerId)
+                    if (it.commands.isNotEmpty()) put("cmds", JSONArray(it.commands))
                 }
             },
         ).toString(),

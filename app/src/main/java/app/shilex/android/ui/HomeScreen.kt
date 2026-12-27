@@ -58,13 +58,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import androidx.core.content.ContextCompat
 import app.shilex.android.Branding
+import app.shilex.android.assistant.ChatMessageCommandParser
 import app.shilex.android.assistant.Line
+import app.shilex.android.assistant.ParsedChatMessage
 import app.shilex.android.assistant.Phase
 import app.shilex.android.assistant.UiState
+import app.shilex.android.data.NetworkQuality
 import app.shilex.android.learn.HabitKeys
 import app.shilex.android.local.ActivityLog
 import app.shilex.android.local.LocalCommand
@@ -77,30 +81,79 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 
 /** What the assistant is doing, in words and a colour, from the session and the local turn. */
-private data class Status(val title: String, val hint: String, val badge: String, val orb: Phase, val live: Boolean)
+private data class Status(
+    val title: String,
+    val hint: String,
+    val badge: String,
+    val orb: Phase,
+    val live: Boolean,
+    val warnBadge: Boolean = false,
+)
 
-private fun status(state: UiState, local: LocalPhase, session: Boolean, userName: String, assistantName: String): Status = when {
-    local == LocalPhase.Listening -> Status("Listening", "Say a command. Simple ones run on this phone.", "On phone", Phase.Listening, true)
-    local == LocalPhase.Doing -> Status("Working", "Doing it on this phone.", "On phone", Phase.Connecting, true)
-    local == LocalPhase.Speaking -> Status("Speaking", "Tap the orb to interrupt.", "On phone", Phase.Speaking, true)
-    state.phase == Phase.Connecting -> Status("Thinking", "Connecting to Gemini…", "Gemini", Phase.Connecting, true)
-    state.phase == Phase.Listening && state.micActive -> Status("Listening", "Talk any time, in your language.", "Gemini", Phase.Listening, true)
-    state.phase == Phase.Listening -> Status("Text chat", "Type below — mic is off. Tap the mic to talk.", "Text", Phase.Off, false)
-    state.phase == Phase.Speaking -> Status("Speaking", "Speak or tap the orb to interrupt.", "Gemini", Phase.Speaking, true)
-    session && state.problem == null -> Status(
-        "Active",
-        "The screen stays on. Tap the mic or use the Home button for the next command.",
-        "$assistantName active",
-        Phase.Off,
-        false,
-    )
-    else -> Status(
-        if (state.problem == null && userName.isNotBlank()) "Hi, $userName" else "Standby",
-        state.problem ?: "Tap the mic to talk.",
-        "Standby",
-        Phase.Off,
-        false,
-    )
+private fun status(state: UiState, local: LocalPhase, session: Boolean, userName: String, assistantName: String): Status {
+    val net = state.networkQuality
+    return when {
+        local == LocalPhase.Listening -> Status("Listening", "Say a command. Simple ones run on this phone.", "On phone", Phase.Listening, true)
+        local == LocalPhase.Doing -> Status("Working", "Doing it on this phone.", "On phone", Phase.Connecting, true)
+        local == LocalPhase.Speaking -> Status("Speaking", "Tap the orb to interrupt.", "On phone", Phase.Speaking, true)
+        state.phase == Phase.Connecting && net == NetworkQuality.Offline -> Status(
+            "No internet",
+            "Waiting for internet… Phone controls still work offline.",
+            "Offline",
+            Phase.Connecting,
+            true,
+            warnBadge = true,
+        )
+        state.phase == Phase.Connecting && net == NetworkQuality.Poor -> Status(
+            "Connecting",
+            "Weak network — optimizing for low bandwidth…",
+            "Weak net",
+            Phase.Connecting,
+            true,
+            warnBadge = true,
+        )
+        state.phase == Phase.Connecting -> Status("Thinking", "Connecting to Gemini…", "Gemini", Phase.Connecting, true)
+        state.phase == Phase.Listening && state.micActive -> Status(
+            "Listening",
+            if (net == NetworkQuality.Poor) "Weak network — keeping audio smooth." else "Talk any time, in your language.",
+            if (net == NetworkQuality.Poor) "Weak net" else "Gemini",
+            Phase.Listening,
+            true,
+            warnBadge = net == NetworkQuality.Poor,
+        )
+        state.phase == Phase.Listening -> Status(
+            "Text chat",
+            if (net == NetworkQuality.Offline) "No internet — phone commands still work." else "Type below — mic is off. Tap the mic to talk.",
+            if (net == NetworkQuality.Offline) "Offline" else "Text",
+            Phase.Off,
+            false,
+            warnBadge = net != NetworkQuality.Good,
+        )
+        state.phase == Phase.Speaking -> Status("Speaking", "Speak or tap the orb to interrupt.", "Gemini", Phase.Speaking, true)
+        session && state.problem == null -> Status(
+            "Active",
+            "The screen stays on. Tap the mic or use the Home button for the next command.",
+            "$assistantName active",
+            Phase.Off,
+            false,
+        )
+        else -> Status(
+            if (state.problem == null && userName.isNotBlank()) "Hi, $userName" else "Standby",
+            state.problem ?: when (net) {
+                NetworkQuality.Offline -> "No internet — phone controls still work."
+                NetworkQuality.Poor -> "Weak network detected. Phone controls are instant."
+                NetworkQuality.Good -> "Tap the mic to talk."
+            },
+            when (net) {
+                NetworkQuality.Offline -> "Offline"
+                NetworkQuality.Poor -> "Weak net"
+                NetworkQuality.Good -> "Standby"
+            },
+            Phase.Off,
+            false,
+            warnBadge = net != NetworkQuality.Good,
+        )
+    }
 }
 
 @Composable
@@ -166,7 +219,15 @@ fun HomeScreen(
                 onClick = onUpdateArrowClick,
             )
             Spacer(Modifier.width(4.dp))
-            Pill(now.badge, if (now.live) Accent else Muted)
+            Pill(
+                now.badge,
+                when {
+                    state.networkQuality == NetworkQuality.Offline -> MaterialTheme.colorScheme.error
+                    now.warnBadge -> Warning
+                    now.live -> Accent
+                    else -> Muted
+                },
+            )
         }
 
         // Hide the animated orb/avatar while the soft keyboard is open so typing and chat stay fully visible.
@@ -370,16 +431,16 @@ private fun Recent(entries: List<ActivityLog.Entry>, onSeeAll: () -> Unit) {
 private fun Conversation(lines: List<Line>, imeVisible: Boolean, assistantName: String, modifier: Modifier) {
     val list = rememberLazyListState()
     val clipboard = LocalClipboardManager.current
-    var copiedId by remember { mutableStateOf<Long?>(null) }
+    var copiedKey by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(copiedId) {
-        if (copiedId != null) {
+    LaunchedEffect(copiedKey) {
+        if (copiedKey != null) {
             delay(COPIED_FEEDBACK_MS)
-            copiedId = null
+            copiedKey = null
         }
     }
 
-    LaunchedEffect(lines.size, lines.lastOrNull()?.text, imeVisible) {
+    LaunchedEffect(lines.size, lines.lastOrNull()?.text, lines.lastOrNull()?.commands, imeVisible) {
         if (lines.isNotEmpty()) list.animateScrollToItem(lines.lastIndex)
     }
     LazyColumn(
@@ -389,7 +450,15 @@ private fun Conversation(lines: List<Line>, imeVisible: Boolean, assistantName: 
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         items(lines, key = { it.id }) { line ->
-            val copied = copiedId == line.id
+            val parsed = if (line.fromUser) {
+                ParsedChatMessage(proseText = line.text, commands = emptyList())
+            } else {
+                remember(line.id, line.text, line.commands) {
+                    ChatMessageCommandParser.parse(line.text, line.commands)
+                }
+            }
+            val msgCopyKey = "msg_${line.id}"
+            val msgCopied = copiedKey == msgCopyKey
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = if (line.fromUser) Alignment.End else Alignment.Start,
@@ -400,37 +469,106 @@ private fun Conversation(lines: List<Line>, imeVisible: Boolean, assistantName: 
                     color = Muted,
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                 )
-                SelectionContainer {
-                    Text(
-                        line.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (line.fromUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                if (parsed.proseText.isNotBlank() || parsed.commands.isEmpty()) {
+                    SelectionContainer {
+                        Text(
+                            parsed.proseText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (line.fromUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .widthIn(max = 300.dp)
+                                .background(if (line.fromUser) Accent else Surface, RoundedCornerShape(16.dp))
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(parsed.proseText))
+                            copiedKey = msgCopyKey
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         modifier = Modifier
-                            .widthIn(max = 300.dp)
-                            .background(if (line.fromUser) Accent else Surface, RoundedCornerShape(16.dp))
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                    )
+                            .heightIn(min = 48.dp)
+                            .testTag("copy_message_button_${line.id}"),
+                    ) {
+                        Icon(
+                            imageVector = if (msgCopied) Icons.Filled.Check else CopyIcon,
+                            contentDescription = if (msgCopied) "Message copied" else "Copy message",
+                            tint = if (msgCopied) Accent else Muted,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.size(4.dp))
+                        Text(
+                            text = if (msgCopied) "Copied" else "Copy",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (msgCopied) Accent else Muted,
+                        )
+                    }
                 }
-                TextButton(
-                    onClick = {
-                        clipboard.setText(AnnotatedString(line.text))
-                        copiedId = line.id
-                    },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    modifier = Modifier.testTag("copy_message_button_${line.id}"),
-                ) {
-                    Icon(
-                        imageVector = if (copied) Icons.Filled.Check else CopyIcon,
-                        contentDescription = null,
-                        tint = if (copied) Accent else Muted,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Spacer(Modifier.size(4.dp))
-                    Text(
-                        text = if (copied) "Copied" else "Copy",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (copied) Accent else Muted,
-                    )
+                if (parsed.commands.isNotEmpty()) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(top = if (parsed.proseText.isNotBlank()) 4.dp else 2.dp, bottom = 6.dp),
+                    ) {
+                        parsed.commands.forEachIndexed { idx, cmd ->
+                            val cmdCopyKey = "cmd_${line.id}_$idx"
+                            val cmdCopied = copiedKey == cmdCopyKey
+                            Column(
+                                modifier = Modifier
+                                    .widthIn(max = 320.dp)
+                                    .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(14.dp))
+                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                                    .padding(start = 12.dp, end = 6.dp, top = 2.dp, bottom = 10.dp)
+                                    .testTag("command_card_${line.id}_$idx"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = if (parsed.commands.size > 1) "COMMAND ${idx + 1}" else "COMMAND",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Accent,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(cmd))
+                                            copiedKey = cmdCopyKey
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("copy_command_button_${line.id}_$idx"),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (cmdCopied) Icons.Filled.Check else CopyIcon,
+                                            contentDescription = if (cmdCopied) "Command copied" else "Copy command",
+                                            tint = if (cmdCopied) Accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(Modifier.size(4.dp))
+                                        Text(
+                                            text = if (cmdCopied) "Copied" else "Copy",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (cmdCopied) Accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                SelectionContainer {
+                                    Text(
+                                        text = cmd,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(end = 6.dp)
+                                            .testTag("command_text_${line.id}_$idx"),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

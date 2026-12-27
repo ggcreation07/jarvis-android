@@ -3,13 +3,151 @@ package app.shilex.android.data
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Build
 
-/** Whether the phone has a network that reaches the internet (Wi-Fi or mobile data). */
+enum class NetworkQuality {
+    Good,
+    Poor,
+    Offline,
+}
+
+data class NetworkStatus(
+    val quality: NetworkQuality,
+    val downstreamKbps: Int = 0,
+    val upstreamKbps: Int = 0,
+    val validated: Boolean = true,
+) {
+    val isOffline: Boolean get() = quality == NetworkQuality.Offline
+    val isPoorOrOffline: Boolean get() = quality != NetworkQuality.Good
+}
+
+/** Rate-limits subtle audio cues so poor/no-network alerts inform the user without spamming. */
+class NetworkCueScheduler(
+    private val autoCooldownMs: Long = AUTO_COOLDOWN_MS,
+    private val userActionCooldownMs: Long = USER_ACTION_COOLDOWN_MS,
+    private val minFlapGapMs: Long = MIN_FLAP_GAP_MS,
+) {
+    private var lastCueAtMs = 0L
+    private var lastSignaledQuality: NetworkQuality? = null
+
+    @Synchronized
+    fun shouldPlay(quality: NetworkQuality, nowMs: Long, fromUserAction: Boolean = false): Boolean {
+        if (quality == NetworkQuality.Good) {
+            lastSignaledQuality = NetworkQuality.Good
+            return false
+        }
+        val elapsed = if (lastCueAtMs == 0L) Long.MAX_VALUE else (nowMs - lastCueAtMs).coerceAtLeast(0L)
+        if (lastSignaledQuality != quality) {
+            if (elapsed < minFlapGapMs) return false
+            lastSignaledQuality = quality
+            lastCueAtMs = nowMs
+            return true
+        }
+        val cooldown = if (fromUserAction) userActionCooldownMs else autoCooldownMs
+        if (elapsed >= cooldown) {
+            lastCueAtMs = nowMs
+            return true
+        }
+        return false
+    }
+
+    @Synchronized
+    fun reset() {
+        lastCueAtMs = 0L
+        lastSignaledQuality = null
+    }
+
+    companion object {
+        const val AUTO_COOLDOWN_MS = 18_000L
+        const val USER_ACTION_COOLDOWN_MS = 5_000L
+        const val MIN_FLAP_GAP_MS = 1_500L
+    }
+}
+
+/** Inspects live network reachability and link quality for Gemini and web features. */
 object Network {
-    fun online(context: Context): Boolean = runCatching {
-        val connectivity = context.getSystemService(ConnectivityManager::class.java)
-        connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-    }.getOrDefault(true) // can't tell: let Gemini try, as before
+    private const val POOR_DOWNSTREAM_KBPS = 250
+    private const val POOR_UPSTREAM_KBPS = 90
+
+    fun classify(
+        hasInternet: Boolean,
+        validated: Boolean,
+        notSuspended: Boolean = true,
+        downstreamKbps: Int = 0,
+        upstreamKbps: Int = 0,
+    ): NetworkQuality = when {
+        !hasInternet || !notSuspended -> NetworkQuality.Offline
+        !validated -> NetworkQuality.Poor
+        downstreamKbps in 1..POOR_DOWNSTREAM_KBPS || upstreamKbps in 1..POOR_UPSTREAM_KBPS -> NetworkQuality.Poor
+        else -> NetworkQuality.Good
+    }
+
+    fun assess(context: Context): NetworkStatus = runCatching {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+            ?: return NetworkStatus(NetworkQuality.Good)
+        val active = cm.activeNetwork
+            ?: return NetworkStatus(NetworkQuality.Offline, validated = false)
+        val caps = cm.getNetworkCapabilities(active)
+            ?: return NetworkStatus(NetworkQuality.Offline, validated = false)
+        statusFromCapabilities(caps)
+    }.getOrDefault(NetworkStatus(NetworkQuality.Good))
+
+    fun statusFromCapabilities(caps: NetworkCapabilities): NetworkStatus {
+        val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        val notSuspended = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
+        } else {
+            true
+        }
+        val down = caps.linkDownstreamBandwidthKbps.coerceAtLeast(0)
+        val up = caps.linkUpstreamBandwidthKbps.coerceAtLeast(0)
+        return NetworkStatus(
+            quality = classify(
+                hasInternet = hasInternet,
+                validated = validated,
+                notSuspended = notSuspended,
+                downstreamKbps = down,
+                upstreamKbps = up,
+            ),
+            downstreamKbps = down,
+            upstreamKbps = up,
+            validated = validated,
+        )
+    }
+
+    fun online(context: Context): Boolean = !assess(context).isOffline
+
+    fun isPoorOrOffline(context: Context): Boolean = assess(context).isPoorOrOffline
+
+    /**
+     * Watches default network transitions so active sessions notice drops and recoveries
+     * immediately without polling. Returns a cleanup lambda.
+     */
+    fun watch(context: Context, onChanged: (NetworkStatus) -> Unit): () -> Unit {
+        val cm = runCatching { context.getSystemService(ConnectivityManager::class.java) }.getOrNull()
+            ?: return {}
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                onChanged(assess(context))
+            }
+
+            override fun onLost(network: android.net.Network) {
+                onChanged(assess(context))
+            }
+
+            override fun onCapabilitiesChanged(network: android.net.Network, caps: NetworkCapabilities) {
+                onChanged(statusFromCapabilities(caps))
+            }
+        }
+        val registered = runCatching {
+            cm.registerDefaultNetworkCallback(callback)
+        }.isSuccess
+        if (!registered) return {}
+        return {
+            runCatching { cm.unregisterNetworkCallback(callback) }
+        }
+    }
 
     /** Said when a request needs Gemini and there is no internet. */
     const val OFFLINE_REPLY =
