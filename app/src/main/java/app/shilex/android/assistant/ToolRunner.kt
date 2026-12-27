@@ -52,6 +52,7 @@ import app.shilex.android.tools.Results
 import app.shilex.android.tools.ScreenTools
 import app.shilex.android.tools.SpeakerTools
 import app.shilex.android.tools.ToolHost
+import app.shilex.android.speaker.SpeakerRecognitionCoordinator
 import app.shilex.android.task.Capabilities
 import app.shilex.android.task.DuplicateGuard
 import app.shilex.android.task.Finish
@@ -112,7 +113,10 @@ class ToolRunner(
     private val used = Collections.synchronizedList(mutableListOf<SkippedSteps.Used>())
 
     fun declarations(): JSONArray = JSONArray().apply {
-        tools.values.filter { Capabilities.of(it.name) != null }.forEach { put(it.declaration()) }
+        val speakerEnabled = SpeakerRecognitionCoordinator.get(context).isEnabled()
+        tools.values.filter {
+            Capabilities.of(it.name) != null && (speakerEnabled || it.name !in SPEAKER_TOOL_NAMES)
+        }.forEach { put(it.declaration()) }
     }
 
     fun handle(calls: List<FunctionCall>) {
@@ -128,6 +132,8 @@ class ToolRunner(
                 val clean = trust.mayLearn
                 val response = if (tool == null) {
                     Results.failed("unknown_tool", "There is no tool called ${call.name}.")
+                } else if (call.name in SPEAKER_TOOL_NAMES && !SpeakerRecognitionCoordinator.get(context).isEnabled()) {
+                    Results.failed("disabled", "Speaker recognition is currently turned off.")
                 } else if (LockedUse.locked(context) && !LockedUse.allowsTool(call.name)) {
                     Diag.i("tool: ${call.name} refused, phone locked")
                     Results.failed("locked", LockedUse.TOOL_REFUSAL)
@@ -407,6 +413,7 @@ class ToolRunner(
         /** Tools that take the user's words as content (a message, typed text). */
         private val DICTATION_TOOLS = setOf("reply_prepare", "reply_send", "whatsapp_send", "sms_send", "email_compose", "ui_type")
         private val MESSAGE_SEND_TOOLS = setOf("reply_send", "whatsapp_send", "sms_send")
+        private val SPEAKER_TOOL_NAMES = SpeakerTools.all().map { it.name }.toSet()
         private const val DICTATION_MS = 60_000L
         private const val CHAT_STOP_DEBOUNCE_MS = 1_200L
         private val CHAT_STOPS = setOf("band karo", "ban karo", "bandh karo", "band kar do", "bas", "bas karo", "stop", "stop it", "bye", "that s all", "thats all", "goodbye")

@@ -9,7 +9,6 @@ import android.media.AudioRecord
 import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
-import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import androidx.annotation.RequiresApi
@@ -21,8 +20,9 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 16 kHz mono PCM from the mic, in 100 ms chunks, on its own thread.
- * Uses [MediaRecorder.AudioSource.VOICE_RECOGNITION] first (with [NoiseSuppressor],
- * [AcousticEchoCanceler], and [AutomaticGainControl] attached to the audio session) instead of
+ * Uses [MediaRecorder.AudioSource.VOICE_RECOGNITION] first (with [NoiseSuppressor] and
+ * [AcousticEchoCanceler] attached to the audio session; AutomaticGainControl is omitted so
+ * silence isn't amplified into false speech and AEC linearity stays intact) instead of
  * [MediaRecorder.AudioSource.VOICE_COMMUNICATION] so Android never misclassifies normal voice chat
  * as an active VoIP call or blocks Accessibility settings toggles.
  */
@@ -92,10 +92,7 @@ class MicRecorder(
         val noise = runCatching {
             if (noiseCancel && !duringCall && NoiseSuppressor.isAvailable()) NoiseSuppressor.create(record.audioSessionId) else null
         }.getOrNull()
-        val agc = runCatching {
-            if (noiseCancel && !duringCall && AutomaticGainControl.isAvailable()) AutomaticGainControl.create(record.audioSessionId) else null
-        }.getOrNull()
-        val effects = listOfNotNull(echo, noise, agc).onEach { runCatching { it.enabled = true } }
+        val effects = listOfNotNull(echo, noise).onEach { runCatching { it.enabled = true } }
         val hw = inspectHardware(context)
 
         val lastSilenced = AtomicReference<Boolean?>(null)
@@ -114,7 +111,7 @@ class MicRecorder(
             "mic: started (duringCall=$duringCall, source=${audioSourceLabel(chosenSource)}($chosenSource), session=${record.audioSessionId}, " +
                 "prefMic=${preferredMic?.type ?: "auto"}, routedMic=${routedType ?: "pending"}, " +
                 "builtInMics=${hw.builtInMicCount}, dualMic=${hw.hasDualMic}, " +
-                "echo=${echo != null}, noise=${noise != null}, agc=${agc != null})",
+                "echo=${echo != null}, noise=${noise != null})",
         )
 
         running = true

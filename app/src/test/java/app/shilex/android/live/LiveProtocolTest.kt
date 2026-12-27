@@ -35,8 +35,15 @@ class LiveProtocolTest {
         val realtime = body.getJSONObject("realtimeInputConfig")
         assertEquals("START_OF_ACTIVITY_INTERRUPTS", realtime.getString("activityHandling"))
         val detection = realtime.getJSONObject("automaticActivityDetection")
+        assertEquals("START_SENSITIVITY_LOW", detection.getString("startOfSpeechSensitivity"))
         assertEquals(2000, detection.getInt("silenceDurationMs"))
         assertEquals("END_SENSITIVITY_LOW", detection.getString("endOfSpeechSensitivity"))
+    }
+
+    @Test
+    fun audioStreamEndBuildsRealtimeSignal() {
+        val realtime = JSONObject(LiveProtocol.audioStreamEndMessage()).getJSONObject("realtimeInput")
+        assertTrue(realtime.getBoolean("audioStreamEnd"))
     }
 
     @Test

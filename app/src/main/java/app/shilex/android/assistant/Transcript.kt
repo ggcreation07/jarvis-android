@@ -53,6 +53,9 @@ class Transcript(private val limit: Int = 60) {
     }
 
     @Synchronized
+    fun isOpenUserTurn(): Boolean = open && lines.lastOrNull()?.fromUser == true
+
+    @Synchronized
     fun snapshot(): List<Line> = lines.toList()
 
     @Synchronized

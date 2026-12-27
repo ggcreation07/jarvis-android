@@ -259,16 +259,12 @@ class SpeakerRecognitionCoordinator private constructor(private val context: Con
         data class Failed(val code: String, val message: String) : EnrollOutcome()
     }
 
-    fun isEnabled(): Boolean = settings.speakerRecognitionEnabled
+    fun isEnabled(): Boolean = false
 
     fun setEnabled(enabled: Boolean) {
-        settings.speakerRecognitionEnabled = enabled
-        if (!enabled) {
-            resetSession()
-            _activeMatch.value = SpeakerMatchResult(RecognitionStatus.DISABLED)
-        } else {
-            refreshIdleStatus()
-        }
+        settings.speakerRecognitionEnabled = false
+        resetSession()
+        _activeMatch.value = SpeakerMatchResult(RecognitionStatus.DISABLED)
     }
 
     fun resetSession() {

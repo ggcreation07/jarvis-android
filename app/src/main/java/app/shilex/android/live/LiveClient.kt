@@ -93,6 +93,11 @@ class LiveClient(private val http: OkHttpClient) {
         socket?.send(LiveProtocol.audioMessage(pcm))
     }
 
+    fun sendAudioStreamEnd() {
+        if (!ready) return
+        socket?.send(LiveProtocol.audioStreamEndMessage())
+    }
+
     fun sendVideo(jpeg: ByteArray) {
         if (!ready || jpeg.isEmpty()) return
         socket?.send(LiveProtocol.videoMessage(jpeg))

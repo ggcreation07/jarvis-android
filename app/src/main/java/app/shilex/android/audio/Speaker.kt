@@ -208,8 +208,20 @@ class Speaker {
     fun takeGaps(): Int = gaps.also { gaps = 0 }
 
     /** True while speech is (or is about to be) coming out of the speaker. */
-    fun isAudible(tailMs: Long = 300): Boolean =
-        SystemClock.elapsedRealtime() < audibleUntil + tailMs
+    fun isAudible(tailMs: Long = 300): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (now < audibleUntil + tailMs) return true
+        if (audibleUntil <= 0L) return false
+        val hasQueued = lock.withLock { !jitter.isEmpty }
+        if (hasQueued) return true
+        val t = track ?: return false
+        val rate = trackRate
+        if (rate <= 0 || t.playState != AudioTrack.PLAYSTATE_PLAYING) return false
+        val playing = (t.playbackHeadPosition.toLong() and 0xFFFFFFFFL) * REF_RATE / rate
+        val written = synchronized(ring) { ringWritten }
+        val unplayed = written - playing
+        return unplayed > MIN_UNPLAYED_REF_SAMPLES && now < audibleUntil + tailMs + MAX_HW_DRAIN_MS
+    }
 
     fun flush() {
         lock.withLock {
@@ -483,6 +495,8 @@ class Speaker {
         const val RING = REF_RATE * 4 // 4 s
         const val LEAD_IN_MS = 160L
         const val BUFFER_SECONDS = 2
+        const val MIN_UNPLAYED_REF_SAMPLES = 320L // ~20 ms at 16 kHz
+        const val MAX_HW_DRAIN_MS = 1_600L
         // Slightly below 1.0f (-0.4 dB) prevents DAC/speaker clipping near the mic capsule that triggers modem NLP gating.
         const val CALL_BOOST_VOLUME = 0.95f
         // Guarded AEC-safe volume reduces near-field acoustic overload so cellular uplink AEC/NS is less likely to gate TTS.

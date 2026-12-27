@@ -368,7 +368,11 @@ class LocalTurn private constructor(private val context: Context) {
         _phase.value = LocalPhase.Speaking
         NoisyGuard.watch(context) { voice.stop() } // headphones unplugged: pause, don't go on aloud
         val briefed = app.shilex.android.notify.Briefed.get(context)
-        val rate = SpeakerReplyFormatter.speechRateFor(speakerRecognition.activeMatch.value)
+        val rate = if (speakerRecognition.isEnabled()) {
+            SpeakerReplyFormatter.speechRateFor(speakerRecognition.activeMatch.value)
+        } else {
+            1.0f
+        }
         if (!voice.parts(plan.parts, speechRate = rate) { i -> plan.delivers.getOrNull(i)?.takeIf { it.isNotEmpty() }?.let(briefed::mark) }) finish()
     }
 

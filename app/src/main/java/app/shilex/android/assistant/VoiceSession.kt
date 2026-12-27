@@ -6,6 +6,7 @@ import android.os.SystemClock
 import app.shilex.android.Branding
 import app.shilex.android.BuildConfig
 import app.shilex.android.Diag
+import app.shilex.android.audio.LiveSpeechGate
 import app.shilex.android.audio.MicRecorder
 import app.shilex.android.audio.TalkOver
 import app.shilex.android.audio.WaveStop
@@ -90,6 +91,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     }
     private val wave = WaveStop(app) { interrupt("a wave") }
     private val talkOver = TalkOver(speaker)
+    private val speechGate = LiveSpeechGate()
     private val transcript = Transcript()
     private val memory = MemoryStore(app)
     private val speakerRecognition = SpeakerRecognitionCoordinator.get(app)
@@ -137,7 +139,11 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         speakerRecognition.refreshIdleStatus()
         val savedLines = runCatching { memory.recentTranscript() }.getOrDefault(emptyList())
         if (savedLines.isNotEmpty()) {
-            val profileNames = speakerRecognition.profiles.value.associate { it.id to it.displayName }
+            val profileNames = if (speakerRecognition.isEnabled()) {
+                speakerRecognition.profiles.value.associate { it.id to it.displayName }
+            } else {
+                emptyMap()
+            }
             savedLines.forEach { saved ->
                 val label = saved.speakerId.takeIf { it.isNotEmpty() }?.let { profileNames[it] }
                 transcript.add(
@@ -251,6 +257,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         retries = 0
         resumeHandle = null
         clearPreRoll()
+        speechGate.reset(resetFloor = true)
         reconnectJob?.cancel()
         micRetryJob?.cancel()
         resetTurnLog()
@@ -278,6 +285,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         micWanted = enable
         _state.update { it.copy(micActive = enable) }
         if (enable) {
+            speechGate.reset()
             musicPause.pause()
             VoiceService.start(app)
             ensureMicStarted()
@@ -286,6 +294,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             micRetryJob = null
             mic.stop()
             clearPreRoll()
+            speechGate.reset()
             VoiceService.stop(app)
         }
     }
@@ -390,6 +399,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         if (!wasBusy) return
         Diag.w("session: exiting busy-call mode back to owner")
         speaker.flush()
+        speechGate.reset()
         transcript.endTurn()
         if (!wanted) return
         pendingText = "[Note from the app, not the user: $noteForOwner]"
@@ -419,6 +429,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         speaker.aecSafeVolume = false
         speaker.preferredCallDevice = null
         clearPreRoll()
+        speechGate.reset(resetFloor = true)
         reconnectJob?.cancel()
         reconnectJob = null
         micRetryJob?.cancel()
@@ -733,13 +744,6 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                         maybeToggleScreenShare(textToSend, announce = true)
                     }
                     client.send(LiveProtocol.userTextMessage(textToSend))
-                } else if (!busyCallActive && !runCatching { LockedUse.locked(app) }.getOrDefault(false)) {
-                    val unseen = memory.busyCalls().filter { !it.seenByOwner }
-                    if (unseen.isNotEmpty()) {
-                        val note = ConversationMemoryRules.unseenCallsBriefingNote(unseen)
-                        memory.markBusyCallsSeen()
-                        client.send(LiveProtocol.appNoteMessage(note))
-                    }
                 }
             }
             is LiveEvent.Audio -> {
@@ -760,6 +764,8 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 }
             }
             is LiveEvent.UserText -> {
+                if (!busyCallActive && !micWanted) return
+                if (!event.text.any { it.isLetterOrDigit() } && !transcript.isOpenUserTurn()) return
                 lastActivity = SystemClock.elapsedRealtime()
                 SpeechExpressionBus.onUserText(event.text)
                 if (droppingReply && interruptedByVoice) {
@@ -907,22 +913,25 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 val cleaned = talkOver.clean(raw, suppressNoise = suppressNoise)
                 val cut = talkOver.duringReply(raw, cleaned)
                 if (cut == null) {
+                    speechGate.reset()
                     mutedChunks++
                     return
                 }
+                speechGate.reset()
                 interrupt("talk-over", expectNewReply = true)
                 if (socketReady) cut.forEach(client::sendAudio)
                 return
             }
+            speechGate.reset()
             mutedChunks++
             return
         }
-        val pcm = if (busyCallActive) {
-            // Preserve thin narrowband cellular caller audio from the speakerphone without SpeexDSP suppression.
+        val pcm = if (busyCallActive || !audible || headphonesConnected(app)) {
+            // Keep clean native VOICE_RECOGNITION (+ HW NoiseSuppressor) audio untouched when the
+            // speaker is silent or headphones are in use, avoiding Speex zero-ref & dereverb distortion.
             raw
         } else {
-            val suppressNoise = settings.noiseCancellation && (!audible || headphonesConnected(app))
-            talkOver.clean(raw, suppressNoise = suppressNoise)
+            talkOver.clean(raw, suppressNoise = false)
         }
         val level = pcmLevel(pcm)
         _level.value = loudness(level)
@@ -930,63 +939,93 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             SpeechExpressionBus.onListeningMicPcm(pcm, 16_000)
         }
         if (level > loudest) loudest = level
-        if (!replyStarted && level >= VOICE_LEVEL) {
-            val now = SystemClock.elapsedRealtime()
-            voiceAt = now
-            lastActivity = now
-        }
-        // Always run on-device acoustic speaker identification on RAW mic PCM (SpeexDSP alters formants),
-        // even offline, before socketReady, and during busy calls (for primary-owner safety override).
-        speakerRecognition.processPcmBytes(raw)?.let { match ->
-            if (busyCallActive) {
-                val strongOwner = match.isPrimarySpeaker &&
-                    match.quality == UtteranceQuality.CLEAR &&
-                    match.confidence >= OWNER_OVERRIDE_CONFIDENCE
-                if (strongOwner) {
-                    busyOwnerMatchStreak++
-                    if (busyOwnerMatchStreak >= 2 || match.confidence >= OWNER_SINGLE_SHOT_OVERRIDE) {
-                        Diag.w("session: primary owner voice detected (conf=${match.confidence}) during busy-call — exiting caller mode")
-                        BusyCallManager.abortBusyModeToOwner(app, "Owner voice detected — returned to normal mode.")
-                        exitBusyCallToOwner(
-                            "Voice detection identified the primary phone owner speaking right into the mic. Drop caller mode immediately, apologize briefly if no call was active, and talk normally to the owner.",
-                        )
+        if (speakerRecognition.isEnabled()) {
+            speakerRecognition.processPcmBytes(raw)?.let { match ->
+                if (busyCallActive) {
+                    val strongOwner = match.isPrimarySpeaker &&
+                        match.quality == UtteranceQuality.CLEAR &&
+                        match.confidence >= OWNER_OVERRIDE_CONFIDENCE
+                    if (strongOwner) {
+                        busyOwnerMatchStreak++
+                        if (busyOwnerMatchStreak >= 2 || match.confidence >= OWNER_SINGLE_SHOT_OVERRIDE) {
+                            Diag.w("session: primary owner voice detected (conf=${match.confidence}) during busy-call — exiting caller mode")
+                            BusyCallManager.abortBusyModeToOwner(app, "Owner voice detected — returned to normal mode.")
+                            exitBusyCallToOwner(
+                                "Voice detection identified the primary phone owner speaking right into the mic. Drop caller mode immediately, apologize briefly if no call was active, and talk normally to the owner.",
+                            )
+                        }
+                    } else {
+                        busyOwnerMatchStreak = 0
                     }
                 } else {
-                    busyOwnerMatchStreak = 0
-                }
-            } else {
-                _state.update {
-                    it.copy(lines = transcript.retagOpenUserLine(match.activeSpeakerId, match.tagLabel))
-                }
-                if (socketReady) {
-                    val snapshot = if (
-                        match.status == RecognitionStatus.IDENTIFIED &&
-                        match.speaker != null &&
-                        match.speaker.memoryScope != SpeakerMemoryScope.NONE &&
-                        !runCatching { LockedUse.locked(app) }.getOrDefault(false)
-                    ) {
-                        ConversationMemoryRules.buildScopedPromptContext(
-                            notes = memory.notes(),
-                            calls = memory.busyCalls(),
-                            highlights = memory.chatHighlights(),
-                            speakerId = match.speaker.id,
-                            scope = match.speaker.memoryScope,
-                            includeCalls = true,
-                        )
-                    } else {
-                        ""
+                    _state.update {
+                        it.copy(lines = transcript.retagOpenUserLine(match.activeSpeakerId, match.tagLabel))
                     }
-                    val note = SpeakerContextBuilder.speakerSwitchNote(match, snapshot)
-                    if (note.isNotBlank()) client.send(LiveProtocol.appNoteMessage(note))
+                    if (socketReady) {
+                        val snapshot = if (
+                            match.status == RecognitionStatus.IDENTIFIED &&
+                            match.speaker != null &&
+                            match.speaker.memoryScope != SpeakerMemoryScope.NONE &&
+                            !runCatching { LockedUse.locked(app) }.getOrDefault(false)
+                        ) {
+                            ConversationMemoryRules.buildScopedPromptContext(
+                                notes = memory.notes(),
+                                calls = memory.busyCalls(),
+                                highlights = memory.chatHighlights(),
+                                speakerId = match.speaker.id,
+                                scope = match.speaker.memoryScope,
+                                includeCalls = true,
+                            )
+                        } else {
+                            ""
+                        }
+                        val note = SpeakerContextBuilder.speakerSwitchNote(match, snapshot)
+                        if (note.isNotBlank()) client.send(LiveProtocol.appNoteMessage(note))
+                    }
                 }
             }
         }
+        if (busyCallActive) {
+            if (!replyStarted && level >= VOICE_LEVEL) {
+                val now = SystemClock.elapsedRealtime()
+                voiceAt = now
+                lastActivity = now
+            }
+            sendOrBufferAudio(pcm, hasSpeech = level >= VOICE_LEVEL)
+            return
+        }
+        when (val action = speechGate.evaluate(pcm, level)) {
+            LiveSpeechGate.Action.Drop -> return
+            LiveSpeechGate.Action.EndStream -> {
+                if (socketReady) client.sendAudioStreamEnd()
+                return
+            }
+            is LiveSpeechGate.Action.SendPreRoll -> {
+                if (!replyStarted) {
+                    val now = SystemClock.elapsedRealtime()
+                    voiceAt = now
+                    lastActivity = now
+                }
+                action.chunks.forEach { sendOrBufferAudio(it, hasSpeech = true) }
+            }
+            is LiveSpeechGate.Action.Send -> {
+                if (!replyStarted && level >= VOICE_LEVEL) {
+                    val now = SystemClock.elapsedRealtime()
+                    voiceAt = now
+                    lastActivity = now
+                }
+                sendOrBufferAudio(action.chunk, hasSpeech = level >= VOICE_LEVEL)
+            }
+        }
+    }
+
+    private fun sendOrBufferAudio(pcm: ByteArray, hasSpeech: Boolean) {
         if (!socketReady) {
             synchronized(preRollLock) {
                 if (!socketReady) {
                     if (preRoll.size >= PRE_ROLL_CHUNKS) preRoll.removeFirst()
                     preRoll.addLast(pcm)
-                    if (level >= VOICE_LEVEL) preRollHasSpeech = true
+                    if (hasSpeech) preRollHasSpeech = true
                     return
                 }
             }
@@ -1021,7 +1060,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         private const val MIC_RETRY_LIMIT = 15
         private const val PRE_ROLL_CHUNKS = 25 // up to 2.5 s while SetupComplete finishes
         private const val DROP_TIMEOUT_MS = 1_200L
-        private const val DEFAULT_ECHO_TAIL_MS = 300L
+        private const val DEFAULT_ECHO_TAIL_MS = 650L
         // Speakerphone hardware latency + room reverb + modem jitter require a wider guard tail.
         internal const val BUSY_CALL_ECHO_TAIL_MS = 420L
         private const val LOUD_LEVEL = 3_000f // a clear voice near the phone

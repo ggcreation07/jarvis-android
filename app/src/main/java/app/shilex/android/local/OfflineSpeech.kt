@@ -5,7 +5,6 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.audiofx.AcousticEchoCanceler
-import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Handler
 import android.os.Looper
@@ -78,7 +77,6 @@ class OfflineSpeech private constructor(private val context: Context) {
             listOfNotNull(
                 runCatching { if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(record.audioSessionId) else null }.getOrNull(),
                 runCatching { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(record.audioSessionId) else null }.getOrNull(),
-                runCatching { if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(record.audioSessionId) else null }.getOrNull(),
             ).onEach { runCatching { it.enabled = true } }
         } else {
             emptyList()
@@ -92,6 +90,7 @@ class OfflineSpeech private constructor(private val context: Context) {
             throw it
         }
         val speakerCoordinator = app.shilex.android.speaker.SpeakerRecognitionCoordinator.get(context)
+        val speakerEnabled = speakerCoordinator.isEnabled()
         return Recognizer(loaded, rate.toFloat()).use { recognizer ->
             recognizer.setMaxAlternatives(3)
             val chunk = ShortArray(CHUNK)
@@ -103,7 +102,7 @@ class OfflineSpeech private constructor(private val context: Context) {
                 while (true) {
                     val read = record.read(chunk, 0, chunk.size)
                     if (read <= 0) break
-                    speakerCoordinator.processPcmShorts(chunk, read)
+                    if (speakerEnabled) speakerCoordinator.processPcmShorts(chunk, read)
                     val now = SystemClock.elapsedRealtime()
                     val ended = recognizer.acceptWaveForm(chunk, read)
                     if (ended) {
@@ -129,7 +128,7 @@ class OfflineSpeech private constructor(private val context: Context) {
                 runCatching { record.stop() }
                 effects.forEach { e -> runCatching { e.release() } }
                 record.release()
-                speakerCoordinator.finishOfflineUtterance()
+                if (speakerEnabled) speakerCoordinator.finishOfflineUtterance()
             }
             val tail = alternatives(recognizer.finalResult)
             if (tail.isNotEmpty()) segments += tail

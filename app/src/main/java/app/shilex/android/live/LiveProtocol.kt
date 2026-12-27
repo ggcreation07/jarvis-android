@@ -63,9 +63,9 @@ object LiveProtocol {
                     .put("activityHandling", "START_OF_ACTIVITY_INTERRUPTS")
                     .put(
                         "automaticActivityDetection",
-                        // A quiet or distant voice (the user can't lean in) lost its first words at the
-                        // default sensitivity: "torch off, then what time is it" arrived as "then what time is it".
-                        JSONObject().put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                        // Client LiveSpeechGate preserves opening syllables via pre-roll; low server start
+                        // sensitivity keeps breathing, fan hiss, and background noise from triggering fake turns.
+                        JSONObject().put("startOfSpeechSensitivity", "START_SENSITIVITY_LOW")
                             .put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
                             .put("prefixPaddingMs", 300).put("silenceDurationMs", 2000),
                     ),
@@ -79,6 +79,9 @@ object LiveProtocol {
             .put("mimeType", "audio/pcm;rate=$INPUT_SAMPLE_RATE")
         return JSONObject().put("realtimeInput", JSONObject().put("audio", audio)).toString()
     }
+
+    fun audioStreamEndMessage(): String =
+        JSONObject().put("realtimeInput", JSONObject().put("audioStreamEnd", true)).toString()
 
     /** One live screen frame (JPEG) sent over Gemini Live realtimeInput.video. */
     fun videoMessage(jpeg: ByteArray): String {
