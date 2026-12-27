@@ -81,6 +81,7 @@ jobs:
         env:
           KEYSTORE_B64: ${{ secrets.SHILEX_KEYSTORE_BASE64 }}
           KEYSTORE_PW: ${{ secrets.SHILEX_KEYSTORE_PASSWORD }}
+          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
           BUILD_TYPE: ${{ inputs.build_type || 'release' }}
         run: |
           ACTIVE_KS=""
@@ -110,8 +111,17 @@ jobs:
               echo "::notice::Using repository debug.keystore.base64 for consistent APK signing."
             fi
           fi
+          if [ -z "$ACTIVE_KS" ] && [ -n "$DEBUG_KEYSTORE_B64" ]; then
+            printf '%s' "$DEBUG_KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > debug.keystore 2>/dev/null || true
+            if [ -s debug.keystore ]; then
+              ACTIVE_KS="debug.keystore"
+              ACTIVE_PW="android"
+              ACTIVE_ALIAS="androiddebugkey"
+              echo "::notice::Using DEBUG_KEYSTORE_BASE64 secret for consistent APK signing."
+            fi
+          fi
           if [ -z "$ACTIVE_KS" ] || [ ! -s "$ACTIVE_KS" ]; then
-            echo "::error::No fixed signing keystore found (debug.keystore, debug.keystore.base64, or SHILEX_KEYSTORE_BASE64). Refusing to generate a random key because that would break in-place APK updates."
+            echo "::error::No fixed signing keystore found (debug.keystore, debug.keystore.base64, DEBUG_KEYSTORE_BASE64 secret, or SHILEX_KEYSTORE_BASE64 secret). Refusing to generate a random key because that would break in-place APK updates."
             exit 1
           fi
           ACTIVE_CERT=$(keytool -list -v -keystore "$ACTIVE_KS" -storepass "$ACTIVE_PW" -alias "$ACTIVE_ALIAS" 2>/dev/null | awk -F'SHA256: ' '/SHA256:/{print $2; exit}' | tr -d ':' | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
