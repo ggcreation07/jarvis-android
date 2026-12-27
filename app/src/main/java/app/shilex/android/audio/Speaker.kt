@@ -142,6 +142,7 @@ class Speaker {
     private var track: AudioTrack? = null
     private var trackRate = 0
     private var trackCallBoost = false
+    private var trackCommunication = false
     private var trackPreferredDeviceId: Int? = null
     private var trackVolume = -1f
     private var routingListener: AudioRouting.OnRoutingChangedListener? = null
@@ -150,6 +151,9 @@ class Speaker {
 
     /** Set true while speaking into a speakerphone call so audio routes via USAGE_MEDIA at max clean volume. */
     @Volatile var callOutputBoost = false
+
+    /** Set true while Bluetooth earbud mic (SCO / BLE Headset) is active so output shares the bidirectional link. */
+    @Volatile var communicationOutput = false
 
     /** Set true to clamp call-boost AudioTrack volume to 0.72f to prevent speaker clipping/modem AEC gating. */
     @Volatile var aecSafeVolume = false
@@ -346,6 +350,7 @@ class Speaker {
         track = null
         trackRate = 0
         trackCallBoost = false
+        trackCommunication = false
         trackPreferredDeviceId = null
         trackVolume = -1f
         underrunsSeen = 0
@@ -354,6 +359,7 @@ class Speaker {
 
     private fun trackFor(rate: Int): AudioTrack {
         val boost = callOutputBoost
+        val comm = !boost && communicationOutput
         val targetDevice = if (boost) preferredCallDevice else null
         val targetVol = when {
             boost && aecSafeVolume -> AEC_SAFE_CALL_VOLUME
@@ -361,7 +367,7 @@ class Speaker {
             else -> VoiceVolume.LEVEL
         }
         track?.let {
-            if (trackRate == rate && trackCallBoost == boost) {
+            if (trackRate == rate && trackCallBoost == boost && trackCommunication == comm) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && trackPreferredDeviceId != targetDevice?.id) {
                     runCatching { it.setPreferredDevice(targetDevice) }
                     trackPreferredDeviceId = targetDevice?.id
@@ -380,10 +386,20 @@ class Speaker {
         // Use at least ~2 seconds of hardware PCM buffer so long responses glide smoothly past jitter spikes.
         val twoSecondsBytes = rate * 2 * BUFFER_SECONDS
         val bufferSize = maxOf(minBuffer * 8, twoSecondsBytes)
+        val usage = when {
+            boost -> AudioAttributes.USAGE_MEDIA
+            comm -> AudioAttributes.USAGE_VOICE_COMMUNICATION
+            else -> AudioAttributes.USAGE_ASSISTANT
+        }
+        val usageLabel = when {
+            boost -> "MEDIA"
+            comm -> "VOICE_COMMUNICATION"
+            else -> "ASSISTANT"
+        }
         val created = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(if (boost) AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_ASSISTANT)
+                    .setUsage(usage)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build(),
             )
@@ -411,7 +427,7 @@ class Speaker {
             if (boost && devType != null && devType != AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
                 Diag.w("speaker: AudioTrack routed to $label (not BUILTIN_SPEAKER, session=${created.audioSessionId}, vol=$targetVol)")
             } else {
-                Diag.i("speaker: AudioTrack routed to $label (session=${created.audioSessionId}, usage=${if (boost) "MEDIA" else "ASSISTANT"}, vol=$targetVol)")
+                Diag.i("speaker: AudioTrack routed to $label (session=${created.audioSessionId}, usage=$usageLabel, vol=$targetVol)")
             }
             onRoutedDeviceChanged?.invoke(devType)
         }
@@ -427,7 +443,7 @@ class Speaker {
         }
         Diag.i(
             "speaker: track opened (rate=$rate, session=${created.audioSessionId}, boost=$boost, aecSafe=$aecSafeVolume, " +
-                "usage=${if (boost) "MEDIA" else "ASSISTANT"}, prefDev=${CallAudioBridge.deviceTypeLabel(targetDevice?.type)}, " +
+                "usage=$usageLabel, prefDev=${CallAudioBridge.deviceTypeLabel(targetDevice?.type)}, " +
                 "routedDev=${routedType?.let(CallAudioBridge::deviceTypeLabel) ?: "pending"}, vol=$targetVol, buf=$bufferSize)",
         )
         if (routedType != null) {
@@ -437,6 +453,7 @@ class Speaker {
         track = created
         trackRate = rate
         trackCallBoost = boost
+        trackCommunication = comm
         trackPreferredDeviceId = targetDevice?.id
         trackVolume = targetVol
         underrunsSeen = 0

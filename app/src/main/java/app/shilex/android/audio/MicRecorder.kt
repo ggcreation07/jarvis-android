@@ -2,6 +2,7 @@ package app.shilex.android.audio
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -9,8 +10,11 @@ import android.media.AudioRecord
 import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AudioEffect
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.RequiresApi
 import app.shilex.android.Diag
 import app.shilex.android.data.Settings
@@ -20,35 +24,98 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 16 kHz mono PCM from the mic, in 100 ms chunks, on its own thread.
- * Uses [MediaRecorder.AudioSource.VOICE_RECOGNITION] first (with [NoiseSuppressor] and
- * [AcousticEchoCanceler] attached to the audio session; AutomaticGainControl is omitted so
- * silence isn't amplified into false speech and AEC linearity stays intact) instead of
- * [MediaRecorder.AudioSource.VOICE_COMMUNICATION] so Android never misclassifies normal voice chat
- * as an active VoIP call or blocks Accessibility settings toggles.
+ * Uses [MediaRecorder.AudioSource.VOICE_RECOGNITION] first for phone mics (with [NoiseSuppressor]
+ * and [AcousticEchoCanceler] attached; AutomaticGainControl omitted) so Android never misclassifies
+ * normal voice chat as a VoIP call, and switches to [BluetoothMicRouter] + [BLUETOOTH_SOURCES]
+ * ([MediaRecorder.AudioSource.VOICE_COMMUNICATION]) whenever Bluetooth earbuds are active.
  */
 class MicRecorder(
     private val context: Context,
     private val onChunk: (ByteArray) -> Unit,
     private val onCallSilencedChanged: ((Boolean) -> Unit)? = null,
+    private val onBluetoothMicChanged: ((Boolean) -> Unit)? = null,
 ) {
     @Volatile private var running = false
+    @Volatile private var rebindRequested = false
+    @Volatile var usingBluetoothMic: Boolean = false
+        private set
     private var thread: Thread? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     val active: Boolean get() = running
+
+    private data class CaptureSession(
+        val record: AudioRecord,
+        val chosenSource: Int,
+        val effects: List<AudioEffect>,
+        val btRoute: BluetoothMicRouter.Route,
+        val lastSilenced: AtomicReference<Boolean?>,
+        val recordingCallback: Any?,
+        val deviceCallback: AudioDeviceCallback?,
+    )
 
     /** Callers check the RECORD_AUDIO permission first. Returns false if the mic is busy. */
     @SuppressLint("MissingPermission")
     fun start(duringCall: Boolean = false): Boolean {
         if (running) return true
+        rebindRequested = false
         val rate = LiveProtocol.INPUT_SAMPLE_RATE
         val chunkBytes = rate / 10 * 2
         val minBuffer = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val bufferSize = maxOf(minBuffer, chunkBytes * 4)
+        val initial = openCaptureSession(duringCall, rate, bufferSize) ?: return false
+
+        running = true
+        thread = Thread({
+            val buffer = ByteArray(chunkBytes)
+            var current: CaptureSession? = initial
+            try {
+                while (running) {
+                    val session = current ?: openCaptureSession(duringCall, rate, bufferSize)?.also {
+                        current = it
+                    }
+                    if (session == null) {
+                        Thread.sleep(REBIND_RETRY_MS)
+                        continue
+                    }
+                    current = null
+                    runCapturePass(session, buffer, duringCall)
+                    closeCaptureSession(session, duringCall)
+                    if (running && rebindRequested) {
+                        rebindRequested = false
+                        Thread.sleep(REBIND_SETTLE_MS)
+                    }
+                }
+            } catch (_: InterruptedException) {
+                // Stopping cleanly.
+            } finally {
+                current?.let { closeCaptureSession(it, duringCall) }
+                if (usingBluetoothMic) {
+                    usingBluetoothMic = false
+                    onBluetoothMicChanged?.invoke(false)
+                }
+            }
+        }, "mic").apply { start() }
+        return true
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openCaptureSession(
+        duringCall: Boolean,
+        rate: Int,
+        bufferSize: Int,
+    ): CaptureSession? {
         val noiseCancel = Settings(context).noiseCancellation
+        val btRoute = if (duringCall) BluetoothMicRouter.Route() else BluetoothMicRouter.acquire(context)
+        val btActive = btRoute.bluetoothActive
+
         // During an active cellular call, avoid VOICE_COMMUNICATION first because it can compete
         // with or mute the telephony call's uplink microphone HAL on many OEM Android phones.
+        // When Bluetooth earbuds are connected (outside cellular calls), VOICE_COMMUNICATION is
+        // required so Android routes audio from the earbud's HFP SCO / BLE Audio mic.
         val sources = when {
             duringCall -> CALL_SOURCES
+            btActive -> BLUETOOTH_SOURCES
             noiseCancel -> NOISE_CANCEL_SOURCES
             else -> PLAIN_SOURCES
         }
@@ -72,25 +139,37 @@ class MicRecorder(
             runCatching { candidate?.release() }
         }
         if (record == null) {
+            if (!duringCall) BluetoothMicRouter.release(context)
             Diag.w("mic: could not open (busy or blocked)")
-            return false
+            return null
         }
+
         val audio = context.getSystemService(AudioManager::class.java)
-        val preferredMic = if (duringCall && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            runCatching {
-                audio?.getDevices(AudioManager.GET_DEVICES_INPUTS)
-                    ?.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
-            }.getOrNull()?.also { micDev ->
-                runCatching { record.setPreferredDevice(micDev) }
+        val preferredMic = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            if (duringCall) {
+                runCatching {
+                    audio?.getDevices(AudioManager.GET_DEVICES_INPUTS)
+                        ?.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+                }.getOrNull()?.also { micDev ->
+                    runCatching { record.setPreferredDevice(micDev) }
+                }
+            } else {
+                btRoute.preferredInput?.also { dev ->
+                    runCatching { record.setPreferredDevice(dev) }
+                }
             }
         } else {
             null
         }
+
+        // Bluetooth headsets run their own on-chip AEC/ENC over the HFP/BLE link; stacking
+        // phone-side DSP AcousticEchoCanceler / NoiseSuppressor on top attenuates earbud voice.
+        val applyPhoneDsp = !duringCall && !btActive
         val echo = runCatching {
-            if (!duringCall && AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(record.audioSessionId) else null
+            if (applyPhoneDsp && AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(record.audioSessionId) else null
         }.getOrNull()
         val noise = runCatching {
-            if (noiseCancel && !duringCall && NoiseSuppressor.isAvailable()) NoiseSuppressor.create(record.audioSessionId) else null
+            if (applyPhoneDsp && noiseCancel && NoiseSuppressor.isAvailable()) NoiseSuppressor.create(record.audioSessionId) else null
         }.getOrNull()
         val effects = listOfNotNull(echo, noise).onEach { runCatching { it.enabled = true } }
         val hw = inspectHardware(context)
@@ -102,89 +181,152 @@ class MicRecorder(
             null
         }
 
+        val deviceCallback = if (!duringCall && audio != null) {
+            object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                    if (!running) return
+                    val btInputs = addedDevices.filter { it.isSource && BluetoothMicRouter.isBluetoothCommType(it.type) }
+                    if (btActive) {
+                        if (btInputs.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            val wantedType = BluetoothMicRouter.pickPreferredBluetoothType(btInputs.map { it.type })
+                            val target = btInputs.firstOrNull { it.type == wantedType } ?: btInputs.first()
+                            runCatching { record.setPreferredDevice(target) }
+                            Diag.i("mic: attached Bluetooth input ${BluetoothMicRouter.typeLabel(target.type)}")
+                        }
+                    } else if (addedDevices.any { BluetoothMicRouter.isBluetoothAudioDeviceType(it.type) } &&
+                        BluetoothMicRouter.hasBluetoothEndpoint(context)
+                    ) {
+                        Diag.i("mic: Bluetooth headset connected, rebinding mic route")
+                        rebindRequested = true
+                    }
+                }
+
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                    if (!running || !btActive) return
+                    if (removedDevices.any { BluetoothMicRouter.isBluetoothAudioDeviceType(it.type) } &&
+                        !BluetoothMicRouter.hasBluetoothEndpoint(context)
+                    ) {
+                        Diag.i("mic: Bluetooth headset disconnected, returning to phone mic")
+                        rebindRequested = true
+                    }
+                }
+            }.also { cb ->
+                runCatching { audio.registerAudioDeviceCallback(cb, mainHandler) }
+            }
+        } else {
+            null
+        }
+
         val routedType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             runCatching { record.routedDevice?.type }.getOrNull()
         } else {
             null
         }
         Diag.i(
-            "mic: started (duringCall=$duringCall, source=${audioSourceLabel(chosenSource)}($chosenSource), session=${record.audioSessionId}, " +
-                "prefMic=${preferredMic?.type ?: "auto"}, routedMic=${routedType ?: "pending"}, " +
+            "mic: started (duringCall=$duringCall, bt=$btActive, source=${audioSourceLabel(chosenSource)}($chosenSource), session=${record.audioSessionId}, " +
+                "prefMic=${preferredMic?.let { BluetoothMicRouter.typeLabel(it.type) } ?: btRoute.routedLabel}, " +
+                "routedMic=${routedType?.let(BluetoothMicRouter::typeLabel) ?: "pending"}, " +
                 "builtInMics=${hw.builtInMicCount}, dualMic=${hw.hasDualMic}, " +
                 "echo=${echo != null}, noise=${noise != null})",
         )
 
-        running = true
         val started = runCatching { record.startRecording() }.isSuccess
         if (!started || record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-            running = false
+            if (audio != null && deviceCallback != null) {
+                runCatching { audio.unregisterAudioDeviceCallback(deviceCallback) }
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && recordingCallback != null) {
                 RecordingSilenceApi29.unregister(record, recordingCallback)
             }
             effects.forEach { runCatching { it.release() } }
             runCatching { record.release() }
+            if (!duringCall) BluetoothMicRouter.release(context)
             Diag.w("mic: startRecording failed")
-            return false
+            return null
         }
         if (duringCall && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             RecordingSilenceApi29.logInitialConfig(record, lastSilenced, onCallSilencedChanged)
         }
-        thread = Thread({
-            val buffer = ByteArray(chunkBytes)
-            var reportedError = false
-            var callChunks = 0
-            var silentChunks = 0
-            var windowPeak = 0
-            try {
-                while (running) {
-                    val read = record.read(buffer, 0, buffer.size)
-                    if (read > 0) {
-                        val copy = buffer.copyOf(read)
-                        if (duringCall) {
-                            val peak = pcmLevel(copy)
-                            if (peak > windowPeak) windowPeak = peak
-                            if (peak < SILENT_PCM_THRESHOLD) silentChunks++
-                            callChunks++
-                            if (callChunks >= CALL_TELEMETRY_CHUNKS) {
-                                val rType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                                    runCatching { record.routedDevice?.type }.getOrNull()
-                                } else {
-                                    null
-                                }
-                                Diag.i(
-                                    "mic: call-rx window (src=${audioSourceLabel(chosenSource)}, chunks=$callChunks, silent=$silentChunks, peak=$windowPeak, " +
-                                        "silenced=${lastSilenced.get() ?: false}, routedMic=${rType ?: "unknown"}, " +
-                                        "uplinkNote=cellular_tx_not_injectable)",
-                                )
-                                callChunks = 0
-                                silentChunks = 0
-                                windowPeak = 0
-                            }
+        usingBluetoothMic = btActive
+        onBluetoothMicChanged?.invoke(btActive)
+
+        return CaptureSession(
+            record = record,
+            chosenSource = chosenSource,
+            effects = effects,
+            btRoute = btRoute,
+            lastSilenced = lastSilenced,
+            recordingCallback = recordingCallback,
+            deviceCallback = deviceCallback,
+        )
+    }
+
+    private fun runCapturePass(session: CaptureSession, buffer: ByteArray, duringCall: Boolean) {
+        val record = session.record
+        var reportedError = false
+        var callChunks = 0
+        var silentChunks = 0
+        var windowPeak = 0
+        while (running && !rebindRequested) {
+            val read = record.read(buffer, 0, buffer.size)
+            if (read > 0) {
+                val copy = buffer.copyOf(read)
+                if (duringCall) {
+                    val peak = pcmLevel(copy)
+                    if (peak > windowPeak) windowPeak = peak
+                    if (peak < SILENT_PCM_THRESHOLD) silentChunks++
+                    callChunks++
+                    if (callChunks >= CALL_TELEMETRY_CHUNKS) {
+                        val rType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            runCatching { record.routedDevice?.type }.getOrNull()
+                        } else {
+                            null
                         }
-                        onChunk(copy)
-                    } else if (read < 0 && !reportedError) {
-                        reportedError = true
-                        Diag.w("mic: read error $read")
+                        Diag.i(
+                            "mic: call-rx window (src=${audioSourceLabel(session.chosenSource)}, chunks=$callChunks, silent=$silentChunks, peak=$windowPeak, " +
+                                "silenced=${session.lastSilenced.get() ?: false}, routedMic=${rType ?: "unknown"}, " +
+                                "uplinkNote=cellular_tx_not_injectable)",
+                        )
+                        callChunks = 0
+                        silentChunks = 0
+                        windowPeak = 0
                     }
                 }
-            } finally {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && recordingCallback != null) {
-                    RecordingSilenceApi29.unregister(record, recordingCallback)
-                }
-                runCatching { record.stop() }
-                effects.forEach { runCatching { it.release() } }
-                runCatching { record.release() }
+                onChunk(copy)
+            } else if (read < 0 && !reportedError) {
+                reportedError = true
+                Diag.w("mic: read error $read")
             }
-        }, "mic").apply { start() }
-        return true
+        }
+    }
+
+    private fun closeCaptureSession(session: CaptureSession, duringCall: Boolean) {
+        val audio = context.getSystemService(AudioManager::class.java)
+        if (audio != null && session.deviceCallback != null) {
+            runCatching { audio.unregisterAudioDeviceCallback(session.deviceCallback) }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && session.recordingCallback != null) {
+            RecordingSilenceApi29.unregister(session.record, session.recordingCallback)
+        }
+        runCatching { session.record.stop() }
+        session.effects.forEach { runCatching { it.release() } }
+        runCatching { session.record.release() }
+        if (!duringCall) {
+            BluetoothMicRouter.release(context)
+        }
     }
 
     fun stop() {
         running = false
+        rebindRequested = false
         val t = thread
         thread = null
         if (t != null && t !== Thread.currentThread()) {
             runCatching { t.join(250) }
+        }
+        if (usingBluetoothMic) {
+            usingBluetoothMic = false
+            onBluetoothMicChanged?.invoke(false)
         }
     }
 
@@ -202,7 +344,7 @@ class MicRecorder(
 
     companion object {
         // Keep normal voice chat on VOICE_RECOGNITION / MIC (never VOICE_COMMUNICATION) so Android
-        // Settings never mistakes JARVIS listening for an active VoIP phone call.
+        // Settings never mistakes phone-mic listening for an active VoIP phone call.
         internal val NOISE_CANCEL_SOURCES = intArrayOf(
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
             MediaRecorder.AudioSource.MIC,
@@ -219,6 +361,17 @@ class MicRecorder(
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
             MediaRecorder.AudioSource.MIC,
         )
+
+        // When Bluetooth earbuds (HFP SCO / BLE Audio LE Headset) are active outside calls,
+        // Android requires VOICE_COMMUNICATION so AudioRecord captures from the earbud mic.
+        internal val BLUETOOTH_SOURCES = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC,
+        )
+
+        private const val REBIND_SETTLE_MS = 120L
+        private const val REBIND_RETRY_MS = 250L
 
         internal fun audioSourceLabel(source: Int): String = when (source) {
             MediaRecorder.AudioSource.DEFAULT -> "DEFAULT"

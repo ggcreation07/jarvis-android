@@ -87,4 +87,23 @@ class LiveSpeechGateTest {
         assertFalse(gate.isOpen)
         assertEquals(LiveSpeechGate.Action.Drop, gate.evaluate(chunk(40)))
     }
+
+    @Test
+    fun bluetoothModeCapturesQuieterEarbudSpeechWhileBlockingSilence() {
+        val gate = LiveSpeechGate(preRollChunks = 2, hangoverChunks = 3)
+        gate.setBluetoothMode(true)
+
+        // Quiet ambient frames stay dropped
+        repeat(5) {
+            assertEquals(LiveSpeechGate.Action.Drop, gate.evaluate(chunk(40)))
+        }
+        assertFalse(gate.isOpen)
+
+        // Quieter Bluetooth HFP earbud speech (~185 RMS) would have been dropped in phone mode (320),
+        // but opens cleanly in Bluetooth mode.
+        assertEquals(LiveSpeechGate.Action.Drop, gate.evaluate(chunk(185)))
+        val opened = gate.evaluate(chunk(185))
+        assertTrue(opened is LiveSpeechGate.Action.SendPreRoll)
+        assertTrue(gate.isOpen)
+    }
 }

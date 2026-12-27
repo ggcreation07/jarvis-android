@@ -8,6 +8,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import app.shilex.android.Diag
+import app.shilex.android.audio.BluetoothMicRouter
 import app.shilex.android.control.ControlService
 import app.shilex.android.data.Settings
 
@@ -33,6 +34,7 @@ class CommandListener(private val context: Context, private val events: Events) 
     private var recognizer: SpeechRecognizer? = null
     private var currentKind: String? = null
     private var attempt: Pair<String, Boolean>? = null
+    private var btAcquired = false
     // Locale + offline combinations this phone's recogniser refused; remembered while the app runs.
     private val missing = mutableSetOf<Pair<String, Boolean>>()
 
@@ -75,6 +77,10 @@ class CommandListener(private val context: Context, private val events: Events) 
             .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2_200L)
             .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 8_000L)
         attempt = locale to preferOffline
+        if (!btAcquired) {
+            BluetoothMicRouter.acquire(context)
+            btAcquired = true
+        }
         Diag.i("local: listening ($kind speech, $locale${if (preferOffline) ", offline" else ""})")
         created.startListening(intent)
     }
@@ -83,6 +89,10 @@ class CommandListener(private val context: Context, private val events: Events) 
     fun close() {
         recognizer?.destroy()
         recognizer = null
+        if (btAcquired) {
+            btAcquired = false
+            BluetoothMicRouter.release(context)
+        }
     }
 
     private inner class Listener : RecognitionListener {

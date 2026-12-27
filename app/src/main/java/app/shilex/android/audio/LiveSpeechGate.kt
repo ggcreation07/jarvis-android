@@ -33,19 +33,32 @@ class LiveSpeechGate(
     private var strongStart = false
     private var silenceChunks = 0
 
+    @Volatile private var bluetoothMode = false
+
     val isOpen: Boolean get() = open
     val noiseFloor: Int get() = floor.toInt()
 
+    fun setBluetoothMode(enabled: Boolean) {
+        bluetoothMode = enabled
+        if (enabled && !open && floor > BT_INITIAL_FLOOR) {
+            floor = BT_INITIAL_FLOOR
+        }
+    }
+
     fun evaluate(pcm: ByteArray, level: Int = pcmLevel(pcm)): Action {
         if (pcm.isEmpty()) return Action.Drop
-        val openThreshold = maxOf(MIN_SPEECH_RMS, (floor * FLOOR_MULTIPLIER).toInt())
-        val holdThreshold = maxOf(MIN_HOLD_RMS, (floor * HOLD_MULTIPLIER).toInt())
+        val bt = bluetoothMode
+        val minSpeech = if (bt) BT_MIN_SPEECH_RMS else MIN_SPEECH_RMS
+        val minHold = if (bt) BT_MIN_HOLD_RMS else MIN_HOLD_RMS
+        val strongSpeech = if (bt) BT_STRONG_SPEECH_RMS else STRONG_SPEECH_RMS
+        val openThreshold = maxOf(minSpeech, (floor * FLOOR_MULTIPLIER).toInt())
+        val holdThreshold = maxOf(minHold, (floor * HOLD_MULTIPLIER).toInt())
 
         if (!open) {
             if (speechStreak == 0) {
                 if (level >= openThreshold) {
                     speechStreak = 1
-                    strongStart = level >= STRONG_SPEECH_RMS
+                    strongStart = level >= strongSpeech
                     pushPreRoll(pcm)
                 } else {
                     adaptFloor(level)
@@ -54,8 +67,8 @@ class LiveSpeechGate(
                 return Action.Drop
             }
 
-            val confirmThreshold = (openThreshold * SECOND_FRAME_RATIO).toInt().coerceAtLeast(MIN_HOLD_RMS)
-            val confirmed = level >= confirmThreshold || (strongStart && level >= MIN_HOLD_RMS)
+            val confirmThreshold = (openThreshold * SECOND_FRAME_RATIO).toInt().coerceAtLeast(minHold)
+            val confirmed = level >= confirmThreshold || (strongStart && level >= minHold)
             if (confirmed) {
                 open = true
                 speechStreak = 0
@@ -104,7 +117,7 @@ class LiveSpeechGate(
         silenceChunks = 0
         preRoll.clear()
         if (resetFloor) {
-            floor = INITIAL_FLOOR
+            floor = if (bluetoothMode) BT_INITIAL_FLOOR else INITIAL_FLOOR
         }
     }
 
@@ -129,11 +142,15 @@ class LiveSpeechGate(
         const val DEFAULT_PRE_ROLL_CHUNKS = 4 // 400 ms at 100 ms/chunk
         const val DEFAULT_HANGOVER_CHUNKS = 23 // 2.3 s (> Gemini's 2000 ms silenceDurationMs)
         private const val INITIAL_FLOOR = 110.0
+        private const val BT_INITIAL_FLOOR = 65.0
         private const val MIN_FLOOR = 30.0
         private const val MAX_FLOOR = 280.0
         private const val MIN_SPEECH_RMS = 320
         private const val MIN_HOLD_RMS = 230
         private const val STRONG_SPEECH_RMS = 700
+        private const val BT_MIN_SPEECH_RMS = 150
+        private const val BT_MIN_HOLD_RMS = 110
+        private const val BT_STRONG_SPEECH_RMS = 420
         private const val FLOOR_MULTIPLIER = 2.25
         private const val HOLD_MULTIPLIER = 1.7
         private const val SECOND_FRAME_RATIO = 0.85

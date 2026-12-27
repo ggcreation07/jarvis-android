@@ -84,11 +84,20 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     private val http = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
     private val client = LiveClient(http)
     private val speaker = Speaker()
-    private val mic = MicRecorder(app, ::onMicChunk) { silenced ->
-        if (busyCallActive) {
-            BusyCallManager.onAudioCaptureSilenced(app, silenced)
-        }
-    }
+    private val mic = MicRecorder(
+        context = app,
+        onChunk = ::onMicChunk,
+        onCallSilencedChanged = { silenced ->
+            if (busyCallActive) {
+                BusyCallManager.onAudioCaptureSilenced(app, silenced)
+            }
+        },
+        onBluetoothMicChanged = { btActive ->
+            val activeBt = btActive && !busyCallActive
+            speaker.communicationOutput = activeBt
+            speechGate.setBluetoothMode(activeBt)
+        },
+    )
     private val wave = WaveStop(app) { interrupt("a wave") }
     private val talkOver = TalkOver(speaker)
     private val speechGate = LiveSpeechGate()
@@ -294,6 +303,8 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             micRetryJob = null
             mic.stop()
             clearPreRoll()
+            speaker.communicationOutput = false
+            speechGate.setBluetoothMode(false)
             speechGate.reset()
             VoiceService.stop(app)
         }
@@ -326,7 +337,9 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         busyOwnerMatchStreak = 0
         speaker.preferredCallDevice = CallAudioBridge.findBuiltInSpeaker(app)
         speaker.aecSafeVolume = aecSafeMode
+        speaker.communicationOutput = false
         speaker.callOutputBoost = true
+        speechGate.setBluetoothMode(false)
         val owner = userName.trim().ifEmpty { "माझे मालक / युझर" }
         val cleanReason = busyReason.trim().let {
             if (it.isEmpty() || it.equals("abhi busy hain", ignoreCase = true)) "सध्या जरा कामात आहेत" else it
@@ -426,9 +439,11 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         busyRecentUserText = ""
         busyOwnerMatchStreak = 0
         speaker.callOutputBoost = false
+        speaker.communicationOutput = false
         speaker.aecSafeVolume = false
         speaker.preferredCallDevice = null
         clearPreRoll()
+        speechGate.setBluetoothMode(false)
         speechGate.reset(resetFloor = true)
         reconnectJob?.cancel()
         reconnectJob = null

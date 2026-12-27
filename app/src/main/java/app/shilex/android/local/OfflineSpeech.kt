@@ -6,10 +6,12 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import app.shilex.android.Diag
+import app.shilex.android.audio.BluetoothMicRouter
 import app.shilex.android.audio.MicRecorder
 import app.shilex.android.data.Settings
 import org.json.JSONObject
@@ -54,85 +56,98 @@ class OfflineSpeech private constructor(private val context: Context) {
         val rate = 16_000
         val minBuffer = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val noiseCancel = Settings(context).noiseCancellation
-        val sources = if (noiseCancel) MicRecorder.NOISE_CANCEL_SOURCES else MicRecorder.PLAIN_SOURCES
+        val btRoute = BluetoothMicRouter.acquire(context)
+        val btActive = btRoute.bluetoothActive
+        val sources = when {
+            btActive -> MicRecorder.BLUETOOTH_SOURCES
+            noiseCancel -> MicRecorder.NOISE_CANCEL_SOURCES
+            else -> MicRecorder.PLAIN_SOURCES
+        }
         var record: AudioRecord? = null
-        for (source in sources) {
-            val candidate = runCatching {
-                AudioRecord(
-                    source, rate, AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuffer, rate * 2 * BUFFER_S),
-                )
-            }.getOrNull()
-            if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
-                record = candidate
-                break
+        try {
+            for (source in sources) {
+                val candidate = runCatching {
+                    AudioRecord(
+                        source, rate, AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuffer, rate * 2 * BUFFER_S),
+                    )
+                }.getOrNull()
+                if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                    record = candidate
+                    break
+                }
+                runCatching { candidate?.release() }
             }
-            runCatching { candidate?.release() }
-        }
-        if (record == null) {
-            Diag.w("local: mic busy")
-            return emptyList()
-        }
-        val effects = if (noiseCancel) {
-            listOfNotNull(
-                runCatching { if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(record.audioSessionId) else null }.getOrNull(),
-                runCatching { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(record.audioSessionId) else null }.getOrNull(),
-            ).onEach { runCatching { it.enabled = true } }
-        } else {
-            emptyList()
-        }
-        // Record first: the mic buffer keeps what the user says while the model loads.
-        record.startRecording()
-        val loaded = runCatching { model() }.getOrElse {
-            runCatching { record.stop() }
-            effects.forEach { e -> runCatching { e.release() } }
-            record.release()
-            throw it
-        }
-        val speakerCoordinator = app.shilex.android.speaker.SpeakerRecognitionCoordinator.get(context)
-        val speakerEnabled = speakerCoordinator.isEnabled()
-        return Recognizer(loaded, rate.toFloat()).use { recognizer ->
-            recognizer.setMaxAlternatives(3)
-            val chunk = ShortArray(CHUNK)
-            val start = SystemClock.elapsedRealtime()
-            var speaking = false
-            var lastSpeechAt = start
-            val segments = mutableListOf<List<String>>()
-            try {
-                while (true) {
-                    val read = record.read(chunk, 0, chunk.size)
-                    if (read <= 0) break
-                    if (speakerEnabled) speakerCoordinator.processPcmShorts(chunk, read)
-                    val now = SystemClock.elapsedRealtime()
-                    val ended = recognizer.acceptWaveForm(chunk, read)
-                    if (ended) {
-                        val segment = alternatives(recognizer.result)
-                        if (segment.isNotEmpty()) {
-                            segments += segment
+            val activeRecord = record ?: run {
+                Diag.w("local: mic busy")
+                return emptyList()
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                btRoute.preferredInput?.let { runCatching { activeRecord.setPreferredDevice(it) } }
+            }
+            val effects = if (noiseCancel && !btActive) {
+                listOfNotNull(
+                    runCatching { if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(activeRecord.audioSessionId) else null }.getOrNull(),
+                    runCatching { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(activeRecord.audioSessionId) else null }.getOrNull(),
+                ).onEach { runCatching { it.enabled = true } }
+            } else {
+                emptyList()
+            }
+            // Record first: the mic buffer keeps what the user says while the model loads.
+            activeRecord.startRecording()
+            val loaded = runCatching { model() }.getOrElse {
+                runCatching { activeRecord.stop() }
+                effects.forEach { e -> runCatching { e.release() } }
+                activeRecord.release()
+                throw it
+            }
+            val speakerCoordinator = app.shilex.android.speaker.SpeakerRecognitionCoordinator.get(context)
+            val speakerEnabled = speakerCoordinator.isEnabled()
+            return Recognizer(loaded, rate.toFloat()).use { recognizer ->
+                recognizer.setMaxAlternatives(3)
+                val chunk = ShortArray(CHUNK)
+                val start = SystemClock.elapsedRealtime()
+                var speaking = false
+                var lastSpeechAt = start
+                val segments = mutableListOf<List<String>>()
+                try {
+                    while (true) {
+                        val read = activeRecord.read(chunk, 0, chunk.size)
+                        if (read <= 0) break
+                        if (speakerEnabled) speakerCoordinator.processPcmShorts(chunk, read)
+                        val now = SystemClock.elapsedRealtime()
+                        val ended = recognizer.acceptWaveForm(chunk, read)
+                        if (ended) {
+                            val segment = alternatives(recognizer.result)
+                            if (segment.isNotEmpty()) {
+                                segments += segment
+                                speaking = true
+                                lastSpeechAt = now
+                            }
+                        } else if (partial(recognizer.partialResult).isNotEmpty()) {
                             speaking = true
                             lastSpeechAt = now
                         }
-                    } else if (partial(recognizer.partialResult).isNotEmpty()) {
-                        speaking = true
-                        lastSpeechAt = now
+                        val elapsed = now - start
+                        if ((!speaking && elapsed > NO_SPEECH_MS) ||
+                            (speaking && now - lastSpeechAt > END_SILENCE_MS) ||
+                            elapsed > MAX_MS
+                        ) {
+                            break
+                        }
                     }
-                    val elapsed = now - start
-                    if ((!speaking && elapsed > NO_SPEECH_MS) ||
-                        (speaking && now - lastSpeechAt > END_SILENCE_MS) ||
-                        elapsed > MAX_MS
-                    ) {
-                        break
-                    }
+                } finally {
+                    runCatching { activeRecord.stop() }
+                    effects.forEach { e -> runCatching { e.release() } }
+                    activeRecord.release()
+                    if (speakerEnabled) speakerCoordinator.finishOfflineUtterance()
                 }
-            } finally {
-                runCatching { record.stop() }
-                effects.forEach { e -> runCatching { e.release() } }
-                record.release()
-                if (speakerEnabled) speakerCoordinator.finishOfflineUtterance()
+                val tail = alternatives(recognizer.finalResult)
+                if (tail.isNotEmpty()) segments += tail
+                mergeSegments(segments)
             }
-            val tail = alternatives(recognizer.finalResult)
-            if (tail.isNotEmpty()) segments += tail
-            mergeSegments(segments)
+        } finally {
+            BluetoothMicRouter.release(context)
         }
     }
 
