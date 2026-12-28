@@ -63,11 +63,11 @@ object LiveProtocol {
                     .put("activityHandling", "START_OF_ACTIVITY_INTERRUPTS")
                     .put(
                         "automaticActivityDetection",
-                        // Client LiveSpeechGate preserves opening syllables via pre-roll; low server start
-                        // sensitivity keeps breathing, fan hiss, and background noise from triggering fake turns.
-                        JSONObject().put("startOfSpeechSensitivity", "START_SENSITIVITY_LOW")
-                            .put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
-                            .put("prefixPaddingMs", 300).put("silenceDurationMs", 2000),
+                        // Client LiveSpeechGate filters room noise, clicks, and fan hum before streaming,
+                        // so HIGH server sensitivity with 600 ms silence commits turns quickly and naturally.
+                        JSONObject().put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                            .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+                            .put("prefixPaddingMs", 150).put("silenceDurationMs", 600),
                     ),
             )
         return JSONObject().put("setup", body).toString()

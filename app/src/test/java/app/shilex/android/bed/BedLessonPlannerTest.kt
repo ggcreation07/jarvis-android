@@ -348,4 +348,30 @@ class BedLessonPlannerTest {
         BedNavigator.closeDashboard()
         assertFalse(BedNavigator.dashboardOpen.value)
     }
+
+    @Test
+    fun modelCandidatesPrioritizesGeminiLiveModelAndExcludesGemini20Flash() {
+        val candidates = BedLessonGenerator.getModelCandidates()
+        assertTrue(candidates.isNotEmpty())
+        assertTrue(candidates.first().contains("live", ignoreCase = true))
+        assertFalse(candidates.contains("gemini-2.0-flash"))
+
+        val liveModels = BedLessonGenerator.liveModelCandidates()
+        assertTrue(liveModels.isNotEmpty())
+        assertTrue(liveModels.all { it.contains("live", ignoreCase = true) })
+
+        val restModels = BedLessonGenerator.restFallbackModels()
+        assertTrue(restModels.isNotEmpty())
+        assertTrue(restModels.none { it.contains("live", ignoreCase = true) })
+        assertFalse(restModels.contains("gemini-2.0-flash"))
+
+        val setupJson = org.json.JSONObject(
+            BedLessonGenerator.buildLiveTextSetupMessage(liveModels.first(), 0.35),
+        ).getJSONObject("setup")
+        assertEquals("models/${liveModels.first()}", setupJson.getString("model"))
+        assertEquals(
+            "TEXT",
+            setupJson.getJSONObject("generationConfig").getJSONArray("responseModalities").getString(0),
+        )
+    }
 }

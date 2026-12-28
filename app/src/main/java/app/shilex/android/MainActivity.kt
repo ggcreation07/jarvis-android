@@ -161,9 +161,13 @@ class MainActivity : ComponentActivity() {
      * straight away, as long as the mic is already allowed and a key is saved.
      */
     private fun listenIfAsked(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_ASSIST) return
+        val action = intent?.action ?: return
+        if (action != Intent.ACTION_ASSIST &&
+            action != Intent.ACTION_VOICE_COMMAND &&
+            action != "android.speech.action.VOICE_SEARCH_HANDS_FREE"
+        ) return
         val micAllowed = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        Diag.i("session: opened as assistant (mic allowed=$micAllowed)")
+        Diag.i("session: opened as assistant via $action (mic allowed=$micAllowed)")
         if (!micAllowed || !assistant.state.value.hasKey) return
         // Never listen on a locked phone: whoever holds it could use the assistant.
         val keyguard = getSystemService(KeyguardManager::class.java)

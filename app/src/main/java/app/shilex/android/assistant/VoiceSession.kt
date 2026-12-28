@@ -1160,6 +1160,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 }
             }
             is LiveEvent.Audio -> {
+                if (event.pcm.size <= 4 && event.pcm.all { it == 0.toByte() }) return
                 LatencyTracker.record(LatencyTracker.Stage.FIRST_AUDIO_CHUNK)
                 if (droppingReply && interruptedByVoice && SystemClock.elapsedRealtime() - droppedAtMs > DROP_TIMEOUT_MS) {
                     droppingReply = false
@@ -1540,7 +1541,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     private fun logTurnEnd() {
         val modePrefix = if (busyCallActive) "busy-call: " else ""
         Diag.i(
-            "${modePrefix}turn: done, mic muted ${mutedChunks * 100} ms for echo-guard (peak ${talkOver.rawPeak}, after canceller " +
+            "${modePrefix}turn: done, mic muted ${mutedChunks * 40} ms for echo-guard (peak ${talkOver.rawPeak}, after canceller " +
                 "${talkOver.cleanPeak}, talk-over from ${talkOver.readyAfterMs} ms), speaker gaps ${speaker.takeGaps()}, " +
                 "loudest mic level $loudest, focus=${CallAudioBridge.currentFocusLabel()}",
         )
@@ -1567,7 +1568,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         private const val MODEL_REFRESH_DELAY_MS = 8_000L
         private const val MIC_RETRY_MS = 350L
         private const val MIC_RETRY_LIMIT = 15
-        private const val PRE_ROLL_CHUNKS = 25 // up to 2.5 s while SetupComplete finishes
+        private const val PRE_ROLL_CHUNKS = 60 // up to 2.4 s at 40 ms/chunk while SetupComplete finishes
 
         /** Resets backoff only after the socket actually stayed healthy long enough (stops tight drop loops). */
         internal fun shouldResetRetries(readyDurationMs: Long): Boolean = readyDurationMs >= STABLE_SESSION_MS

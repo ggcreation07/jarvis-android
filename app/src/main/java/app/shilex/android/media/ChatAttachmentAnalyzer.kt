@@ -20,7 +20,7 @@ import org.json.JSONObject
  */
 object ChatAttachmentAnalyzer {
     private const val ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
-    private val MODEL_CANDIDATES = listOf("gemini-flash-latest", "gemini-2.5-flash", "gemini-2.0-flash")
+    private val MODEL_CANDIDATES = listOf("gemini-flash-latest", "gemini-2.5-flash")
 
     suspend fun analyze(
         http: OkHttpClient,

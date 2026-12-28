@@ -304,17 +304,16 @@ object PermissionManager {
             true
         }
 
-    fun isDefaultAssistant(context: Context): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            RoleApi29.isAssistantHeld(context)
-        } else {
-            runCatching {
-                val resolver = context.contentResolver
-                val assistantPkg = parseAssistantPackage(Settings.Secure.getString(resolver, "assistant"))
-                val voicePkg = parseAssistantPackage(Settings.Secure.getString(resolver, "voice_interaction_service"))
-                assistantPkg == context.packageName || voicePkg == context.packageName
-            }.getOrDefault(false)
-        }
+    fun isDefaultAssistant(context: Context): Boolean {
+        val roleHeld = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && RoleApi29.isAssistantHeld(context)
+        if (roleHeld) return true
+        return runCatching {
+            val resolver = context.contentResolver
+            val assistantPkg = parseAssistantPackage(Settings.Secure.getString(resolver, "assistant"))
+            val voicePkg = parseAssistantPackage(Settings.Secure.getString(resolver, "voice_interaction_service"))
+            assistantPkg == context.packageName || voicePkg == context.packageName
+        }.getOrDefault(false)
+    }
 
     fun createDefaultAssistantIntent(context: Context): Intent? =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

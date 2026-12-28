@@ -35,9 +35,10 @@ class LiveProtocolTest {
         val realtime = body.getJSONObject("realtimeInputConfig")
         assertEquals("START_OF_ACTIVITY_INTERRUPTS", realtime.getString("activityHandling"))
         val detection = realtime.getJSONObject("automaticActivityDetection")
-        assertEquals("START_SENSITIVITY_LOW", detection.getString("startOfSpeechSensitivity"))
-        assertEquals(2000, detection.getInt("silenceDurationMs"))
-        assertEquals("END_SENSITIVITY_LOW", detection.getString("endOfSpeechSensitivity"))
+        assertEquals("START_SENSITIVITY_HIGH", detection.getString("startOfSpeechSensitivity"))
+        assertEquals(600, detection.getInt("silenceDurationMs"))
+        assertEquals(150, detection.getInt("prefixPaddingMs"))
+        assertEquals("END_SENSITIVITY_HIGH", detection.getString("endOfSpeechSensitivity"))
     }
 
     @Test

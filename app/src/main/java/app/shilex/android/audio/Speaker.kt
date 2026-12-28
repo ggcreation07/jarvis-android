@@ -134,8 +134,8 @@ internal class PcmJitterQueue(
     companion object {
         const val DEFAULT_PREBUFFER_MS = 250L
         const val DEFAULT_REBUFFER_MS = 180L
-        const val FAST_PREBUFFER_MS = 120L
-        const val FAST_REBUFFER_MS = 110L
+        const val FAST_PREBUFFER_MS = 80L
+        const val FAST_REBUFFER_MS = 80L
         const val LOW_NET_PREBUFFER_MS = 400L
         const val LOW_NET_REBUFFER_MS = 320L
         const val DEFAULT_MAX_WRITE_BYTES = 8_192 // ~170 ms at 24 kHz mono 16-bit
@@ -562,7 +562,7 @@ class Speaker {
     private companion object {
         const val REF_RATE = 16_000
         const val RING = REF_RATE * 4 // 4 s
-        const val LEAD_IN_MS = 160L
+        const val LEAD_IN_MS = 40L
         const val BUFFER_SECONDS = 2
         const val MIN_UNPLAYED_REF_SAMPLES = 320L // ~20 ms at 16 kHz
         const val MAX_HW_DRAIN_MS = 600L

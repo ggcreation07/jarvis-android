@@ -85,7 +85,7 @@ class LiveSpeechGate(
                 return Action.SendPreRoll(flushed)
             }
 
-            // Single 100ms transient impulse (click/tap/bump) dropped back to background level.
+            // Single 40ms transient impulse (click/tap/bump) dropped back to background level.
             speechStreak = 0
             strongStart = false
             adaptFloor(level)
@@ -154,8 +154,8 @@ class LiveSpeechGate(
     }
 
     companion object {
-        const val DEFAULT_PRE_ROLL_CHUNKS = 4 // 400 ms at 100 ms/chunk
-        const val DEFAULT_HANGOVER_CHUNKS = 23 // 2.3 s (> Gemini's 2000 ms silenceDurationMs)
+        const val DEFAULT_PRE_ROLL_CHUNKS = 8 // 320 ms at 40 ms/chunk
+        const val DEFAULT_HANGOVER_CHUNKS = 22 // 880 ms at 40 ms/chunk (> Gemini 600 ms silenceDurationMs)
         private const val INITIAL_FLOOR = 95.0
         private const val BT_INITIAL_FLOOR = 60.0
         private const val MIN_FLOOR = 30.0

@@ -3,6 +3,8 @@ package app.shilex.android.ui
 import android.content.Context
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -44,10 +46,10 @@ import app.shilex.android.permissions.PermissionManager
 
 /**
  * Onboarding only includes special permissions that have NO Android Allow/Deny pop-up
- * (Notification Listener, Accessibility Service, Overlay, Battery Unrestricted).
+ * (Notification Listener, Accessibility Service, Overlay, Default Assistant, Battery Unrestricted).
  * Normal runtime permissions are requested straight from MainActivity on launch.
  */
-private enum class Step { Welcome, Key, LocalCloud, Notify, Control, Overlay, Battery, Done }
+private enum class Step { Welcome, Key, LocalCloud, Notify, Control, Overlay, DefaultAssistant, Battery, Done }
 
 /** Thin compatibility wrapper delegating to [PermissionManager]. */
 internal object OnboardingPermissions {
@@ -130,8 +132,9 @@ fun Onboarding(assistant: AssistantViewModel, hasKey: Boolean, onFinished: () ->
                     Step.Notify -> NotifyStep(next)
                     Step.Control -> ControlStep(next)
                     Step.Overlay -> OverlayStep(next)
+                    Step.DefaultAssistant -> DefaultAssistantStep(next)
                     Step.Battery -> BatteryStep(next)
-                    Step.Done -> Page("You're set", "Tap the mic or use the Home button. Settings has everything you chose here.") {
+                    Step.Done -> Page("You're set", "Tap the mic, long-press Home, or press your earbuds button to talk.") {
                         Spacer(Modifier.height(16.dp))
                         Primary("Start", onFinished, tag = "onboarding_finish_start")
                     }
@@ -223,6 +226,46 @@ private fun OverlayStep(next: () -> Unit) {
             TextButton(
                 onClick = next,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("onboarding_overlay_skip"),
+            ) { Text("Skip for now") }
+        }
+    }
+}
+
+@Composable
+private fun DefaultAssistantStep(next: () -> Unit) {
+    val context = LocalContext.current
+    var isDefault by remember { mutableStateOf(PermissionManager.isDefaultAssistant(context)) }
+    val askDefault = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        isDefault = PermissionManager.isDefaultAssistant(context)
+    }
+    LifecycleResumeEffect(Unit) {
+        isDefault = PermissionManager.isDefaultAssistant(context)
+        onPauseOrDispose { }
+    }
+    Page(
+        "Default assistant (optional)",
+        "Set ${Branding.ASSISTANT_NAME} as your digital assistant so long-pressing Home or pressing your earbuds button activates it directly.",
+    ) {
+        if (isDefault) {
+            Text("Default assistant enabled.", color = Accent, style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(16.dp))
+            Primary("Continue", next, tag = "onboarding_default_assistant_continue")
+        } else {
+            Primary(
+                "Set as default",
+                {
+                    val requested = PermissionManager.createDefaultAssistantIntent(context)
+                        ?.let { intent -> runCatching { askDefault.launch(intent) }.isSuccess }
+                        ?: false
+                    if (!requested) {
+                        PermissionManager.openDefaultAssistantFallback(context)
+                    }
+                },
+                tag = "onboarding_default_assistant_set",
+            )
+            TextButton(
+                onClick = next,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("onboarding_default_assistant_skip"),
             ) { Text("Skip for now") }
         }
     }

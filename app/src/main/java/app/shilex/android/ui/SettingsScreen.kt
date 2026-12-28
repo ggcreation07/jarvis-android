@@ -204,11 +204,7 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
             .onFailure { PermissionManager.openAppInfo(context) }
     }
     val askDefaultAssistant = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        val held = PermissionManager.isDefaultAssistant(context)
-        isDefaultAssistant = held
-        if (!held) {
-            PermissionManager.openDefaultAssistantFallback(context)
-        }
+        isDefaultAssistant = PermissionManager.isDefaultAssistant(context)
     }
     val launchDefaultAssistantPicker = {
         val requested = PermissionManager.createDefaultAssistantIntent(context)
@@ -504,8 +500,6 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
                             context = context,
                             assistantName = assistantName,
                             overlayOn = overlayOn,
-                            isDefaultAssistant = isDefaultAssistant,
-                            onSetDefaultAssistant = launchDefaultAssistantPicker,
                         )
                     }
                 }
@@ -811,17 +805,13 @@ private fun VoiceControlContent(
             Text("Practise")
         }
     }
-    InfoRow(
-        "Voice navigation",
-        "Say commands like \"open YouTube\", \"show numbers\", \"tap\", \"scroll down\", \"go back\", or \"go home\" while using apps with Accessibility enabled.",
-    )
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     InfoRow(
         "Default assistant",
         if (isDefaultAssistant) {
-            "Active — long-press Home or swipe from a corner to talk."
+            "Active — long-press Home or press your earbuds button to talk."
         } else {
-            "Not set. Choose $assistantName as your Digital assistant app to activate from Home."
+            "Set $assistantName as your digital assistant to trigger from Home or earbuds."
         },
     ) {
         TextButton(
@@ -877,20 +867,11 @@ private fun HomeAnimationContent(
     context: Context,
     assistantName: String,
     overlayOn: Boolean,
-    isDefaultAssistant: Boolean,
-    onSetDefaultAssistant: () -> Unit,
 ) {
-    Text(
-        "Character and style are chosen inside Jarvis modifications above.",
-        style = MaterialTheme.typography.bodySmall,
-        color = Muted,
-        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
-    )
     InfoRow(
         "Show animation on Home button",
         (if (overlayOn) "Allowed. " else "Off. ") +
-            "Lets $assistantName show the floating animation above the Home button when triggered from Home. " +
-            "Press Back anytime to hide the animation while $assistantName keeps working.",
+            "Shows $assistantName's floating animation when triggered from Home.",
     ) {
         TextButton(onClick = {
             runCatching {
@@ -902,14 +883,6 @@ private fun HomeAnimationContent(
                 )
             }
         }) { Text(if (overlayOn) "Change" else "Allow") }
-    }
-    if (!isDefaultAssistant) {
-        InfoRow(
-            "Activate from Home",
-            "Set $assistantName as your default Digital assistant app so long-pressing Home launches the floating animation.",
-        ) {
-            TextButton(onClick = onSetDefaultAssistant) { Text("Set default") }
-        }
     }
 }
 

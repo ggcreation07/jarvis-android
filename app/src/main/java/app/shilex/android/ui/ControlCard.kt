@@ -65,17 +65,6 @@ fun ControlCard(modifier: Modifier = Modifier, showWhenOn: Boolean = false) {
                         onClick = { app.shilex.android.permissions.PermissionManager.openAccessibilitySettings(context) },
                     ) { Text("Open") }
                 }
-                if (!autoRevokeExempt) {
-                    InfoRow(
-                        "Keep Accessibility from auto-turning off",
-                        "Battery is ${if (batteryExempt) "Unrestricted" else "Restricted"}, and \"Pause app activity if unused\" is still ON — Android can turn Accessibility off when idle.",
-                    ) {
-                        TextButton(
-                            modifier = Modifier.testTag("accessibility_unused_pause_button"),
-                            onClick = { app.shilex.android.permissions.PermissionManager.openAutoRevokeSettings(context) },
-                        ) { Text("Turn off") }
-                    }
-                }
             }
         }
         return
@@ -186,26 +175,22 @@ fun ControlCard(modifier: Modifier = Modifier, showWhenOn: Boolean = false) {
                 ) { Text("Switch greyed out?", color = Muted) }
             }
         }
-        val autoPauseTip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            "• App info → Unused app settings / Pause app activity if unused → OFF (Battery Unrestricted alone does NOT stop Android 11+ from auto-revoking Accessibility).\n"
-        } else {
-            ""
+        val tipParts = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add("Greyed out? App info → ⋮ → Allow restricted settings.")
+            }
+            if (!batteryExempt) {
+                add("Keep on: lock ${Branding.ASSISTANT_NAME} in Recents & set Battery Unrestricted.")
+            }
         }
-        Text(
-            buildString {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    append("• If the switch is grey: App info → ⋮ (top right) → Allow restricted settings.\n")
-                }
-                append("• If Android says \"Can't complete action during call\": Turn on pauses ${Branding.ASSISTANT_NAME}'s mic automatically, or end any active call.\n")
-                append(autoPauseTip)
-                append("• Vivo / Xiaomi / Oppo keep-on: Lock ${Branding.ASSISTANT_NAME} in Recent Apps + enable Autostart (Battery: ")
-                append(if (batteryExempt) "Unrestricted ✓" else "set Unrestricted")
-                append(").")
-            },
-            color = Muted,
-            fontSize = 12.sp,
-            modifier = Modifier.padding(top = 6.dp),
-        )
+        if (tipParts.isNotEmpty()) {
+            Text(
+                tipParts.joinToString(" "),
+                color = Muted,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
     }
 }
 
