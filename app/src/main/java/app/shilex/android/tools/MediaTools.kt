@@ -56,7 +56,7 @@ object MediaTools {
         }
 
         private suspend fun pressFirst(host: ToolHost): String? {
-            val control = ControlService.instance ?: return "Phone control turned off; tell the user to tap the video."
+            val control = ControlService.instance ?: return "Accessibility permission turned off; tell the user to tap the video."
             val youtube = app.shilex.android.local.YouTubePick.YOUTUBE
             if (!control.waitFor(youtube, OPEN_WAIT_MS)) return "YouTube didn't open in time; tell the user to tap the video."
             repeat(TRIES) {
@@ -125,7 +125,7 @@ object MediaTools {
          * queue instead). Null when it worked.
          */
         private suspend fun pressPlay(app: String, host: ToolHost): String? {
-            val control = ControlService.instance ?: return "Phone control turned off; tell the user to tap Play."
+            val control = ControlService.instance ?: return "Accessibility permission turned off; tell the user to tap Play."
             if (!control.waitFor(app, OPEN_WAIT_MS)) return "The music app didn't open in time; tell the user to tap Play."
             var collapsedPlayer = false
             repeat(RESULT_TRIES) {

@@ -13,7 +13,7 @@ import app.shilex.android.data.Network
 import org.json.JSONObject
 
 /**
- * Phone control through Accessibility, same tool names as desktop. The model reads the
+ * Accessibility-based screen control, same tool names as desktop. The model reads the
  * screen, then taps / types / scrolls by element number. Risky taps wait for the user's
  * Allow on JARVIS's own card; money, password and settings apps are never touched.
  */
@@ -25,7 +25,7 @@ object ScreenTools {
         val service = ControlService.instance
             ?: return null to Results.failed(
                 "control_off",
-                "Phone control is off. Tell the user to turn it on: open ${Branding.ASSISTANT_NAME} and tap Phone control.",
+                "Accessibility permission is off. Tell the user to turn it on: open ${Branding.ASSISTANT_NAME} and turn on Accessibility.",
             )
         if (service.overlay.stopped) {
             return null to Results.failed("stopped_by_user", "The user pressed Stop. Don't control the phone until they ask again.")

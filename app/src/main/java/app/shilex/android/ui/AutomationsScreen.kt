@@ -45,7 +45,7 @@ private val TASKS = listOf(
     Command(
         "WhatsApp message",
         "\"WhatsApp Rahul ko bolo main 7 baje aaunga\". Asks if several Rahuls match, opens the chat with the message; " +
-            "you check it and tap Send. With phone control on, it only says \"sent\" once the message shows in the chat.",
+            "you check it and tap Send. With Accessibility permission on, it only says \"sent\" once the message shows in the chat.",
     ),
     Command(
         "Movie tickets",
@@ -57,7 +57,7 @@ private val TASKS = listOf(
 
 private val CLOUD = listOf(
     Command("Songs", "\"Play Kesariya on YouTube Music\""),
-    Command("Your screen", "\"What's on my screen?\" · \"reply to this\" (needs phone control)"),
+    Command("Your screen", "\"What's on my screen?\" · \"reply to this\" (needs Accessibility permission)"),
     Command("Questions", "Weather, facts, explanations, anything else"),
     Command("Reminders", "\"Remind me to call the bank at 5\""),
 )

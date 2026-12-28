@@ -27,7 +27,7 @@ object SendCheck {
     private fun key(text: String) = text.lowercase().filter { it.isLetterOrDigit() }.take(40)
 
     /**
-     * Watches WhatsApp or WhatsApp Business after it opens; when Phone control (Accessibility)
+     * Watches WhatsApp or WhatsApp Business after it opens; when Accessibility permission
      * is active and the typed message appears in the input box, automatically taps Send and
      * verifies it appeared in the chat.
      */

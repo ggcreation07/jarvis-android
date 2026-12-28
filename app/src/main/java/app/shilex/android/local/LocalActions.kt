@@ -200,7 +200,7 @@ class LocalActions(private val context: Context) {
             )
         }
         return LocalResult(
-            "Brightness adjust karne ke liye Settings mein Modify system settings allow karein ya Phone control on karein.",
+            "Brightness adjust karne ke liye Settings mein Modify system settings allow karein ya Accessibility permission on karein.",
         )
     }
 
@@ -375,7 +375,7 @@ class LocalActions(private val context: Context) {
             GoogleMapsPip.shrinkToPipAsync(context, returnTo, normalized)
             return LocalResult("Google Maps mein $destination ki direction laga di hai, abhi small window mein aa jayega.")
         }
-        return LocalResult("Google Maps mein $destination ki direction laga di hai. Small window ke liye Home button dabayein ya Phone control on karein.")
+        return LocalResult("Google Maps mein $destination ki direction laga di hai. Small window ke liye Home button dabayein ya Accessibility permission on karein.")
     }
 
     private fun closeGoogleMaps(): LocalResult {

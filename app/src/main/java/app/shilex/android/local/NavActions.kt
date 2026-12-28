@@ -31,7 +31,7 @@ class NavActions(private val context: Context) {
         if (command == LocalCommand.StopListening) return stopListening()
         if (command == LocalCommand.TurnOff) return turnOff()
         val control = ControlService.instance ?: return LocalResult(
-            "Phone control is off. A caregiver needs to turn on ${app.shilex.android.Branding.ASSISTANT_NAME} under Accessibility settings once.",
+            "Accessibility permission is off. A caregiver needs to turn on ${app.shilex.android.Branding.ASSISTANT_NAME} under Accessibility settings once.",
         )
         return when (command) {
             LocalCommand.Back -> global(control, AccessibilityService.GLOBAL_ACTION_BACK)

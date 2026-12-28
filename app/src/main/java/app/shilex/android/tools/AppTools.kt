@@ -64,7 +64,7 @@ object AppTools {
         override fun declaration() = Schema.function(
             name,
             if (BuildConfig.AI_SCREEN_CONTROL) {
-                "Opens an installed app by name. With phone control on it opens at once and returns " +
+                "Opens an installed app by name. With Accessibility permission on it opens at once and returns " +
                     "the app's screen, so you can carry on with ui_click / ui_type."
             } else {
                 "Opens an installed app by name."
@@ -89,7 +89,7 @@ object AppTools {
 
     /**
      * Opens [app] at once and returns its screen so the model can carry on with ui_* tools;
-     * null when phone control is off (the caller opens it after the reply instead).
+     * null when Accessibility permission is off (the caller opens it after the reply instead).
      */
     suspend fun openAndRead(host: ToolHost, intent: Intent, app: InstalledApp, done: String): JSONObject? {
         // Play build: the model never reads the screen, so the app just opens after the reply.

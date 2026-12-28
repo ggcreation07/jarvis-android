@@ -103,7 +103,7 @@ class ScreenShare(
             ?: return ScreenShareOutcome(
                 ok = false,
                 code = "control_off",
-                message = "Screen dekhne ke liye Settings me Phone control (Accessibility) on karein.",
+                message = "Screen dekhne ke liye Settings me Accessibility permission on karein.",
             )
         if (active && job?.isActive == true) {
             return ScreenShareOutcome(

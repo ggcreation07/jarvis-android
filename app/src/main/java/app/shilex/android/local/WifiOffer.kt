@@ -21,7 +21,7 @@ class WifiOffer(
         val said = texts.firstOrNull().orEmpty()
         when {
             YesNo.yes(said) -> {
-                val control = ControlService.instance ?: return true.also { reply(LocalResult("I can't switch Wi-Fi without phone control.")) }
+                val control = ControlService.instance ?: return true.also { reply(LocalResult("I can't switch Wi-Fi without Accessibility permission.")) }
                 app.shilex.android.Diag.i("wifi: user said yes")
                 WifiSwitch.turnOn(control) { on -> if (on) waitOnline(pending, WAIT_MS) else reply(LocalResult("I couldn't turn on Wi-Fi.")) }
             }

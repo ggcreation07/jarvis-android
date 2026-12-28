@@ -833,7 +833,7 @@ object IncomingMonitor {
             }
             Diag.w("incoming: VoIP call (${call.app}) answer could NOT be confirmed — reporting failure honestly")
             return if (control == null) {
-                CallOutcome.Failed("${call.app} call utha nahi paya. Android ne background answer block kiya ho sakta hai — Phone control (Accessibility) on karein ya call khud uthayein.")
+                CallOutcome.Failed("${call.app} call utha nahi paya. Android ne background answer block kiya ho sakta hai — Accessibility permission on karein ya call khud uthayein.")
             } else {
                 CallOutcome.Failed("${call.app} call utha nahi paya — call abhi tak connect nahi hua hai. Kripya manually answer karein.")
             }

@@ -37,7 +37,7 @@ import app.shilex.android.control.ControlService
 private enum class ControlState { Running, Stuck, Off }
 
 /**
- * Asks the user to switch on phone control (Accessibility), with the prominent disclosure
+ * Asks the user to switch on Accessibility permission, with the prominent disclosure
  * Google requires, detection of Android's stuck "Not working" state, and Vivo/Funtouch OS
  * recovery steps.
  */

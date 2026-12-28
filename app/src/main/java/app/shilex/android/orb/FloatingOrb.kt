@@ -67,8 +67,8 @@ import kotlin.math.roundToInt
 /**
  * Animated 4:4 assistant orb shown ONLY when JARVIS is activated from the Home button
  * ([showFromHomeButton]). Starting a conversation inside the app never pops this overlay over
- * the Home screen or other apps. Pressing Back hides the animation ([dismiss]) while keeping
- * the active JARVIS session running in the background.
+ * the Home screen or other apps. The window stays non-focusable so tapping any text field in
+ * the app underneath opens the keyboard normally.
  */
 object FloatingOrb {
     private val main = Handler(Looper.getMainLooper())
@@ -180,9 +180,9 @@ object FloatingOrb {
             size,
             size,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            // Focusable only for Back interception while letting outside touches pass through and without stealing IME.
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or
+            // Non-focusable so underlying apps keep window focus, Back presses, and soft keyboard (IME).
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
@@ -192,7 +192,7 @@ object FloatingOrb {
             x = if (useDefault) defaultX else settings.orbX.coerceIn(0, (screen.widthPixels - size).coerceAtLeast(0))
             y = if (useDefault) defaultY else settings.orbY.coerceIn(0, (screen.heightPixels - size).coerceAtLeast(0))
         }
-        val orb = OverlayHost(context) { dismiss(context) }
+        val orb = OverlayHost(context, onBack = null)
         orb.open {
             val session = VoiceSession.get(context)
             val local = LocalTurn.get(context)

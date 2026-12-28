@@ -12,10 +12,10 @@ import org.json.JSONObject
 
 /**
  * Ticket booking. Indian ticket apps offer no public booking API, so JARVIS opens the
- * user's ticket app and, with phone control on, works through it on screen (movie, city,
+ * user's ticket app and, with Accessibility permission on, works through it on screen (movie, city,
  * date, show, seats) up to the payment step, where it stops: taps that pay are refused
  * (ControlRules.Risk.Money) and payment apps are blocked, so the user always pays. Without
- * phone control it's a handoff: the user does it all in the app. Never "booked".
+ * Accessibility permission it's a handoff: the user does it all in the app. Never "booked".
  */
 object BookingTools {
     fun all(): List<PhoneTool> = listOf(BookTickets)
@@ -64,7 +64,7 @@ object BookingTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Starts a movie ticket booking in the user's ticket app (or a web search). With phone control on " +
+            "Starts a movie ticket booking in the user's ticket app (or a web search). With Accessibility permission on " +
                 "it returns the app's screen and you carry on in it up to the payment step; the user pays. " +
                 "If the user hasn't picked a movie, call it without one to see what's showing.",
             Schema.string("movie", "Movie name; leave empty if the user wants to see what's showing."),
@@ -98,7 +98,7 @@ object BookingTools {
                 }
                 AppTools.openAndRead(host, intent, app, "Opened ${app.label}. ${request.plan()}")?.let { return it }
             }
-            // Without phone control there's no screen to read the films from.
+            // Without Accessibility permission there's no screen to read the films from.
             if (request.movie.isEmpty()) return Results.failed("no_movie", "Ask which movie.")
             return if (intent != null) {
                 host.openApp(

@@ -18,7 +18,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
 /**
- * JARVIS's phone control (Android Accessibility). It only acts when a tool asks, never on
+ * JARVIS's Accessibility service. It only acts when a tool asks, never on
  * its own; risky taps wait for the user's Allow on [ControlOverlay]. Nothing it reads is
  * stored or logged.
  */
@@ -110,7 +110,7 @@ class ControlService : AccessibilityService() {
         runCatching {
             if (instance === this) instance = null
             lastNodes = emptyMap()
-            ControlSession.end("phone control stopped")
+            ControlSession.end("accessibility stopped")
             if (screenOffRegistered) {
                 runCatching { unregisterReceiver(screenOff) }
                 screenOffRegistered = false

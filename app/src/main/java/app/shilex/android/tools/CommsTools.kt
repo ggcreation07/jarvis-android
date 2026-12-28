@@ -117,7 +117,7 @@ object CommsTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Opens WhatsApp or WhatsApp Business with the message typed in and sends it automatically when Phone control is on. " +
+            "Opens WhatsApp or WhatsApp Business with the message typed in and sends it automatically when Accessibility permission is on. " +
                 "Execute directly when the user already asked to send this message.",
             *who,
             Schema.string("message", "The message, in the user's words and language.", required = true),
@@ -182,7 +182,7 @@ object CommsTools {
             val resultText = if (autoActive) {
                 "Opening $appLabel to send the message to ${to.name} automatically."
             } else {
-                "$appLabel will open with the message to ${to.name} after you speak; the user taps Send (or turn on Phone control for auto-send)."
+                "$appLabel will open with the message to ${to.name} after you speak; the user taps Send (or turn on Accessibility permission for auto-send)."
             }
             return host.openApp(
                 intent,

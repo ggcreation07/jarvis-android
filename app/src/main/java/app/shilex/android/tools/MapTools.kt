@@ -38,7 +38,7 @@ object MapTools {
             val doneNote = if (hasControl) {
                 "Starting Google Maps navigation to $destination (${GoogleMapsPip.modeLabel(mode)}) and shrinking Google Maps into its small PiP window automatically after you speak."
             } else {
-                "Opening Google Maps navigation to $destination (${GoogleMapsPip.modeLabel(mode)}). Tell the user that Phone control (Accessibility) is off, so they can press Home once to put Google Maps into its small window (or turn on Phone control for automatic small-window mode)."
+                "Opening Google Maps navigation to $destination (${GoogleMapsPip.modeLabel(mode)}). Tell the user that Accessibility permission is off, so they can press Home once to put Google Maps into its small window (or turn on Accessibility permission for automatic small-window mode)."
             }
 
             return host.openApp(
@@ -67,7 +67,7 @@ object MapTools {
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
             val service = ControlService.instance
-                ?: return Results.failed("control_off", "Phone control is off. Tell the user to tap the Google Maps small window and press close.")
+                ?: return Results.failed("control_off", "Accessibility permission is off. Tell the user to tap the Google Maps small window and press close.")
             if (!service.isGoogleMapsOpen()) {
                 return Results.done("Google Maps isn't open right now.")
             }

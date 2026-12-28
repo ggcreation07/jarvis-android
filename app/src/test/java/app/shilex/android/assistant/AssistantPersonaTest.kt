@@ -20,7 +20,7 @@ class AssistantPersonaTest {
         )
         assertTrue(prompt.contains("You are FRIDAY, a female voice assistant"))
         assertTrue(prompt.contains("kar rahi hoon"))
-        assertTrue(prompt.contains("When Phone control (Accessibility) is on, FRIDAY sends"))
+        assertTrue(prompt.contains("When Accessibility permission is on, FRIDAY sends"))
         assertFalse(prompt.contains("You are JARVIS"))
     }
 
