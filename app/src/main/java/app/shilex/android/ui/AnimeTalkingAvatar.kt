@@ -353,7 +353,9 @@ fun AnimeTalkingAvatar(
         val meshPaint = remember {
             android.graphics.Paint(
                 android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG,
-            )
+            ).apply {
+                colorFilter = AnimeHdAtmosphere.createHdAndroidColorFilter()
+            }
         }
 
         if (showFullBody) {
@@ -365,6 +367,19 @@ fun AnimeTalkingAvatar(
             Canvas(Modifier.fillMaxSize()) {
                 val drawW = size.width
                 val drawH = size.height
+
+                // Soft luminous rim glow behind character hair & shoulders for seamless HD depth.
+                with(AnimeHdAtmosphere) {
+                    drawCharacterRimLight(
+                        center = Offset(drawW * 0.5f, drawH * 0.24f),
+                        radius = drawW * 0.58f,
+                        primary = primaryColor,
+                        secondary = glowPalette.secondary,
+                        clock = clock,
+                        voice = voice,
+                        strength = 0.85f,
+                    )
+                }
 
                 // Single seamless full-body anime character mesh (grounded feet, human contrapposto, ZERO stick legs!).
                 AnimeFullBodyRig.computeMeshVertices(
@@ -425,6 +440,7 @@ fun AnimeTalkingAvatar(
                                 dstTop = 0f,
                                 dstW = drawW,
                                 dstH = drawH,
+                                clock = clock,
                             )
                         }
                     }
@@ -474,6 +490,18 @@ fun AnimeTalkingAvatar(
                     topY = topY,
                     drawH = drawH,
                     alpha = rimAlpha,
+                )
+            }
+            // Subtle luminous rim glow behind portrait hair crown & shoulders.
+            with(AnimeHdAtmosphere) {
+                drawCharacterRimLight(
+                    center = Offset(sidePad + drawW * 0.5f, topY + drawH * 0.36f),
+                    radius = drawW * 0.50f,
+                    primary = primaryColor,
+                    secondary = glowPalette.secondary,
+                    clock = clock,
+                    voice = voice,
+                    strength = 0.72f,
                 )
             }
 
@@ -651,35 +679,32 @@ private fun DrawScope.drawRealisticExpressionOverlay(
     val rightEyeX = left + width * spec.rightEyeX
     val eyeSpan = abs(rightEyeX - leftEyeX).coerceAtLeast(width * 0.10f)
 
-    // 0. Delicate living iris catchlight micro-shift (enhances gaze life without covering original irises).
-    if (blink < 0.35f) {
-        val gazeShiftX = pose.eyeGazeX * eyeSpan * 0.045f
-        val gazeShiftY = pose.eyeGazeY * height * 0.008f
-        val glintAlpha = ((1f - blink / 0.35f) * 0.26f).coerceIn(0f, 0.26f)
-        val glintR = (width * 0.0068f).coerceAtLeast(1.1f * density)
-        listOf(leftEyeX, rightEyeX).forEach { ex ->
-            drawCircle(
-                color = Color.White.copy(alpha = glintAlpha),
-                radius = glintR,
-                center = Offset(ex + gazeShiftX - eyeSpan * 0.025f, eyeY + gazeShiftY - height * 0.008f),
-            )
-        }
+    // 0. Dual luminous iris catchlights bringing portrait eyes to HD sparkle.
+    with(AnimeHdAtmosphere) {
+        drawLuminousIrisCatchlights(
+            leftEyeX = leftEyeX,
+            rightEyeX = rightEyeX,
+            eyeY = eyeY,
+            eyeSpan = eyeSpan,
+            heightRef = height,
+            gazeX = pose.eyeGazeX,
+            gazeY = pose.eyeGazeY,
+            blink = blink,
+            clock = clock,
+            accentTint = spec.glowPrimary,
+        )
     }
 
-    // 1. Soft warm cheek blush ovals.
+    // 1. Soft warm cheek blush ovals with delicate sheen streaks.
     if (pose.blushAlpha > 0.01f) {
         val blushY = eyeY + height * 0.055f
-        val blushColor = Color(0xFFFF7AA8)
-        listOf(leftEyeX - eyeSpan * 0.10f, rightEyeX + eyeSpan * 0.10f).forEach { bx ->
-            val radius = eyeSpan * 0.42f
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(blushColor.copy(alpha = pose.blushAlpha), Color.Transparent),
-                    center = Offset(bx, blushY),
-                    radius = radius,
-                ),
-                radius = radius,
-                center = Offset(bx, blushY),
+        with(AnimeHdAtmosphere) {
+            drawSoftAnimeBlush(
+                leftEyeX = leftEyeX,
+                rightEyeX = rightEyeX,
+                blushY = blushY,
+                eyeSpan = eyeSpan,
+                blushAlpha = pose.blushAlpha,
             )
         }
     }

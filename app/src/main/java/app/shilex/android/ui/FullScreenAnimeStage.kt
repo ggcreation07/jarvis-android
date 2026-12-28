@@ -51,7 +51,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -67,9 +66,6 @@ import app.shilex.android.R
 import app.shilex.android.assistant.Phase
 import app.shilex.android.audio.SpeechExpressionBus
 import app.shilex.android.data.AssistantCategory
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
 
 /**
  * Full-screen immersive anime companion stage launched from the Home-button Assist overlay.
@@ -174,10 +170,14 @@ fun FullScreenAnimeStage(
             .testTag("fullscreen_anime_stage"),
     ) {
         // 1. Opaque character-matched scenic anime background with live voice-synced camera dolly parallax.
+        val bgColorFilter = remember {
+            AnimeHdAtmosphere.createHdColorFilter(contrast = 1.06f, saturation = 1.15f, brightness = 2f)
+        }
         Image(
             painter = painterResource(spec.backgroundRes),
             contentDescription = null,
             contentScale = ContentScale.Crop,
+            colorFilter = bgColorFilter,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -187,14 +187,24 @@ fun FullScreenAnimeStage(
                 },
         )
 
-        // Subtle atmospheric mood particles matching each character's world.
+        // Sweeping volumetric god-rays & rear glowing bokeh/sparkles behind the character.
         Canvas(Modifier.fillMaxSize()) {
-            drawThemeParticles(
-                theme = spec.backdropTheme,
-                primary = spec.glowPrimary,
-                secondary = spec.glowSecondary,
-                clock = particleClock,
-            )
+            with(AnimeHdAtmosphere) {
+                drawVolumetricGodRays(
+                    theme = spec.backdropTheme,
+                    primary = spec.glowPrimary,
+                    secondary = spec.glowSecondary,
+                    clock = particleClock,
+                    parallaxX = camState.bgParallaxXNorm,
+                )
+                drawDepthBokehLayer(
+                    theme = spec.backdropTheme,
+                    primary = spec.glowPrimary,
+                    secondary = spec.glowSecondary,
+                    clock = particleClock,
+                    foreground = false,
+                )
+            }
         }
 
         // Subtle dark top/bottom scrims for crisp readability of controls without dimming the character.
@@ -309,6 +319,19 @@ fun FullScreenAnimeStage(
                     stageJumpArcNorm = camState.jumpArcNorm,
                     contentDescription = "${spec.name}: $statusText",
                     modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        // Foreground out-of-focus bokeh orbs & tiny star sparkles drifting lightly in front of character for filmic depth.
+        Canvas(Modifier.fillMaxSize()) {
+            with(AnimeHdAtmosphere) {
+                drawDepthBokehLayer(
+                    theme = spec.backdropTheme,
+                    primary = spec.glowPrimary,
+                    secondary = spec.glowSecondary,
+                    clock = particleClock + 1.7f,
+                    foreground = true,
                 )
             }
         }
@@ -432,64 +455,6 @@ fun FullScreenAnimeStage(
                 TypeField(Modifier.weight(1f))
             }
             Spacer(Modifier.height(2.dp))
-        }
-    }
-}
-
-/** Lightweight atmospheric particle overlay matched to each character's world theme. */
-private fun DrawScope.drawThemeParticles(
-    theme: BackdropTheme,
-    primary: Color,
-    secondary: Color,
-    clock: Float,
-) {
-    val count = if (theme == BackdropTheme.Sakura) 14 else 12
-    for (i in 0 until count) {
-        val seed = i * 1.618034f
-        when (theme) {
-            BackdropTheme.Sakura -> {
-                val p = ((clock * (0.045f + (i % 3) * 0.014f) + seed * 0.27f) % 1f)
-                val x = ((seed * 0.37f) % 1f) * size.width + sin(clock * 1.2f + seed * 4f) * 32f
-                val y = p * size.height
-                drawOval(
-                    color = Color(0xFFFFC1DC).copy(alpha = 0.62f * (1f - p * 0.4f)),
-                    topLeft = Offset(x, y),
-                    size = Size(12f, 7f),
-                )
-            }
-            BackdropTheme.Cyber -> {
-                val p = ((clock * 0.06f + seed * 0.33f) % 1f)
-                val x = ((seed * 0.53f) % 1f) * size.width + sin(clock * 0.9f + seed) * 18f
-                val y = (1f - p) * size.height
-                val twinkle = (0.35f + 0.65f * (sin(clock * 2.4f + seed * 3f) * 0.5f + 0.5f))
-                drawCircle(
-                    color = (if (i % 2 == 0) primary else secondary).copy(alpha = 0.40f * twinkle * (1f - p)),
-                    radius = 4f + (i % 3) * 2.2f,
-                    center = Offset(x, y),
-                )
-            }
-            BackdropTheme.Fantasy -> {
-                val x = ((seed * 0.41f) % 1f) * size.width
-                val y = ((seed * 0.29f) % 0.62f) * size.height
-                val twinkle = (sin(clock * (1.8f + (i % 3) * 0.5f) + seed * 5f) * 0.5f + 0.5f)
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.55f * twinkle),
-                    radius = 2.6f + twinkle * 2.4f,
-                    center = Offset(x, y),
-                )
-            }
-            BackdropTheme.Street, BackdropTheme.Warm -> {
-                val p = ((clock * 0.032f + seed * 0.43f) % 1f)
-                val x = ((seed * 0.47f) % 1f) * size.width + cos(clock * 0.8f + seed * 2f) * 20f
-                val y = (1f - p) * size.height
-                val glow = sin(p * PI).toFloat()
-                drawCircle(
-                    color = (if (theme == BackdropTheme.Warm) Color(0xFFFFD89B) else primary)
-                        .copy(alpha = 0.30f * glow),
-                    radius = 3.5f + (i % 3) * 1.8f,
-                    center = Offset(x, y),
-                )
-            }
         }
     }
 }

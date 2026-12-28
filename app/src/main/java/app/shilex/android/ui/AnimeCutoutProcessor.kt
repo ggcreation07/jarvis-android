@@ -32,11 +32,11 @@ internal data class AnimeCutoutAssets(
  * overlays extracted directly from cropped regions to minimize CPU and memory load.
  */
 internal object AnimeCutoutProcessor {
-    private const val MAX_CUTOUT_PX = 480
-    private const val MAX_FULL_BODY_PX = 768
-    private const val MAX_TALL_FULL_BODY_PX = 1024
-    private val cache = LruCache<String, AnimeCutoutAssets>(5)
-    private val fullBodyCache = LruCache<String, ImageBitmap>(4)
+    private const val MAX_CUTOUT_PX = 768
+    private const val MAX_FULL_BODY_PX = 1024
+    private const val MAX_TALL_FULL_BODY_PX = 1376
+    private val cache = LruCache<String, AnimeCutoutAssets>(4)
+    private val fullBodyCache = LruCache<String, ImageBitmap>(3)
 
     fun getOrProcessFullBody(
         context: Context,
