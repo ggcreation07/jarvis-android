@@ -49,7 +49,10 @@ data class FullBodyRigSpec(
     val neckY: Float,
     val footBottomY: Float = 0.984f,
     val skinColor: Color = Color(0xFFF6D5C0),
-)
+    val mouthX: Float? = null,
+) {
+    val resolvedMouthX: Float get() = mouthX ?: ((leftEyeX + rightEyeX) * 0.5f)
+}
 
 /** Complete catalog entry for one selectable glowing transparent anime avatar character. */
 data class AnimeCharacterSpec(
@@ -120,6 +123,7 @@ object AnimeCharacterCatalog {
                 neckY = 0.188f,
                 footBottomY = 0.985f,
                 skinColor = Color(0xFFF5D9CE),
+                mouthX = 0.542f,
             ),
         ),
         AnimeCharacterSpec(

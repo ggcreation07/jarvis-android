@@ -238,15 +238,17 @@ fun FullScreenAnimeStage(
             val fullHeight = minOf(maxHeight * 0.96f, maxWidth * 1.72f)
             val fullWidth = fullHeight / AnimeFullBodyRig.FULL_BODY_HEIGHT_RATIO
             val footGapBottom = fullHeight * (1f - spec.fullBodyRig.footBottomY)
-            val shadowBaseBottom = (1.dp + footGapBottom).coerceAtLeast(0.dp)
+            // Character box sits at bottom=14.dp -> shoe soles rest at 14.dp + footGapBottom.
+            // A 24.dp tall oval shadow centered there starts at (14 - 12).dp + footGapBottom.
+            val shadowBaseBottom = (2.dp + footGapBottom).coerceAtLeast(0.dp)
 
-            // Ground contact oval shadow resting directly beneath the character's shoes (matching anime reference).
+            // Ground contact oval shadow resting squarely beneath both shoes (softens/shrinks slightly only on Hop).
             if (camState.shadowAlpha > 0.02f) {
                 Canvas(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = shadowBaseBottom)
-                        .size(width = fullWidth * 0.72f, height = 26.dp)
+                        .size(width = fullWidth * 0.72f, height = 24.dp)
                         .graphicsLayer {
                             translationX = fullWidth.toPx() * camState.panXNorm * 1.45f
                         },
@@ -256,8 +258,8 @@ fun FullScreenAnimeStage(
                     drawOval(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                Color.Black.copy(alpha = 0.44f * camState.shadowAlpha),
-                                Color.Black.copy(alpha = 0.16f * camState.shadowAlpha),
+                                Color.Black.copy(alpha = 0.48f * camState.shadowAlpha),
+                                Color.Black.copy(alpha = 0.18f * camState.shadowAlpha),
                                 Color.Transparent,
                             ),
                             center = Offset(size.width * 0.5f, size.height * 0.5f),
@@ -269,7 +271,7 @@ fun FullScreenAnimeStage(
                 }
             }
 
-            // Seamless illustrated full-body anime character: waist-up at rest, planted head-to-toe on zoom-out.
+            // Seamless full-body character: waist-up at rest, smoothly locked foot-to-floor when zoomed out.
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -277,12 +279,16 @@ fun FullScreenAnimeStage(
                     .width(fullWidth)
                     .height(fullHeight)
                     .graphicsLayer {
+                        val zoomFrac = ((camState.zoom - StageCameraState.MAX_ZOOM_OUT) /
+                            (StageCameraState.DEFAULT_CLOSE_UP_ZOOM - StageCameraState.MAX_ZOOM_OUT))
+                            .coerceIn(0f, 1f)
+                        val originY = spec.fullBodyRig.footBottomY * (1f - zoomFrac) + 0.08f * zoomFrac
                         scaleX = camState.zoom
                         scaleY = camState.zoom
                         translationX = size.width * camState.panXNorm * 1.45f
                         translationY = size.height * camState.characterBobYNorm
-                        rotationZ = camState.characterLeanDeg
-                        transformOrigin = TransformOrigin(0.5f, 0.08f)
+                        rotationZ = 0f
+                        transformOrigin = TransformOrigin(0.5f, originY)
                     },
                 contentAlignment = Alignment.Center,
             ) {

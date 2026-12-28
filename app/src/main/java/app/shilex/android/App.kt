@@ -18,6 +18,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Diag.start(DiagFile(filesDir))
+        app.shilex.android.assistant.LatencyTracker.init(filesDir)
         FloatingOrb.sync(this)
         runCatching {
             ContextCompat.registerReceiver(

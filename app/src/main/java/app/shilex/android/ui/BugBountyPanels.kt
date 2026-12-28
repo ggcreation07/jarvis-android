@@ -17,11 +17,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -197,6 +199,7 @@ internal fun TermuxToolsCard(
     onSelectTransport: (TermuxTransport) -> Unit,
     onSaveAndConnectSsh: (host: String, portText: String, username: String, password: String) -> Unit,
     onDisconnectSsh: () -> Unit,
+    onClearSshCredentials: () -> Unit,
     onResetSshHostKey: () -> Unit,
     onCopySshSetup: () -> Unit,
     onRequestPermission: () -> Unit,
@@ -205,7 +208,7 @@ internal fun TermuxToolsCard(
     onCopySetup: () -> Unit,
     onTestAndDiscover: () -> Unit,
     onToggleAutoRun: (Boolean) -> Unit,
-    onStartAutoChain: (String) -> Unit,
+    onStartAutoChain: (target: String, allowPortScan: Boolean) -> Unit,
     onStopAutoChain: () -> Unit,
     onClearOutputLog: () -> Unit,
     onRunHttpCheck: (String) -> Unit,
@@ -217,15 +220,23 @@ internal fun TermuxToolsCard(
     }
     var customCmd by remember { mutableStateOf("") }
     var pastedResponse by remember { mutableStateOf("") }
+    var includePortScan by remember { mutableStateOf(false) }
 
     var sshHost by remember(termuxStatus.sshConfig.host) { mutableStateOf(termuxStatus.sshConfig.host) }
     var sshPort by remember(termuxStatus.sshConfig.port) { mutableStateOf(termuxStatus.sshConfig.port.toString()) }
     var sshUsername by remember(termuxStatus.sshConfig.username) { mutableStateOf(termuxStatus.sshConfig.username) }
     var sshPassword by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
+    val isChecking = termuxStatus.connectionState is TermuxConnectionState.Checking
 
     val (connLabel, connColor) = when (val c = termuxStatus.connectionState) {
-        TermuxConnectionState.NotChecked -> "Not connected" to Muted
+        TermuxConnectionState.NotChecked -> {
+            if (termuxStatus.transportMode == TermuxTransport.SSH && termuxStatus.sshConfig.isReadyForConnect) {
+                "Saved — tap Connect" to Warning
+            } else {
+                "Not connected" to Muted
+            }
+        }
         TermuxConnectionState.TermuxNotInstalled -> "Termux missing" to MaterialTheme.colorScheme.error
         TermuxConnectionState.ServiceUnavailable -> "Old/stub Termux" to MaterialTheme.colorScheme.error
         TermuxConnectionState.PermissionRequired -> "Permission needed" to Warning
@@ -234,12 +245,12 @@ internal fun TermuxToolsCard(
         is TermuxConnectionState.Error -> "Error" to MaterialTheme.colorScheme.error
     }
 
-    Section("External Termux App & Safe Recon") {
+    Section("Termux SSH & Safe Recon") {
         Text(
             if (termuxStatus.termuxInstalled) {
-                "External Termux app detected on phone — JARVIS connects to your separate Termux app (not built inside JARVIS)."
+                "External Termux app detected on phone — connect via SSH (recommended) so JARVIS runs authorized read-only commands and reads real output."
             } else {
-                "Termux is not built inside JARVIS. Install the separate Termux app on your phone (GitHub/F-Droid), then connect here."
+                "Termux is a separate app (not built inside JARVIS). Install Termux from GitHub/F-Droid, then connect via SSH here."
             },
             style = MaterialTheme.typography.bodySmall,
             color = Muted,
@@ -367,9 +378,22 @@ internal fun TermuxToolsCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Button(
+                    enabled = !isChecking,
                     onClick = { onSaveAndConnectSsh(sshHost, sshPort, sshUsername, sshPassword) },
                     modifier = Modifier.heightIn(min = 48.dp).testTag("connect_termux_ssh_button"),
-                ) { Text("Connect SSH & Discover") }
+                ) {
+                    if (isChecking) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Connecting...")
+                    } else {
+                        Text("Connect SSH & Discover")
+                    }
+                }
                 OutlinedButton(
                     onClick = onCopySshSetup,
                     modifier = Modifier.heightIn(min = 48.dp).testTag("copy_termux_ssh_setup_button"),
@@ -391,10 +415,38 @@ internal fun TermuxToolsCard(
                         modifier = Modifier.heightIn(min = 48.dp).testTag("disconnect_termux_ssh_button"),
                     ) { Text("Disconnect") }
                 }
+                if (termuxStatus.sshConfig.hasPassword || termuxStatus.sshConfig.username.isNotBlank()) {
+                    TextButton(
+                        onClick = {
+                            sshPassword = ""
+                            onClearSshCredentials()
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("clear_ssh_credentials_button"),
+                    ) { Text("Clear Saved SSH", color = MaterialTheme.colorScheme.error) }
+                }
                 TextButton(
                     onClick = onResetSshHostKey,
                     modifier = Modifier.heightIn(min = 48.dp).testTag("reset_ssh_hostkey_button"),
                 ) { Text("Reset Host Key") }
+            }
+            if (statusMessage.isNotBlank()) {
+                val msgColor = if (
+                    statusMessage.startsWith("BLOCKED", true) ||
+                    statusMessage.contains("refused", true) ||
+                    statusMessage.contains("failed", true) ||
+                    statusMessage.contains("timed out", true) ||
+                    statusMessage.contains("Enter ", true)
+                ) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    Accent
+                }
+                Text(
+                    statusMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = msgColor,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
             }
             Column(
                 Modifier
@@ -404,12 +456,20 @@ internal fun TermuxToolsCard(
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text("Run in Termux to start SSH server:", style = MaterialTheme.typography.labelMedium)
+                Text("3-Step Termux SSH Setup:", style = MaterialTheme.typography.labelMedium)
                 Text(
-                    "pkg update && pkg install openssh -y\npasswd\nsshd\nss -tlnp | grep 8022\nwhoami",
+                    "1. Tap 'Copy SSH Setup', open Termux, paste & press Enter (installs OpenSSH, enables password login, runs passwd & starts sshd on port 8022).\n" +
+                        "2. Copy the printed Username (from 'whoami') into Username above, keep Host 127.0.0.1 & Port 8022, enter the password you set.\n" +
+                        "3. Tap 'Connect SSH & Discover', then switch ON 'Auto-Run Safe Recon' below.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Muted,
+                )
+                Text(
+                    "pkg update -y && pkg install openssh -y\npasswd\nsshd\nwhoami",
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
                     color = Muted,
+                    modifier = Modifier.padding(top = 4.dp),
                 )
             }
         } else {
@@ -521,10 +581,16 @@ internal fun TermuxToolsCard(
                 ) { Text("Stop Chain") }
             } else {
                 Button(
-                    onClick = { onStartAutoChain(target) },
+                    onClick = { onStartAutoChain(target, includePortScan) },
                     modifier = Modifier.heightIn(min = 48.dp).testTag("start_auto_chain_button"),
                 ) { Text("Run Smart Auto-Chain") }
             }
+            FilterChip(
+                selected = includePortScan,
+                onClick = { includePortScan = !includePortScan },
+                label = { Text("Include nmap -sV") },
+                modifier = Modifier.testTag("chain_include_ports_chip"),
+            )
             OutlinedButton(
                 onClick = { onRunHttpCheck(target) },
                 modifier = Modifier.heightIn(min = 48.dp).testTag("safe_http_check_button"),

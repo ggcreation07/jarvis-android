@@ -78,6 +78,17 @@ fun AutomationsScreen() {
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
+        Section("Teaching Workspace") {
+            InfoRow(
+                "B.Ed. Lesson Planner",
+                "Marathi, Hindi & English lesson plans, 22 academic sections, teaching script, Gemini image prompts & blackboard guide.",
+            ) {
+                androidx.compose.material3.Button(
+                    onClick = { app.shilex.android.bed.BedNavigator.openDashboard() },
+                    modifier = androidx.compose.ui.Modifier.height(48.dp),
+                ) { Text("Open") }
+            }
+        }
         Section("Security Workspace") {
             InfoRow(
                 "Bug Bounty Assistant",

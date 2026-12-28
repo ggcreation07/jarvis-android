@@ -60,7 +60,7 @@ class MicRecorder(
         if (running) return true
         rebindRequested = false
         val rate = LiveProtocol.INPUT_SAMPLE_RATE
-        val chunkBytes = rate / 10 * 2
+        val chunkBytes = rate / 25 * 2 // 40 ms chunks (1280 bytes) for low-latency capture
         val minBuffer = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val bufferSize = maxOf(minBuffer, chunkBytes * 4)
         val initial = openCaptureSession(duringCall, rate, bufferSize) ?: return false
@@ -264,12 +264,17 @@ class MicRecorder(
     private fun runCapturePass(session: CaptureSession, buffer: ByteArray, duringCall: Boolean) {
         val record = session.record
         var reportedError = false
+        var errorStreak = 0
+        var zeroStreak = 0
         var callChunks = 0
         var silentChunks = 0
         var windowPeak = 0
         while (running && !rebindRequested) {
             val read = record.read(buffer, 0, buffer.size)
             if (read > 0) {
+                errorStreak = 0
+                zeroStreak = 0
+                reportedError = false
                 val copy = buffer.copyOf(read)
                 if (duringCall) {
                     val peak = pcmLevel(copy)
@@ -293,9 +298,26 @@ class MicRecorder(
                     }
                 }
                 onChunk(copy)
-            } else if (read < 0 && !reportedError) {
-                reportedError = true
-                Diag.w("mic: read error $read")
+            } else if (read < 0) {
+                errorStreak++
+                if (!reportedError) {
+                    reportedError = true
+                    Diag.w("mic: read error $read")
+                }
+                if (errorStreak >= MAX_READ_ERROR_STREAK) {
+                    Diag.w("mic: $errorStreak consecutive read errors, rebinding AudioRecord")
+                    rebindRequested = true
+                    break
+                }
+                Thread.sleep(20)
+            } else {
+                zeroStreak++
+                if (zeroStreak >= MAX_ZERO_READ_STREAK) {
+                    Diag.w("mic: stalled with $zeroStreak empty reads, rebinding AudioRecord")
+                    rebindRequested = true
+                    break
+                }
+                Thread.sleep(10)
             }
         }
     }
@@ -372,6 +394,8 @@ class MicRecorder(
 
         private const val REBIND_SETTLE_MS = 120L
         private const val REBIND_RETRY_MS = 250L
+        private const val MAX_READ_ERROR_STREAK = 5
+        private const val MAX_ZERO_READ_STREAK = 20
 
         internal fun audioSourceLabel(source: Int): String = when (source) {
             MediaRecorder.AudioSource.DEFAULT -> "DEFAULT"

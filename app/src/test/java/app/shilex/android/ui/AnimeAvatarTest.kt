@@ -797,11 +797,63 @@ class AnimeAvatarTest {
                     )
                 }
             }
-            // Bottom row shoes stay grounded during Calm.
+            // Bottom row shoes stay grounded during Calm AND at least one shoe stays planted during Groove/Walk.
             val calmBottomY = meshB[(AnimeFullBodyRig.MESH_ROWS * cols + AnimeFullBodyRig.MESH_COLS / 2) * 2 + 1]
             assertEquals("${spec.id} shoes must remain planted in Calm", dstH, calmBottomY, 0.5f)
+            val leftShoeY = meshA[(AnimeFullBodyRig.MESH_ROWS * cols + 3) * 2 + 1]
+            val rightShoeY = meshA[(AnimeFullBodyRig.MESH_ROWS * cols + AnimeFullBodyRig.MESH_COLS - 3) * 2 + 1]
+            assertTrue(
+                "${spec.id} weight-bearing shoe must remain planted on floor during Walk ($leftShoeY, $rightShoeY)",
+                kotlin.math.abs(leftShoeY - dstH) <= 1.0f || kotlin.math.abs(rightShoeY - dstH) <= 1.0f,
+            )
+
+            // Verify computeHeadTransform matches mesh head transform mathematically (zero eyes/mouth drift!).
+            val headTx = AnimeFullBodyRig.computeHeadTransform(
+                dstLeft = 0f,
+                dstTop = 0f,
+                dstW = dstW,
+                dstH = dstH,
+                density = 2f,
+                spec = spec,
+                pose = stridePose,
+                motionStyle = StageMotionStyle.Groove,
+                actionPhase = 1.2f,
+                actionIntensity = 1f,
+            )
+            AnimeFullBodyRig.computeMeshVertices(
+                outVerts = meshA,
+                dstLeft = 0f,
+                dstTop = 0f,
+                dstW = dstW,
+                dstH = dstH,
+                density = 2f,
+                spec = spec,
+                pose = stridePose,
+                motionStyle = StageMotionStyle.Groove,
+                actionPhase = 1.2f,
+                actionIntensity = 1f,
+            )
+            // Sample a mesh vertex strictly inside the rigid skull face box (`col=8`).
+            val faceRow = (spec.fullBodyRig.eyeY * AnimeFullBodyRig.MESH_ROWS).toInt().coerceIn(2, 6)
+            val fU = 8f / AnimeFullBodyRig.MESH_COLS
+            val fV = faceRow.toFloat() / AnimeFullBodyRig.MESH_ROWS
+            val baseX = dstW * fU
+            val baseY = dstH * fV
+            val rad = Math.toRadians(headTx.tiltDegrees.toDouble())
+            val cosR = kotlin.math.cos(rad).toFloat()
+            val sinR = kotlin.math.sin(rad).toFloat()
+            val dx = baseX - headTx.pivotX
+            val dy = baseY - headTx.pivotY
+            val expFaceX = dx * cosR - dy * sinR + headTx.pivotX + headTx.offsetX
+            val expFaceY = dx * sinR + dy * cosR + headTx.pivotY + headTx.offsetY
+            val actFaceX = meshA[(faceRow * cols + 8) * 2]
+            val actFaceY = meshA[(faceRow * cols + 8) * 2 + 1]
+            assertEquals("${spec.id} face X must stay bit-locked to HeadFrameTransform", expFaceX, actFaceX, 0.05f)
+            assertEquals("${spec.id} face Y must stay bit-locked to HeadFrameTransform", expFaceY, actFaceY, 0.05f)
         }
         assertEquals("Expected all 12 distinct full-body illustrations", 12, uniqueFullBodies.size)
+        assertEquals("Outer Box must not float during Walk", 0f, walking.characterBobYNorm, 0.001f)
+        assertEquals("Outer Box must not pendulum-tilt during Walk", 0f, walking.characterLeanDeg, 0.001f)
 
         // Verify Jarvis system prompt informs the voice assistant about its live full-body anime avatar.
         val systemPrompt = app.shilex.android.assistant.Instructions.build(

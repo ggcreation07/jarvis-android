@@ -100,4 +100,32 @@ class NetworkQualityAndCueTest {
         assertNotNull(secondBatch)
         assertEquals(chunk200ms.size, secondBatch!!.pcm.size)
     }
+
+    @Test
+    fun switchTrackerDistinguishesRealHandoverFromFlapsAndSecondaryDrops() {
+        val tracker = NetworkSwitchTracker(initialNetworkId = null)
+        // First observed network is initial baseline, not a handover.
+        assertFalse(tracker.onAvailable("wifi-1"))
+        // Repeated capability updates on same active network never trigger reconnect.
+        assertFalse(tracker.onCapabilitiesChanged("wifi-1"))
+        // Dropping an unrelated secondary network is ignored.
+        assertFalse(tracker.onLost("cell-old"))
+        // Switching to a genuinely different default transport triggers handover reconnect.
+        assertTrue(tracker.onAvailable("cell-5g"))
+        // Losing the old Wi-Fi after handover is ignored.
+        assertFalse(tracker.onLost("wifi-1"))
+        // Losing the active network notifies the caller.
+        assertTrue(tracker.onLost("cell-5g"))
+        // Re-acquiring after loss sets baseline cleanly without double-switching.
+        assertFalse(tracker.onAvailable("wifi-2"))
+    }
+
+    @Test
+    fun retryResetOnlyHappensAfterStableSession() {
+        assertFalse(app.shilex.android.assistant.VoiceSession.shouldResetRetries(0L))
+        assertFalse(app.shilex.android.assistant.VoiceSession.shouldResetRetries(2_000L))
+        assertFalse(app.shilex.android.assistant.VoiceSession.shouldResetRetries(7_999L))
+        assertTrue(app.shilex.android.assistant.VoiceSession.shouldResetRetries(8_000L))
+        assertTrue(app.shilex.android.assistant.VoiceSession.shouldResetRetries(60_000L))
+    }
 }

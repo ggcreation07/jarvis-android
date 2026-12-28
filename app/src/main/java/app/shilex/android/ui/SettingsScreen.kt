@@ -42,9 +42,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import app.shilex.android.assistant.LatencyTracker
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -608,6 +610,16 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
                         }
                     }
 
+                    SettingsExpandableRow(
+                        title = "Voice Latency Benchmark",
+                        subtitle = "Real-device timings, P50/P90/P95 & breakdowns",
+                        testTag = "folder_voice_latency",
+                        accentColor = accentColor,
+                        dividerColor = dividerColor,
+                        showTopDivider = true,
+                    ) {
+                        VoiceLatencyBenchmarkContent()
+                    }
                     if (Store.ADS) {
                         SettingsExpandableRow(
                             title = "Ads & Pass",
@@ -1249,3 +1261,62 @@ private fun engineText(engine: String?) = when (engine) {
 
 private fun versionName(context: Context): String =
     runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?"
+
+@Composable
+private fun VoiceLatencyBenchmarkContent() {
+    var reportText by remember { mutableStateOf(LatencyTracker.generateAggregateReport()) }
+    val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
+    val context = LocalContext.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        val isWaiting = reportText.startsWith("Waiting for real-device data")
+        if (isWaiting) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                    .padding(16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Waiting for real-device data\n\n(Speak to Jarvis to record real-device latency metrics)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+            }
+        } else {
+            Text(
+                text = reportText,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                    .padding(12.dp),
+            )
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { reportText = LatencyTracker.generateAggregateReport() },
+                modifier = Modifier.testTag("refresh_latency_button"),
+            ) {
+                Text("Refresh")
+            }
+            OutlinedButton(
+                onClick = {
+                    clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(reportText))
+                    android.widget.Toast.makeText(context, "Latency report copied!", android.widget.Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier.testTag("copy_latency_button"),
+            ) {
+                Text("Copy Report")
+            }
+        }
+    }
+}

@@ -365,12 +365,8 @@ fun AnimeTalkingAvatar(
             Canvas(Modifier.fillMaxSize()) {
                 val drawW = size.width
                 val drawH = size.height
-                val neckPivot = Offset(
-                    x = drawW * ((fbRig.leftEyeX + fbRig.rightEyeX) * 0.5f),
-                    y = drawH * fbRig.neckY,
-                )
 
-                // Single seamless full-body anime character mesh (ZERO seams, ZERO stick legs!).
+                // Single seamless full-body anime character mesh (grounded feet, human contrapposto, ZERO stick legs!).
                 AnimeFullBodyRig.computeMeshVertices(
                     outVerts = fbVerts,
                     dstLeft = 0f,
@@ -398,9 +394,25 @@ fun AnimeTalkingAvatar(
                     )
                 }
 
-                // Pixel-locked facial sparkle, blush, natural blink & live voice-synced talking mouth.
-                translate(left = pose.headShiftX * 0.62f * density, top = pose.headNodY * 0.58f * density) {
-                    rotate(degrees = pose.headTiltDegrees * 0.85f, pivot = neckPivot) {
+                // Exact SAME rigid skull transform as the bitmap mesh -> 0.0 px drift between head, eyes & mouth!
+                val headTx = AnimeFullBodyRig.computeHeadTransform(
+                    dstLeft = 0f,
+                    dstTop = 0f,
+                    dstW = drawW,
+                    dstH = drawH,
+                    density = density,
+                    spec = spec,
+                    pose = pose,
+                    motionStyle = stageMotionStyle,
+                    actionPhase = stageWalkPhase,
+                    actionIntensity = stageActionIntensity,
+                    jumpArcNorm = stageJumpArcNorm,
+                )
+                translate(left = headTx.offsetX, top = headTx.offsetY) {
+                    rotate(
+                        degrees = headTx.tiltDegrees,
+                        pivot = Offset(headTx.pivotX, headTx.pivotY),
+                    ) {
                         with(AnimeFullBodyRig) {
                             drawFullBodyExpressionOverlay(
                                 spec = spec,

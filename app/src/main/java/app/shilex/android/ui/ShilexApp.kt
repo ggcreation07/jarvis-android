@@ -169,6 +169,7 @@ private fun Content(
     val context = LocalContext.current
     val updateState by UpdateCoordinator.state.collectAsStateWithLifecycle()
     val bugBountyOpen by app.shilex.android.bugbounty.BugBountyNavigator.dashboardOpen.collectAsStateWithLifecycle()
+    val bedOpen by app.shilex.android.bed.BedNavigator.dashboardOpen.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) {
         UpdateCoordinator.autoCheckOnOpen(context)
     }
@@ -300,6 +301,9 @@ private fun Content(
         )
         if (bugBountyOpen) {
             BugBountyScreen(onBack = { app.shilex.android.bugbounty.BugBountyNavigator.closeDashboard() })
+        }
+        if (bedOpen) {
+            BedLessonPlannerScreen(onBack = { app.shilex.android.bed.BedNavigator.closeDashboard() })
         }
     }
 }

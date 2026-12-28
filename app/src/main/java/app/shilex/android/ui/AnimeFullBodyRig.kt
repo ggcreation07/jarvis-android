@@ -15,17 +15,16 @@ import kotlin.math.max
 import kotlin.math.sin
 
 /**
- * Pure JVM-testable continuous skeletal mesh deformer & organic facial expression renderer for
- * seamless `9:16` full-body anime illustrations (`768 × 1376`).
+ * Pure JVM-testable continuous human biomechanical mesh deformer & pixel-locked facial overlay
+ * renderer for seamless `9:16` full-body anime illustrations (`768 × 1376`).
  *
- * Replaces detached geometric stick legs with ONE intact illustrated character deformed smoothly
- * via `drawBitmapMesh`:
- * - Rigid face/head rotation & nod pivoted cleanly at the neck (`C¹` smoothstep, zero face warping)
- * - Outer hair sway following head inertia & gentle breeze
- * - Ribcage breathing expansion & subtle independent shoulder lift
- * - Human contrapposto hip/spine weight shift & relaxed opposing arm swing
- * - Planted grounded shoes on the stage floor during calm/poise/groove, with gentle knee-flex & heel
- *   lift while pacing/grooving so every movement reads organic and natural (never robotic).
+ * Key guarantees:
+ * 1. **Zero head/eye/mouth drift**: Both [computeMeshVertices] and [drawFullBodyExpressionOverlay]
+ *    consume the exact same [HeadFrameTransform] computed by [computeHeadTransform], so eyes,
+ *    blink lids, blush, and talking mouth stay mathematically glued to the skull (`0.0 px` drift).
+ * 2. **Grounded, natural human physics (never floating)**: Weight-bearing feet stay planted on the
+ *    floor (`dy = 0` at `v == footBottomY`) while pelvis, ribcage, shoulders, arms, knees, and
+ *    head articulate with contrapposto S-curve posture and multi-beat organic choreography.
  */
 internal object AnimeFullBodyRig {
     /** Exact native `height / width` ratio of the generated `768×1376` full-body illustrations. */
@@ -36,48 +35,251 @@ internal object AnimeFullBodyRig {
     const val VERTEX_COUNT = (MESH_COLS + 1) * (MESH_ROWS + 1)
     const val FLOAT_ARRAY_SIZE = VERTEX_COUNT * 2
 
+    /** Exact rigid skull transform shared by BOTH mesh vertices and facial overlay rendering. */
+    internal data class HeadFrameTransform(
+        val offsetX: Float,
+        val offsetY: Float,
+        val pivotX: Float,
+        val pivotY: Float,
+        val tiltDegrees: Float,
+    )
+
+    /** Grounded skeletal frame parameters shared between [computeHeadTransform] and [computeMeshVertices]. */
+    private data class BiomechFrame(
+        val centerX: Float,
+        val neckPivotY: Float,
+        val footYNorm: Float,
+        val headShiftX: Float,
+        val headNodY: Float,
+        val headTiltDeg: Float,
+        val cosH: Float,
+        val sinH: Float,
+        val breathScale: Float,
+        val breathShiftY: Float,
+        val hipSwayX: Float,
+        val torsoCounterX: Float,
+        val upperBodyTiltOffsetX: Float,
+        val kneeFlexDip: Float,
+        val armSwingAmp: Float,
+        val armDropSwingAmp: Float,
+        val footLiftAmp: Float,
+        val shoulderRollLeft: Float,
+        val shoulderRollRight: Float,
+        val stepPhase: Float,
+        val sinG: Float,
+        val cosG: Float,
+        val phraseMix: Float,
+    )
+
+    private fun computeBiomechFrame(
+        dstLeft: Float,
+        dstTop: Float,
+        dstW: Float,
+        dstH: Float,
+        density: Float,
+        spec: AnimeCharacterSpec,
+        pose: AnimeMotionEngine.Pose,
+        motionStyle: StageMotionStyle,
+        actionPhase: Float,
+        actionIntensity: Float,
+        jumpArcNorm: Float,
+    ): BiomechFrame {
+        val rig = spec.fullBodyRig
+        val active = actionIntensity.coerceIn(0f, 1f)
+        val centerX = dstLeft + dstW * ((rig.leftEyeX + rig.rightEyeX) * 0.5f)
+        val neckPivotY = dstTop + dstH * rig.neckY
+        val footYNorm = rig.footBottomY.coerceIn(0.92f, 0.995f)
+
+        val sinG = sin(actionPhase)
+        val cosG = cos(actionPhase)
+        // Multi-beat phrase morphing (0..1) so dancing/moving never loops in one stiff static pose!
+        val phraseSlow = sin(actionPhase * 0.27f) * 0.5f + 0.5f
+        val phraseAlt = cos(actionPhase * 0.19f + 0.9f) * 0.5f + 0.5f
+        val slowShift = sin(actionPhase * 0.37f) * 0.62f + cos(actionPhase * 0.23f) * 0.38f
+
+        // Real human contrapposto hip sway (pelvis leads weight transfer between planted feet).
+        val hipSwayX = when (motionStyle) {
+            StageMotionStyle.Groove -> dstW * (0.042f + 0.024f * phraseSlow) * active * sinG
+            StageMotionStyle.Walk -> dstW * 0.032f * active * sinG
+            StageMotionStyle.Hop -> dstW * 0.018f * active * sinG
+            StageMotionStyle.Poise -> dstW * 0.022f * max(active, 0.35f) * slowShift
+            StageMotionStyle.Calm -> dstW * 0.010f * slowShift
+        }
+        // Upper torso counter-sways in an organic S-curve rather than tipping rigidly sideways.
+        val torsoCounterX = -hipSwayX * when (motionStyle) {
+            StageMotionStyle.Groove -> 0.52f + 0.18f * phraseAlt
+            StageMotionStyle.Walk -> 0.45f
+            else -> 0.40f
+        }
+        // Extra subtle shoulder-level groove lean that pivots cleanly from the hips (never the head!).
+        val upperBodyTiltOffsetX = when (motionStyle) {
+            StageMotionStyle.Groove -> dstW * 0.020f * active * (sin(actionPhase + 0.6f) * phraseAlt - sinG * (1f - phraseAlt) * 0.5f)
+            StageMotionStyle.Walk -> dstW * 0.008f * active * cosG
+            StageMotionStyle.Poise -> dstW * 0.010f * max(active, 0.3f) * sin(actionPhase * 0.41f)
+            else -> 0f
+        }
+
+        // Grounded knee-flex dip (torso/hips lower slightly on beat while planted shoes stay at dy = 0!).
+        val doubleBeat = 0.5f + 0.5f * cos(actionPhase * 2f)
+        val kneeFlexDip = when (motionStyle) {
+            StageMotionStyle.Groove -> dstH * (0.016f + 0.010f * phraseSlow) * active * doubleBeat
+            StageMotionStyle.Walk -> dstH * 0.012f * active * abs(sinG)
+            StageMotionStyle.Hop -> dstH * 0.018f * active * max(0f, -sinG)
+            StageMotionStyle.Poise -> dstH * 0.004f * max(active, 0.25f) * (0.5f + 0.5f * cosG)
+            StageMotionStyle.Calm -> dstH * 0.0018f * (0.5f + 0.5f * cos(actionPhase * 0.45f))
+        }
+
+        // Expressive opposing shoulder rolls (left rises while right settles, changing with phrase).
+        val rollMag = when (motionStyle) {
+            StageMotionStyle.Groove -> dstH * (0.010f + 0.008f * phraseAlt) * active
+            StageMotionStyle.Walk -> dstH * 0.006f * active
+            StageMotionStyle.Hop -> dstH * 0.007f * active
+            StageMotionStyle.Poise -> dstH * 0.004f * max(active, 0.3f)
+            StageMotionStyle.Calm -> dstH * 0.0015f
+        }
+        val shoulderRollLeft = rollMag * sin(actionPhase + 0.4f)
+        val shoulderRollRight = -rollMag * sin(actionPhase + 0.4f)
+
+        // Articulated opposing arm & forearm sway swinging smoothly downward from the shoulder sockets.
+        val armSwingAmp = when (motionStyle) {
+            StageMotionStyle.Groove -> dstW * (0.048f + 0.022f * phraseAlt) * active
+            StageMotionStyle.Walk -> dstW * 0.056f * active
+            StageMotionStyle.Hop -> dstW * 0.038f * active
+            StageMotionStyle.Poise -> dstW * 0.018f * max(active, 0.3f)
+            StageMotionStyle.Calm -> dstW * 0.005f
+        }
+        val armDropSwingAmp = when (motionStyle) {
+            StageMotionStyle.Groove -> dstH * (0.014f + 0.008f * phraseSlow) * active
+            StageMotionStyle.Walk -> dstH * 0.009f * active
+            StageMotionStyle.Hop -> dstH * 0.012f * active
+            else -> 0f
+        }
+
+        // Alternating heel/foot lift while the opposite weight-bearing shoe stays flat on the floor!
+        val footLiftAmp = when (motionStyle) {
+            StageMotionStyle.Walk -> dstH * 0.026f * active
+            StageMotionStyle.Groove -> dstH * (0.012f + 0.008f * phraseSlow) * active
+            StageMotionStyle.Hop -> dstH * jumpArcNorm.coerceIn(0f, 0.14f) * 0.30f
+            else -> 0f
+        }
+
+        // Expressive human head counter-stabilization & lively groove tilt.
+        val grooveHeadTilt = when (motionStyle) {
+            StageMotionStyle.Groove -> 3.6f * active * sin(actionPhase * 0.5f + 0.3f)
+            StageMotionStyle.Walk -> 1.4f * active * sinG
+            StageMotionStyle.Poise -> 1.6f * max(active, 0.25f) * slowShift
+            else -> 0f
+        }
+        val headTiltDeg = (pose.headTiltDegrees * 0.78f + grooveHeadTilt).coerceIn(-9.5f, 9.5f)
+        val headRad = Math.toRadians(headTiltDeg.toDouble())
+        val cosH = cos(headRad).toFloat()
+        val sinH = sin(headRad).toFloat()
+        val headShiftX = pose.headShiftX * 0.45f * density
+        val headNodY = pose.headNodY * 0.45f * density
+
+        val breathScale = (pose.torsoBreathScale * 0.996f + 0.004f).coerceIn(0.985f, 1.03f)
+        val breathShiftY = pose.torsoShiftY * 0.45f * density
+
+        return BiomechFrame(
+            centerX = centerX,
+            neckPivotY = neckPivotY,
+            footYNorm = footYNorm,
+            headShiftX = headShiftX,
+            headNodY = headNodY,
+            headTiltDeg = headTiltDeg,
+            cosH = cosH,
+            sinH = sinH,
+            breathScale = breathScale,
+            breathShiftY = breathShiftY,
+            hipSwayX = hipSwayX,
+            torsoCounterX = torsoCounterX,
+            upperBodyTiltOffsetX = upperBodyTiltOffsetX,
+            kneeFlexDip = kneeFlexDip,
+            armSwingAmp = armSwingAmp,
+            armDropSwingAmp = armDropSwingAmp,
+            footLiftAmp = footLiftAmp,
+            shoulderRollLeft = shoulderRollLeft,
+            shoulderRollRight = shoulderRollRight,
+            stepPhase = actionPhase,
+            sinG = sinG,
+            cosG = cosG,
+            phraseMix = phraseSlow,
+        )
+    }
+
+    /**
+     * Exact rigid skull transformation applied identically to BOTH the bitmap mesh head vertices
+     * AND the facial expression overlay so eyes/blink/blush/mouth can NEVER drift apart.
+     */
+    fun computeHeadTransform(
+        dstLeft: Float,
+        dstTop: Float,
+        dstW: Float,
+        dstH: Float,
+        density: Float,
+        spec: AnimeCharacterSpec,
+        pose: AnimeMotionEngine.Pose,
+        motionStyle: StageMotionStyle,
+        actionPhase: Float,
+        actionIntensity: Float,
+        jumpArcNorm: Float = 0f,
+    ): HeadFrameTransform {
+        val f = computeBiomechFrame(
+            dstLeft, dstTop, dstW, dstH, density, spec, pose, motionStyle, actionPhase, actionIntensity, jumpArcNorm,
+        )
+        val bodyHeadOffsetX = f.torsoCounterX * 0.72f + f.upperBodyTiltOffsetX * 0.95f
+        val bodyHeadOffsetY = f.kneeFlexDip * 0.92f
+        return HeadFrameTransform(
+            offsetX = bodyHeadOffsetX + f.headShiftX,
+            offsetY = bodyHeadOffsetY + f.headNodY,
+            pivotX = f.centerX,
+            pivotY = f.neckPivotY,
+            tiltDegrees = f.headTiltDeg,
+        )
+    }
+
     /** Rigid head influence weight (`1f` across face/eyes/mouth/crown -> `0f` cleanly across torso). */
     fun headWeight(v: Float, rig: FullBodyRigSpec): Float {
-        val rigidEnd = (rig.mouthY + 0.008f).coerceIn(0.14f, 0.24f)
-        val blendEnd = (rig.neckY + 0.042f).coerceIn(rigidEnd + 0.032f, 0.30f)
+        val rigidEnd = (rig.mouthY + 0.010f).coerceIn(0.14f, 0.25f)
+        val blendEnd = (rig.neckY + 0.044f).coerceIn(rigidEnd + 0.032f, 0.30f)
         if (v <= rigidEnd) return 1f
         if (v >= blendEnd) return 0f
         return 1f - smoothstep(((v - rigidEnd) / (blendEnd - rigidEnd)).coerceIn(0f, 1f))
     }
 
-    /** Outer hair follow-through weight (`0f` strictly across face/eyes/mouth/neck). */
+    /** Outer hair follow-through weight (`0f` strictly across entire face/eyes/mouth/neck box). */
     fun hairWeight(u: Float, v: Float, spec: AnimeCharacterSpec): Float {
         val rig = spec.fullBodyRig
-        if (u in 0.39f..0.61f && v in (rig.eyeY - 0.035f)..(rig.neckY + 0.01f)) return 0f
+        if (u in 0.35f..0.67f && v in (rig.eyeY - 0.048f)..(rig.neckY + 0.015f)) return 0f
         return when (spec.hairLayout) {
             HairLayout.UpperHairTufts -> {
-                val endY = (rig.eyeY - 0.022f).coerceIn(0.08f, 0.16f)
+                val endY = (rig.eyeY - 0.025f).coerceIn(0.08f, 0.16f)
                 if (v >= endY) return 0f
                 smoothstep(((endY - v) / (endY - 0.02f).coerceAtLeast(0.04f)).coerceIn(0f, 1f))
             }
             HairLayout.CyberLeftFlow -> {
-                if (u >= 0.42f || v <= 0.05f || v >= 0.42f) return 0f
-                val x = smoothstep(((0.42f - u) / 0.24f).coerceIn(0f, 1f))
+                if (u >= 0.40f || v <= 0.05f || v >= 0.44f) return 0f
+                val x = smoothstep(((0.40f - u) / 0.24f).coerceIn(0f, 1f))
                 val y = smoothstep(((v - 0.05f) / 0.10f).coerceIn(0f, 1f)) *
-                    (1f - smoothstep(((v - 0.28f) / 0.14f).coerceIn(0f, 1f)))
+                    (1f - smoothstep(((v - 0.28f) / 0.16f).coerceIn(0f, 1f)))
                 (x * y).coerceIn(0f, 1f)
             }
             HairLayout.SymmetricLongHair -> {
-                if (v <= 0.06f || v >= 0.38f) return 0f
+                if (v <= 0.06f || v >= 0.40f) return 0f
                 val side = when {
-                    u < 0.38f -> smoothstep(((0.38f - u) / 0.18f).coerceIn(0f, 1f))
-                    u > 0.62f -> smoothstep(((u - 0.62f) / 0.18f).coerceIn(0f, 1f))
+                    u < 0.36f -> smoothstep(((0.36f - u) / 0.18f).coerceIn(0f, 1f))
+                    u > 0.64f -> smoothstep(((u - 0.64f) / 0.18f).coerceIn(0f, 1f))
                     else -> 0f
                 }
                 if (side <= 0f) return 0f
                 val y = smoothstep(((v - 0.06f) / 0.09f).coerceIn(0f, 1f)) *
-                    (1f - smoothstep(((v - 0.27f) / 0.11f).coerceIn(0f, 1f)))
+                    (1f - smoothstep(((v - 0.29f) / 0.11f).coerceIn(0f, 1f)))
                 (side * y).coerceIn(0f, 1f)
             }
         }
     }
 
-    /** Computes continuous full-body deformed mesh vertex positions inside `(dstLeft, dstTop, dstW, dstH)`. */
+    /** Computes continuous grounded full-body deformed mesh vertex positions inside `(dstLeft, dstTop, dstW, dstH)`. */
     fun computeMeshVertices(
         outVerts: FloatArray,
         dstLeft: Float,
@@ -94,54 +296,13 @@ internal object AnimeFullBodyRig {
     ) {
         val rig = spec.fullBodyRig
         val active = actionIntensity.coerceIn(0f, 1f)
-        val centerX = dstLeft + dstW * ((rig.leftEyeX + rig.rightEyeX) * 0.5f)
-        val neckPivotY = dstTop + dstH * rig.neckY
-        val footYNorm = rig.footBottomY.coerceIn(0.92f, 0.995f)
-
-        val headRad = Math.toRadians((pose.headTiltDegrees * 0.85f).toDouble())
-        val cosH = cos(headRad).toFloat()
-        val sinH = sin(headRad).toFloat()
-        val headShiftX = pose.headShiftX * 0.62f * density
-        val headNodY = pose.headNodY * 0.58f * density
-
-        val breathScale = (pose.torsoBreathScale * 0.996f + 0.004f).coerceIn(0.985f, 1.03f)
-        val breathShiftY = pose.torsoShiftY * 0.55f * density
-
-        // Organic human motion amplitudes tailored to dynamic style — smooth, grounded, zero robot bounce.
-        val sinG = sin(actionPhase)
-        val cosG = cos(actionPhase)
-        val slowShift = sin(actionPhase * 0.43f) * 0.68f + cos(actionPhase * 0.27f) * 0.32f
-
-        val hipSwayX = when (motionStyle) {
-            StageMotionStyle.Groove -> dstW * 0.032f * active * sinG
-            StageMotionStyle.Walk -> dstW * 0.020f * active * sinG
-            StageMotionStyle.Hop -> dstW * 0.012f * active * sinG
-            StageMotionStyle.Poise -> dstW * 0.014f * max(active, 0.25f) * slowShift
-            StageMotionStyle.Calm -> dstW * 0.006f * slowShift
-        }
-        val torsoCounterX = -hipSwayX * 0.42f
-
-        // Gentle vertical knee-flex dip on every step/groove beat (keeps shoes grounded!).
-        val kneeFlexDip = when (motionStyle) {
-            StageMotionStyle.Groove -> dstH * 0.010f * active * abs(sinG)
-            StageMotionStyle.Walk -> dstH * 0.007f * active * abs(sinG)
-            StageMotionStyle.Hop -> dstH * 0.012f * active * max(0f, -sinG)
-            StageMotionStyle.Poise -> dstH * 0.0025f * max(active, 0.2f) * (0.5f + 0.5f * cosG)
-            StageMotionStyle.Calm -> 0f
-        }
-        val armSwingAmp = when (motionStyle) {
-            StageMotionStyle.Groove -> dstW * 0.026f * active
-            StageMotionStyle.Walk -> dstW * 0.034f * active
-            StageMotionStyle.Hop -> dstW * 0.018f * active
-            StageMotionStyle.Poise -> dstW * 0.009f * max(active, 0.2f)
-            StageMotionStyle.Calm -> dstW * 0.003f
-        }
-        val footLiftAmp = when (motionStyle) {
-            StageMotionStyle.Walk -> dstH * 0.016f * active
-            StageMotionStyle.Groove -> dstH * 0.009f * active
-            StageMotionStyle.Hop -> dstH * jumpArcNorm.coerceIn(0f, 0.14f) * 0.35f
-            else -> 0f
-        }
+        val f = computeBiomechFrame(
+            dstLeft, dstTop, dstW, dstH, density, spec, pose, motionStyle, actionPhase, actionIntensity, jumpArcNorm,
+        )
+        val headBodyX = f.torsoCounterX * 0.72f + f.upperBodyTiltOffsetX * 0.95f
+        val headBodyY = f.kneeFlexDip * 0.92f
+        val headPivotY = f.neckPivotY + headBodyY
+        val headPivotX = f.centerX + headBodyX
 
         var idx = 0
         for (row in 0..MESH_ROWS) {
@@ -150,79 +311,87 @@ internal object AnimeFullBodyRig {
             val wH = headWeight(v, rig)
             val wT = 1f - wH
 
-            // Smooth vertical weights for pelvis/hips, knees, upper torso, and arms.
-            val wHip = smoothBell(v, center = 0.50f, halfSpan = 0.25f)
-            val wUpperTorso = smoothBell(v, center = 0.31f, halfSpan = 0.16f)
-            val wKneeBend = smoothBell(v, center = 0.72f, halfSpan = 0.18f)
-            // Ground lock: goes smoothly to 0f at shoe soles so feet stay firmly planted in Calm/Poise/Groove.
-            val aboveFeet = 1f - smoothstep(((v - (footYNorm - 0.14f)) / 0.14f).coerceIn(0f, 1f))
-            val bodyDropFactor = smoothstep(((footYNorm - v) / (footYNorm - 0.22f)).coerceIn(0f, 1f))
-            val armDepth = smoothstep(((v - 0.25f) / 0.14f).coerceIn(0f, 1f)) *
-                (1f - smoothstep(((v - 0.50f) / 0.12f).coerceIn(0f, 1f)))
+            // Smooth vertical biomechanical weights (pelvis, upper torso, spine bend, knee bend, arms).
+            val wHip = smoothBell(v, center = 0.50f, halfSpan = 0.26f)
+            val wUpperTorso = smoothBell(v, center = 0.30f, halfSpan = 0.16f)
+            val wSpineTilt = smoothstep(((0.56f - v) / 0.36f).coerceIn(0f, 1f))
+            val wKneeBend = smoothBell(v, center = 0.72f, halfSpan = 0.19f)
+
+            // Ground lock: goes smoothly to 0f at shoe soles so weight-bearing shoes stay glued to the floor!
+            val aboveFeet = 1f - smoothstep(((v - (f.footYNorm - 0.14f)) / 0.14f).coerceIn(0f, 1f))
+            val bodyDropFactor = smoothstep(((f.footYNorm - v) / (f.footYNorm - 0.22f)).coerceIn(0f, 1f))
+
+            // Arm depth grows smoothly from shoulder socket (0.24) down to fingertips (0.56).
+            val armPendulum = smoothstep(((v - 0.24f) / 0.26f).coerceIn(0f, 1f)) *
+                (1f - smoothstep(((v - 0.52f) / 0.11f).coerceIn(0f, 1f)))
 
             for (col in 0..MESH_COLS) {
                 val u = col.toFloat() / MESH_COLS
                 val baseX = dstLeft + dstW * u
 
-                // 1. Torso breathing anchored cleanly around waist center.
-                var tx = centerX + (baseX - centerX) * (1f + (breathScale - 1f) * wUpperTorso)
-                var ty = baseY + breathShiftY * wUpperTorso + kneeFlexDip * bodyDropFactor
+                // 1. Torso breathing & grounded knee-flex dip (zero upward levitation!).
+                var tx = f.centerX + (baseX - f.centerX) * (1f + (f.breathScale - 1f) * wUpperTorso)
+                var ty = baseY + f.breathShiftY * wUpperTorso + f.kneeFlexDip * bodyDropFactor
 
-                // 2. Natural contrapposto pelvis & upper-torso counter-shift.
-                tx += hipSwayX * wHip * aboveFeet + torsoCounterX * wUpperTorso
+                // 2. Real human contrapposto S-curve: pelvis shifts toward planted foot, spine counter-leans.
+                tx += f.hipSwayX * wHip * aboveFeet + f.torsoCounterX * wUpperTorso + f.upperBodyTiltOffsetX * wSpineTilt
 
-                // 3. Subtle independent shoulder breathing.
-                val leftFac = if (u < 0.42f) smoothstep(((0.42f - u) / 0.28f).coerceIn(0f, 1f)) else 0f
-                val rightFac = if (u > 0.58f) smoothstep(((u - 0.58f) / 0.28f).coerceIn(0f, 1f)) else 0f
-                ty += (pose.leftShoulderShiftY * leftFac + pose.rightShoulderShiftY * rightFac) * wUpperTorso * 0.65f * density
+                // 3. Asymmetric rolling shoulders out-of-phase (natural human groove & breathing).
+                val leftOuter = if (u < 0.42f) smoothstep(((0.42f - u) / 0.26f).coerceIn(0f, 1f)) else 0f
+                val rightOuter = if (u > 0.58f) smoothstep(((u - 0.58f) / 0.26f).coerceIn(0f, 1f)) else 0f
+                ty += (pose.leftShoulderShiftY * leftOuter * 0.45f * density + f.shoulderRollLeft * leftOuter) * wUpperTorso
+                ty += (pose.rightShoulderShiftY * rightOuter * 0.45f * density + f.shoulderRollRight * rightOuter) * wUpperTorso
 
-                // 4. Organic opposing arm/sleeve sway during lively speech, groove, or walk.
-                if (armDepth > 0.01f && armSwingAmp > 0.01f) {
-                    val sideSwing = if (u < 0.5f) leftFac * sinG else rightFac * -sinG
-                    tx += sideSwing * armDepth * armSwingAmp
-                    ty += abs(sideSwing) * armDepth * armSwingAmp * 0.18f
+                // 4. Opposing natural arm & hand pendulum swing anchored at shoulder sockets.
+                if (armPendulum > 0.01f && f.armSwingAmp > 0.01f) {
+                    val leftSwing = sin(f.stepPhase + 0.35f) * f.phraseMix + sin(f.stepPhase * 0.5f) * (1f - f.phraseMix)
+                    val rightSwing = -leftSwing * 0.92f + cos(f.stepPhase * 0.7f) * 0.14f
+                    val armSideOffset = leftOuter * leftSwing + rightOuter * rightSwing
+                    tx += armSideOffset * armPendulum * f.armSwingAmp
+                    ty -= armSideOffset * armPendulum * f.armDropSwingAmp * (if (u < 0.5f) 1f else -1f) * 0.45f
                 }
 
-                // 5. Natural alternating knee & ankle flex during Walk / Groove (zero stick-leg detachment).
+                // 5. Alternating knee bend & single-heel lift (planted weight-bearing shoe stays flat on floor!).
                 val legSideLeft = if (u < 0.48f) 1f else 0f
                 val legSideRight = if (u > 0.52f) 1f else 0f
-                val kneeSwingDir = if (u < 0.5f) sinG else -sinG
-                tx += kneeSwingDir * dstW * 0.011f * active * wKneeBend * when (motionStyle) {
+                val kneeBendDir = if (u < 0.5f) f.sinG else -f.sinG
+                tx += kneeBendDir * dstW * 0.020f * active * wKneeBend * when (motionStyle) {
                     StageMotionStyle.Walk -> 1.15f
-                    StageMotionStyle.Groove -> 0.85f
-                    else -> 0.15f
+                    StageMotionStyle.Groove -> 1.05f
+                    else -> 0.20f
                 }
-                if (v > 0.72f && footLiftAmp > 0.01f) {
-                    val footWeight = smoothstep(((v - 0.72f) / (footYNorm - 0.72f).coerceAtLeast(0.08f)).coerceIn(0f, 1f))
+                if (v > 0.72f && f.footLiftAmp > 0.01f) {
+                    val footWeight = smoothstep(((v - 0.72f) / (f.footYNorm - 0.72f).coerceAtLeast(0.08f)).coerceIn(0f, 1f))
                     val liftPhase = when (motionStyle) {
                         StageMotionStyle.Hop -> 1f
-                        else -> max(0f, legSideLeft * sinG + legSideRight * -sinG)
+                        else -> max(0f, legSideLeft * f.sinG + legSideRight * -f.sinG)
                     }
-                    ty -= liftPhase * footWeight * footLiftAmp
+                    // Unloaded heel lifts subtly while the opposite planted foot remains at dy = 0 on the floor!
+                    ty -= liftPhase * footWeight * f.footLiftAmp
                 }
 
-                // Keep upper torso shift applied seamlessly while head pivots rigidly around neck joint.
-                val headBaseX = baseX + torsoCounterX * 0.72f
-                val headBaseY = baseY + kneeFlexDip * 0.92f
-                val hdx = headBaseX - centerX
-                val hdy = headBaseY - (neckPivotY + kneeFlexDip * 0.92f)
-                val hx = hdx * cosH - hdy * sinH + centerX + torsoCounterX * 0.72f + headShiftX
-                val hy = hdx * sinH + hdy * cosH + neckPivotY + kneeFlexDip * 0.92f + headNodY
+                // Rigid skull transform using EXACT shared parameters with [computeHeadTransform].
+                val headBaseX = baseX + headBodyX
+                val headBaseY = baseY + headBodyY
+                val hdx = headBaseX - headPivotX
+                val hdy = headBaseY - headPivotY
+                val hx = hdx * f.cosH - hdy * f.sinH + headPivotX + f.headShiftX
+                val hy = hdx * f.sinH + hdy * f.cosH + headPivotY + f.headNodY
 
                 var x = tx * wT + hx * wH
                 var y = ty * wT + hy * wH
 
-                // 6. Gentle outer hair sway & inertia lag (face strictly untouched!).
+                // 6. Gentle outer hair sway & inertia lag (entire face/eyes/mouth region strictly untouched!).
                 val wHair = hairWeight(u, v, spec)
                 if (wHair > 0.001f) {
                     val swayDeg = when {
-                        spec.hairLayout == HairLayout.UpperHairTufts -> pose.topHairShiftDp * 0.9f
-                        u < 0.5f -> pose.leftHairSwayDeg * 0.85f
-                        else -> -pose.rightHairSwayDeg * 0.85f
+                        spec.hairLayout == HairLayout.UpperHairTufts -> pose.topHairShiftDp * 0.85f
+                        u < 0.5f -> pose.leftHairSwayDeg * 0.9f
+                        else -> -pose.rightHairSwayDeg * 0.9f
                     }
-                    val swayPx = (swayDeg * 0.60f + pose.hairLagDeg * 0.35f) * density
+                    val swayPx = (swayDeg * 0.65f + pose.hairLagDeg * 0.35f + f.hipSwayX * 0.14f) * density * 0.5f
                     x += swayPx * wHair
-                    y += abs(swayPx) * 0.12f * wHair
+                    y += abs(swayPx) * 0.10f * wHair
                 }
 
                 outVerts[idx++] = x
@@ -232,12 +401,8 @@ internal object AnimeFullBodyRig {
     }
 
     /**
-     * Subtle, natural facial expressions anchored strictly inside the rigid head transform of the
-     * seamless `9:16` full-body anime character:
-     * - Living iris catchlight sparkle micro-shift
-     * - Warm cheek blush ovals (Happy, Funny, Listening, Curiosity)
-     * - Smooth skin-matched eyelid blink curve during natural blinks
-     * - Crisp live voice-synced anime talking mouth (opens only while `Phase.Speaking && mouthOpen > 0.06f`)
+     * Subtle, natural facial expressions drawn strictly inside the shared [computeHeadTransform]
+     * coordinate space so eyes, blink lids, blush, and talking mouth ALWAYS stay locked to the face.
      */
     fun DrawScope.drawFullBodyExpressionOverlay(
         spec: AnimeCharacterSpec,
@@ -256,33 +421,18 @@ internal object AnimeFullBodyRig {
         val leftEyeX = dstLeft + dstW * rig.leftEyeX
         val rightEyeX = dstLeft + dstW * rig.rightEyeX
         val eyeSpan = abs(rightEyeX - leftEyeX).coerceAtLeast(dstW * 0.08f)
-        val mouthX = (leftEyeX + rightEyeX) * 0.5f
+        val mouthX = dstLeft + dstW * rig.resolvedMouthX
         val mouthY = dstTop + dstH * rig.mouthY
 
-        // 1. Delicate living iris catchlight micro-shift when eyes are open.
-        if (blink < 0.32f) {
-            val gazeShiftX = pose.eyeGazeX * eyeSpan * 0.045f
-            val gazeShiftY = pose.eyeGazeY * dstH * 0.0022f
-            val glintAlpha = ((1f - blink / 0.32f) * 0.30f).coerceIn(0f, 0.30f)
-            val glintR = (dstW * 0.0072f).coerceAtLeast(1.0f * density)
-            listOf(leftEyeX, rightEyeX).forEach { ex ->
-                drawCircle(
-                    color = Color.White.copy(alpha = glintAlpha),
-                    radius = glintR,
-                    center = Offset(ex + gazeShiftX - eyeSpan * 0.03f, eyeY + gazeShiftY - dstH * 0.003f),
-                )
-            }
-        }
-
-        // 2. Soft warm cheek blush ovals.
+        // 1. Subtle soft warm cheek blush ovals.
         if (pose.blushAlpha > 0.01f) {
-            val blushY = eyeY + (mouthY - eyeY) * 0.45f
+            val blushY = eyeY + (mouthY - eyeY) * 0.44f
             val blushColor = Color(0xFFFF7AA8)
-            val blushR = eyeSpan * 0.34f
-            listOf(leftEyeX - eyeSpan * 0.08f, rightEyeX + eyeSpan * 0.08f).forEach { bx ->
+            val blushR = eyeSpan * 0.30f
+            listOf(leftEyeX - eyeSpan * 0.06f, rightEyeX + eyeSpan * 0.06f).forEach { bx ->
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(blushColor.copy(alpha = (pose.blushAlpha * 0.9f).coerceAtMost(0.32f)), Color.Transparent),
+                        colors = listOf(blushColor.copy(alpha = (pose.blushAlpha * 0.72f).coerceAtMost(0.24f)), Color.Transparent),
                         center = Offset(bx, blushY),
                         radius = blushR,
                     ),
@@ -292,83 +442,99 @@ internal object AnimeFullBodyRig {
             }
         }
 
-        // 3. Natural skin-matched eye blink lid + crisp lash curve.
-        val blinkAlpha = ((blink - 0.14f) / 0.72f).coerceIn(0f, 1f)
-        if (blinkAlpha > 0.05f) {
+        // 2. Soft feathered skin-matched eyelid blink curve + crisp thin anime lash line.
+        val blinkAlpha = ((blink - 0.16f) / 0.70f).coerceIn(0f, 1f)
+        if (blinkAlpha > 0.06f) {
             val smoothB = blinkAlpha * blinkAlpha * (3f - 2f * blinkAlpha)
-            val lidW = eyeSpan * 0.50f
-            val lidH = eyeSpan * 0.34f * smoothB
-            val lashColor = lerp(Color(0xFF2B2127), Color.Black, 0.25f)
+            val lidW = eyeSpan * 0.42f
+            val lidH = eyeSpan * 0.28f * smoothB
+            val lashColor = lerp(Color(0xFF2B2127), Color.Black, 0.22f)
             listOf(leftEyeX, rightEyeX).forEach { ex ->
                 drawOval(
-                    color = rig.skinColor.copy(alpha = smoothB * 0.96f),
-                    topLeft = Offset(ex - lidW * 0.5f, eyeY - lidH * 0.55f),
-                    size = Size(lidW, lidH.coerceAtLeast(1f)),
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            rig.skinColor.copy(alpha = smoothB * 0.94f),
+                            rig.skinColor.copy(alpha = smoothB * 0.88f),
+                            rig.skinColor.copy(alpha = 0f),
+                        ),
+                        startY = eyeY - lidH * 0.62f,
+                        endY = eyeY + lidH * 0.62f,
+                    ),
+                    topLeft = Offset(ex - lidW * 0.5f, eyeY - lidH * 0.60f),
+                    size = Size(lidW, (lidH * 1.2f).coerceAtLeast(1f)),
                 )
                 val arc = Path().apply {
-                    moveTo(ex - lidW * 0.46f, eyeY)
-                    quadraticTo(ex, eyeY + lidH * 0.34f, ex + lidW * 0.46f, eyeY)
+                    moveTo(ex - lidW * 0.42f, eyeY)
+                    quadraticTo(ex, eyeY + lidH * 0.28f, ex + lidW * 0.42f, eyeY)
                 }
                 drawPath(
                     path = arc,
-                    color = lashColor.copy(alpha = smoothB * 0.86f),
-                    style = Stroke(width = max(1.4f, dstW * 0.0085f), cap = StrokeCap.Round),
+                    color = lashColor.copy(alpha = smoothB * 0.85f),
+                    style = Stroke(width = max(1.2f, dstW * 0.0070f), cap = StrokeCap.Round),
                 )
             }
         }
 
-        // 4. Crisp live voice-synced anime talking mouth (only opens while speaking).
-        if (mouthOpen > 0.06f) {
-            val openNorm = ((mouthOpen - 0.06f) / 0.78f).coerceIn(0f, 1f)
-            val mW = (eyeSpan * 0.34f * mouthWidth.coerceIn(0.9f, 1.08f))
-            val mH = (eyeSpan * (0.04f + 0.20f * openNorm))
-            val cavity = Color(0xFF8C3542)
-            val tongue = Color(0xFFEA7E8B)
-            val lipLine = Color(0xFF5A2A2D)
+        // 3. Natural live voice-synced anime talking mouth (ONLY opens while speaking, soft feathered edge).
+        if (mouthOpen > 0.08f) {
+            val openNorm = ((mouthOpen - 0.08f) / 0.76f).coerceIn(0f, 1f)
+            val mW = eyeSpan * 0.28f * mouthWidth.coerceIn(0.9f, 1.08f)
+            val mH = eyeSpan * (0.04f + 0.16f * openNorm)
+            val cavity = Color(0xFF7E2E3B)
+            val tongue = Color(0xFFE77E8C)
+            val lipLine = Color(0xFF532428)
 
-            // Subtle feathered skin blend right over the static closed smile line so opening looks seamless.
-            drawOval(
-                color = rig.skinColor.copy(alpha = (0.65f + 0.3f * openNorm).coerceAtMost(0.95f)),
-                topLeft = Offset(mouthX - mW * 0.68f, mouthY - mH * 0.55f - dstH * 0.002f),
-                size = Size(mW * 1.36f, mH * 1.25f + dstH * 0.006f),
+            // Soft feathered skin blend smoothly masks the static closed line (zero hard sticker edge!).
+            val patchR = max(mW * 0.92f, mH * 1.35f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        rig.skinColor.copy(alpha = (0.86f * openNorm + 0.10f).coerceAtMost(0.94f)),
+                        rig.skinColor.copy(alpha = 0f),
+                    ),
+                    center = Offset(mouthX, mouthY),
+                    radius = patchR,
+                ),
+                radius = patchR,
+                center = Offset(mouthX, mouthY),
             )
-            // Dark warm mouth cavity.
+            // Warm anime mouth cavity.
             drawOval(
-                color = cavity,
-                topLeft = Offset(mouthX - mW * 0.5f, mouthY - mH * 0.38f),
+                color = cavity.copy(alpha = (0.55f + 0.45f * openNorm).coerceAtMost(0.96f)),
+                topLeft = Offset(mouthX - mW * 0.5f, mouthY - mH * 0.36f),
                 size = Size(mW, mH),
             )
-            // Soft pink inner tongue hint on wider vowels.
-            if (openNorm > 0.32f) {
+            // Subtle pink inner tongue on wider vowels.
+            if (openNorm > 0.35f) {
                 drawOval(
-                    color = tongue.copy(alpha = 0.88f),
-                    topLeft = Offset(mouthX - mW * 0.32f, mouthY + mH * 0.14f),
-                    size = Size(mW * 0.64f, mH * 0.38f),
+                    color = tongue.copy(alpha = 0.86f),
+                    topLeft = Offset(mouthX - mW * 0.30f, mouthY + mH * 0.14f),
+                    size = Size(mW * 0.60f, mH * 0.34f),
                 )
             }
-            // Delicate upper lip outline for crisp anime finish.
+            // Delicate upper lip arc.
             val topLip = Path().apply {
-                moveTo(mouthX - mW * 0.52f, mouthY - mH * 0.15f)
-                quadraticTo(mouthX, mouthY - mH * 0.50f, mouthX + mW * 0.52f, mouthY - mH * 0.15f)
+                moveTo(mouthX - mW * 0.48f, mouthY - mH * 0.10f)
+                quadraticTo(mouthX, mouthY - mH * 0.44f, mouthX + mW * 0.48f, mouthY - mH * 0.10f)
             }
             drawPath(
                 path = topLip,
-                color = lipLine.copy(alpha = 0.78f),
-                style = Stroke(width = max(1.1f, dstW * 0.0065f), cap = StrokeCap.Round),
+                color = lipLine.copy(alpha = 0.72f),
+                style = Stroke(width = max(0.9f, dstW * 0.0055f), cap = StrokeCap.Round),
             )
         }
 
-        // Subtle laugh squint under eyes when Funny.
+        // 4. Tiny warm laugh curve under eyes only when Funny.
         if (emotion == AnimeEmotion.Funny && blink < 0.45f) {
-            val sqW = eyeSpan * 0.24f
+            val sqW = eyeSpan * 0.20f
             val sy = eyeY + (mouthY - eyeY) * 0.28f
-            val col = Color(0xFF5A3E36).copy(alpha = 0.30f)
+            val col = Color(0xFF5A3E36).copy(alpha = 0.26f)
             listOf(leftEyeX, rightEyeX).forEach { ex ->
                 val p = Path().apply {
                     moveTo(ex - sqW, sy)
-                    quadraticTo(ex, sy - eyeSpan * 0.06f, ex + sqW, sy)
+                    quadraticTo(ex, sy - eyeSpan * 0.05f, ex + sqW, sy)
                 }
-                drawPath(p, color = col, style = Stroke(width = max(1.0f, dstW * 0.006f), cap = StrokeCap.Round))
+                drawPath(p, color = col, style = Stroke(width = max(0.9f, dstW * 0.005f), cap = StrokeCap.Round))
             }
         }
     }

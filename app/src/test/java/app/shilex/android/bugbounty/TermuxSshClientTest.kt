@@ -77,4 +77,38 @@ class TermuxSshClientTest {
         assertEquals("127.0.0.1", TermuxSshConfig.DEFAULT_HOST)
         assertEquals(8022, TermuxSshConfig.DEFAULT_PORT)
     }
+
+    @Test
+    fun sshSetupCommandUpdatesPasswordAuthInPlaceAndPrintsWhoami() {
+        val cmd = TermuxBridge.SSH_SETUP_COMMAND
+        assertTrue(cmd.contains("sed -i"))
+        assertTrue(cmd.contains("PasswordAuthentication yes"))
+        assertTrue(cmd.contains("passwd"))
+        assertTrue(cmd.contains("sshd"))
+        assertTrue(cmd.contains("whoami"))
+        assertTrue(cmd.contains("8022"))
+    }
+
+    @Test
+    fun navigatorOpenTermuxSshSetupSwitchesDirectlyToSshSection() {
+        BugBountyNavigator.openDashboard(BugBountySection.BugBaseScope)
+        assertEquals(BugBountySection.BugBaseScope, BugBountyNavigator.activeSection.value)
+
+        BugBountyNavigator.openTermuxSshSetup()
+        assertTrue(BugBountyNavigator.dashboardOpen.value)
+        assertEquals(BugBountySection.TermuxSsh, BugBountyNavigator.activeSection.value)
+
+        BugBountyNavigator.closeDashboard()
+    }
+
+    @Test
+    fun parseDiscoveryOutputIgnoresProseContainingHostWord() {
+        val prose = "Welcome to Termux! Connecting to host localhost on port 8022"
+        assertTrue(TermuxBridge.parseDiscoveryOutput(prose).isEmpty())
+
+        val barePath = "/data/data/com.termux/files/usr/bin/curl\n/data/data/com.termux/files/home/go/bin/httpx"
+        val parsed = TermuxBridge.parseDiscoveryOutput(barePath)
+        assertEquals("/data/data/com.termux/files/usr/bin/curl", parsed["curl"])
+        assertEquals("/data/data/com.termux/files/home/go/bin/httpx", parsed["httpx"])
+    }
 }

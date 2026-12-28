@@ -64,6 +64,36 @@ class NetworkCueScheduler(
     }
 }
 
+/**
+ * Synchronized tracker for default network transitions. Prevents false reconnect storms caused
+ * by repeated capability ticks, non-active network drops, or dual-SIM/Wi-Fi roaming races.
+ */
+class NetworkSwitchTracker(initialNetworkId: String? = null) {
+    private var currentId: String? = initialNetworkId
+
+    @Synchronized
+    fun onAvailable(networkId: String): Boolean {
+        val prev = currentId
+        currentId = networkId
+        return prev != null && prev != networkId
+    }
+
+    @Synchronized
+    fun onCapabilitiesChanged(networkId: String): Boolean {
+        val prev = currentId
+        currentId = networkId
+        return prev != null && prev != networkId
+    }
+
+    /** Returns true only when the lost network was the currently tracked active network. */
+    @Synchronized
+    fun onLost(networkId: String): Boolean {
+        val matchesActive = currentId == null || currentId == networkId
+        if (currentId == networkId) currentId = null
+        return matchesActive
+    }
+}
+
 /** Inspects live network reachability and link quality for Gemini and web features. */
 object Network {
     private const val POOR_DOWNSTREAM_KBPS = 250
@@ -137,23 +167,21 @@ object Network {
     ): () -> Unit {
         val cm = runCatching { context.getSystemService(ConnectivityManager::class.java) }.getOrNull()
             ?: return {}
-        var lastNetworkId: String? = runCatching { cm.activeNetwork?.toString() }.getOrNull()
+        val tracker = NetworkSwitchTracker(runCatching { cm.activeNetwork?.toString() }.getOrNull())
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: android.net.Network) {
-                val id = network.toString()
-                val switched = lastNetworkId != null && lastNetworkId != id
-                lastNetworkId = id
+                val switched = tracker.onAvailable(network.toString())
                 onChanged(assess(context), switched)
             }
 
             override fun onLost(network: android.net.Network) {
+                // Ignore drops from secondary/already-replaced networks during Wi-Fi <-> cellular handovers.
+                if (!tracker.onLost(network.toString())) return
                 onChanged(assess(context), false)
             }
 
             override fun onCapabilitiesChanged(network: android.net.Network, caps: NetworkCapabilities) {
-                val id = network.toString()
-                val switched = lastNetworkId != null && lastNetworkId != id
-                lastNetworkId = id
+                val switched = tracker.onCapabilitiesChanged(network.toString())
                 onChanged(statusFromCapabilities(caps), switched)
             }
         }

@@ -66,7 +66,7 @@ object TermuxBridge {
     const val SETUP_COMMAND =
         "mkdir -p ~/.termux && (grep -q '^allow-external-apps' ~/.termux/termux.properties 2>/dev/null && sed -i 's/^allow-external-apps.*/allow-external-apps = true/' ~/.termux/termux.properties || echo 'allow-external-apps = true' >> ~/.termux/termux.properties) && termux-reload-settings"
     const val SSH_SETUP_COMMAND =
-        "pkg update -y && pkg install openssh -y && (grep -q '^PasswordAuthentication yes' \$PREFIX/etc/ssh/sshd_config 2>/dev/null || echo 'PasswordAuthentication yes' >> \$PREFIX/etc/ssh/sshd_config) && echo \"Username: \$(whoami)  Port: 8022\" && passwd && pkill sshd 2>/dev/null; sshd && (ss -tlnp 2>/dev/null || netstat -tln 2>/dev/null) | grep 8022"
+        "pkg update -y && pkg install openssh -y && (grep -qE '^#?[[:space:]]*PasswordAuthentication' \$PREFIX/etc/ssh/sshd_config 2>/dev/null && sed -i 's/^#\\?[[:space:]]*PasswordAuthentication.*/PasswordAuthentication yes/' \$PREFIX/etc/ssh/sshd_config || echo 'PasswordAuthentication yes' >> \$PREFIX/etc/ssh/sshd_config) && echo \"Set your Termux SSH password now:\" && passwd && (pkill sshd 2>/dev/null || true) && sshd && echo \"SSH READY -> Host: 127.0.0.1 | Port: 8022 | User: \$(whoami)\""
 
     const val EXTRA_COMMAND_PATH = "com.termux.RUN_COMMAND_PATH"
     const val EXTRA_ARGUMENTS = "com.termux.RUN_COMMAND_ARGUMENTS"
@@ -262,10 +262,14 @@ object TermuxBridge {
             }
         }
         if (found.isEmpty()) {
+            val pathLines = output.lineSequence().map { it.trim() }.filter { it.startsWith("/") }.toList()
             SUPPORTED_TOOLS.forEach { spec ->
-                val regex = Regex("""(?m)(?:^|[\s/])""" + Regex.escape(spec.binary) + """(?:\s|$)""")
-                if (regex.containsMatchIn(output)) {
-                    found[spec.binary] = "$TERMUX_BIN_DIR/${spec.binary}"
+                val match = pathLines.firstOrNull { line ->
+                    line == "$TERMUX_BIN_DIR/${spec.binary}" ||
+                        line.endsWith("/${spec.binary}") && !line.contains(' ')
+                }
+                if (match != null) {
+                    found[spec.binary] = match
                 }
             }
         }
@@ -664,6 +668,7 @@ object TermuxBridge {
         allowPortScan: Boolean = false,
         maxSteps: Int = 5,
     ): List<Pair<NextReconStep, TermuxExecutionResult>> {
+        loadPreferences(context)
         if (!_autoRunEnabled.value) {
             _chainStatus.value = "Enable 'Auto-Run Safe Recon' toggle first so JARVIS can chain safe commands."
             return emptyList()
@@ -706,6 +711,9 @@ object TermuxBridge {
                     if (result.isPluginFailure || result.timedOut) {
                         _chainStatus.value = "Chain stopped: ${result.compactSummary(220)}"
                         break
+                    }
+                    if (result.exitCode == 127) {
+                        _chainStatus.value = "Step ${history.size}: '${next.kind}' tool is missing in Termux — install it or tap Connect SSH & Discover."
                     }
                 }
                 next = TermuxReconPlanner.chooseNextStep(

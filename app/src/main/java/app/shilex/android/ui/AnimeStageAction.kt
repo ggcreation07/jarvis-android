@@ -222,11 +222,11 @@ internal class DynamicStageChoreographer(
         val leanWave = sin(accLean) * 0.56f + cos(accLean * 1.414f + seed.phaseA) * 0.44f
 
         val targetTravelAmp = when (motionStyle) {
-            StageMotionStyle.Walk -> 0.010f + 0.095f * dollyOut
-            StageMotionStyle.Groove -> 0.010f + 0.055f * dollyOut
-            StageMotionStyle.Hop -> 0.008f + 0.024f * dollyOut
-            StageMotionStyle.Poise -> 0.008f + 0.028f * dollyOut
-            StageMotionStyle.Calm -> 0.006f
+            StageMotionStyle.Walk -> 0.012f + 0.095f * dollyOut
+            StageMotionStyle.Groove -> 0.008f + 0.036f * dollyOut
+            StageMotionStyle.Hop -> 0.006f + 0.020f * dollyOut
+            StageMotionStyle.Poise -> 0.005f + 0.018f * dollyOut
+            StageMotionStyle.Calm -> 0.003f
         }
         val styleBlend = 1f - exp(-3.6f * dt)
         smoothTravelAmp += (targetTravelAmp - smoothTravelAmp) * styleBlend
@@ -237,39 +237,27 @@ internal class DynamicStageChoreographer(
             directionSign * swayWave * smoothTravelAmp
         }
 
-        val targetShadowAlpha = (dollyOut * 0.88f).coerceIn(0f, 0.88f)
-        val baseActionIntensity = (0.08f * voiceLevel + 0.92f * dollyOut * max(voiceLevel, 0.25f))
+        val targetShadowAlpha = (dollyOut * 0.90f).coerceIn(0f, 0.90f)
+        val baseActionIntensity = (0.10f * voiceLevel + 0.90f * dollyOut * max(voiceLevel, 0.30f))
             .coerceIn(0f, 1f)
 
         val targetJump = if (motionStyle == StageMotionStyle.Hop) {
-            max(0f, sin(accGait)) * (0.05f + 0.05f * pulse) * dollyOut
+            max(0f, sin(accGait)) * (0.045f + 0.045f * pulse) * dollyOut
         } else {
             0f
         }
         jumpArc += (targetJump - jumpArc) * (1f - exp(-10f * dt))
 
-        // Subtle organic vertical motion while keeping shoes anchored on floor shadow (only Hop lifts off).
-        val targetBobAmp = when (motionStyle) {
-            StageMotionStyle.Groove -> 0.006f * dollyOut * (0.5f + 0.5f * pulse)
-            StageMotionStyle.Walk -> 0.005f * dollyOut * (0.5f + 0.5f * pulse)
-            StageMotionStyle.Hop -> 0.004f * dollyOut
-            StageMotionStyle.Poise -> 0.002f * dollyOut
-            StageMotionStyle.Calm -> 0.001f
-        }
-        val targetLeanAmp = when (motionStyle) {
-            StageMotionStyle.Groove -> 0.8f + 2.8f * dollyOut + 0.8f * (activePitch - 0.5f)
-            StageMotionStyle.Walk -> 0.6f + 1.9f * dollyOut + 0.6f * (activePitch - 0.5f)
-            StageMotionStyle.Hop -> 0.6f + 1.6f * dollyOut
-            StageMotionStyle.Poise -> 0.5f + 1.5f * dollyOut + 0.5f * (activePitch - 0.5f)
-            StageMotionStyle.Calm -> 0.4f
-        }
+        // Shoes stay firmly planted on the floor shadow during Calm/Poise/Walk/Groove; ONLY Hop lifts off!
+        val targetBobAmp = 0f
+        val targetLeanAmp = 0f
         smoothBobAmp += (targetBobAmp - smoothBobAmp) * styleBlend
         smoothLeanAmp += (targetLeanAmp - smoothLeanAmp) * styleBlend
 
-        val bobY = -abs(sin(accGait)) * smoothBobAmp - jumpArc * 0.28f + sin(accBreath) * 0.0015f
-        val leanDeg = (leanWave * smoothLeanAmp) + directionSign * interruptPulse * 1.1f
-        val shadowScale = ((0.94f + 0.09f * cos(accGait * 2f) * dollyOut) * (1f - jumpArc * 2.0f))
-            .coerceIn(0.60f, 1.10f)
+        val bobY = -jumpArc * 0.32f
+        val leanDeg = 0f
+        val shadowScale = ((0.96f + 0.08f * abs(sin(accGait)) * dollyOut) * (1f - jumpArc * 2.2f))
+            .coerceIn(0.62f, 1.08f)
 
         val camBlend = 1f - exp(-3.4f * dt)
         val driftBlend = 1f - exp(-5.0f * dt)

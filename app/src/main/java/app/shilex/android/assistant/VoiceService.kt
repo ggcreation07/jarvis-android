@@ -13,6 +13,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -56,6 +57,7 @@ class VoiceService : Service() {
     private lateinit var wake: WakeListener
     private var foreground = false
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     // Voice setup records with its own mic; the wake listener waits meanwhile.
     @Volatile private var setupActive = false
@@ -141,6 +143,19 @@ class VoiceService : Service() {
                 .also { wakeLock = it }
             if (!lock.isHeld) lock.acquire()
         }
+        runCatching {
+            val wm = applicationContext.getSystemService(WifiManager::class.java) ?: return@runCatching
+            @Suppress("DEPRECATION")
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            val lock = wifiLock ?: wm.createWifiLock(mode, "jarvis:voice_wifi")
+                .apply { setReferenceCounted(false) }
+                .also { wifiLock = it }
+            if (!lock.isHeld) lock.acquire()
+        }
     }
 
     private fun releaseWakeLock() {
@@ -148,6 +163,10 @@ class VoiceService : Service() {
             wakeLock?.takeIf { it.isHeld }?.release()
         }
         wakeLock = null
+        runCatching {
+            wifiLock?.takeIf { it.isHeld }?.release()
+        }
+        wifiLock = null
     }
 
     private fun onWake() {

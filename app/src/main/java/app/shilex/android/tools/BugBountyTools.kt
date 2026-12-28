@@ -45,8 +45,8 @@ object BugBountyTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Opens the Bug Bounty Dashboard, opens the built-in In-App BugBase Browser (so the user can log into bugbase.ai and tap Sync This Page Scope), OR opens BugBase in an external browser.",
-            Schema.string("destination", "What to open.", required = false, choices = listOf("dashboard", "bugbase_browser", "bugbase_profile", "selected_program")),
+            "Opens the Bug Bounty Dashboard, opens the Termux SSH Setup screen directly, opens the built-in In-App BugBase Browser (so the user can log into bugbase.ai and tap Sync This Page Scope), OR opens BugBase in an external browser.",
+            Schema.string("destination", "What to open.", required = false, choices = listOf("dashboard", "termux_ssh", "bugbase_browser", "bugbase_profile", "selected_program")),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
@@ -56,6 +56,10 @@ object BugBountyTools {
             if (dest == "dashboard") {
                 BugBountyNavigator.openDashboard()
                 return Results.done("Opened the Bug Bounty dashboard.")
+            }
+            if (dest == "termux_ssh") {
+                BugBountyNavigator.openTermuxSshSetup()
+                return Results.done("Opened the Termux SSH Setup screen in the Bug Bounty dashboard.")
             }
             val url = when {
                 dest == "selected_program" && !program?.programUrl.isNullOrBlank() -> program!!.programUrl
@@ -378,6 +382,9 @@ object BugBountyTools {
                 ""
             }
             val status = TermuxBridge.environmentStatus(host.context)
+            if (testConn && status.connectionState !is TermuxConnectionState.Connected) {
+                BugBountyNavigator.openTermuxSshSetup()
+            }
             val connText = when (val c = status.connectionState) {
                 TermuxConnectionState.NotChecked -> "Not connected yet"
                 TermuxConnectionState.TermuxNotInstalled -> "Termux not installed"
@@ -393,8 +400,8 @@ object BugBountyTools {
             return Results.done(
                 "${probeNote}Transport=${status.transportMode.name}, SSH=($sshInfo), TermuxInstalled=${status.termuxInstalled}, " +
                     "connection=$connText, autoRunSafeRecon=${status.autoRunEnabled}. " +
-                    "Detected tools: ${installedList.joinToString(", ").ifEmpty { "none detected yet — tap Connect SSH & Discover in Bug Bounty dashboard" }}. " +
-                    "Missing hints: $missing. SSH Setup in Termux: pkg update && pkg install openssh -y && passwd && sshd && ss -tlnp | grep 8022 && whoami",
+                    "Detected tools: ${installedList.joinToString(", ").ifEmpty { "none detected yet — tap Connect SSH & Discover in Bug Bounty dashboard > SSH & Termux tab" }}. " +
+                    "Missing hints: $missing. SSH Setup in Termux: pkg update -y && pkg install openssh -y && passwd && sshd && whoami",
             )
         }
     }
@@ -413,10 +420,10 @@ object BugBountyTools {
             val cmd = args.text("command").trim()
             if (cmd.isEmpty()) return Results.failed("empty_command", "Provide a safe Termux command to run.")
             if (!TermuxBridge.autoRunEnabled.value) {
-                BugBountyNavigator.openDashboard()
+                BugBountyNavigator.openTermuxSshSetup()
                 return Results.failed(
                     "autorun_disabled",
-                    "Turn on 'Auto-Run Safe Recon' in the Bug Bounty dashboard so JARVIS can run safe commands automatically and read Termux output.",
+                    "Opened SSH & Termux tab. Turn on 'Auto-Run Safe Recon' so JARVIS can run safe commands automatically and read Termux output.",
                 )
             }
             val store = BugBountyStore.get(host.context)
@@ -431,7 +438,10 @@ object BugBountyTools {
             )
             return when (dispatch) {
                 is TermuxDispatchResult.Blocked -> Results.failed(dispatch.code, dispatch.reason)
-                is TermuxDispatchResult.Unavailable -> Results.failed("termux_unavailable", "${dispatch.reason} ${dispatch.setupSteps}")
+                is TermuxDispatchResult.Unavailable -> {
+                    BugBountyNavigator.openTermuxSshSetup()
+                    Results.failed("termux_unavailable", "${dispatch.reason} ${dispatch.setupSteps}")
+                }
                 is TermuxDispatchResult.Sent -> {
                     val out = reply?.compactSummary(1800) ?: "No reply received from Termux."
                     Results.done("Termux ran `$cmd`.\n$out")
@@ -454,10 +464,10 @@ object BugBountyTools {
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
             TermuxBridge.loadPreferences(host.context)
             if (!TermuxBridge.autoRunEnabled.value) {
-                BugBountyNavigator.openDashboard()
+                BugBountyNavigator.openTermuxSshSetup()
                 return Results.failed(
                     "autorun_disabled",
-                    "Enable 'Auto-Run Safe Recon' in the Bug Bounty dashboard first.",
+                    "Opened SSH & Termux tab. Enable 'Auto-Run Safe Recon' first.",
                 )
             }
             val target = args.text("target")

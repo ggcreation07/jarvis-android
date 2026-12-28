@@ -1,5 +1,7 @@
 package app.shilex.android.audio
 
+import app.shilex.android.assistant.LatencyTracker
+
 /**
  * Client-side adaptive Voice Activity Detection (VAD) gate for Gemini Live microphone audio.
  *
@@ -67,13 +69,15 @@ class LiveSpeechGate(
                 return Action.Drop
             }
 
-            val confirmThreshold = (openThreshold * SECOND_FRAME_RATIO).toInt().coerceAtLeast(minHold)
-            val confirmed = level >= confirmThreshold || (strongStart && level >= minHold)
+            val confirmRatio = if (strongStart) 0.60 else SECOND_FRAME_RATIO
+            val confirmThreshold = (openThreshold * confirmRatio).toInt().coerceAtLeast(minHold)
+            val confirmed = level >= confirmThreshold
             if (confirmed) {
                 open = true
                 speechStreak = 0
                 strongStart = false
                 silenceChunks = 0
+                LatencyTracker.startNewTurn(isBluetooth = bt)
                 val flushed = ArrayList<ByteArray>(preRoll.size + 1)
                 flushed.addAll(preRoll)
                 flushed.add(pcm)
@@ -106,6 +110,7 @@ class LiveSpeechGate(
             strongStart = false
             silenceChunks = 0
             preRoll.clear()
+            LatencyTracker.record(LatencyTracker.Stage.SPEECH_END)
             Action.EndStream
         }
     }
@@ -121,6 +126,14 @@ class LiveSpeechGate(
         }
     }
 
+    /** Gently lowers an echo-inflated noise floor after assistant playback ends. */
+    fun coolFloor() {
+        val target = if (bluetoothMode) BT_INITIAL_FLOOR else INITIAL_FLOOR
+        if (floor > target) {
+            floor = target + (floor - target) * 0.45
+        }
+    }
+
     private fun pushPreRoll(pcm: ByteArray) {
         if (preRollChunks <= 0) return
         while (preRoll.size >= preRollChunks) {
@@ -130,29 +143,31 @@ class LiveSpeechGate(
     }
 
     private fun adaptFloor(level: Int) {
+        // Never let normal speech or speaker bleed push the ambient noise floor up.
+        if (level > MAX_FLOOR) return
         val clamped = level.toDouble().coerceIn(MIN_FLOOR, MAX_FLOOR)
         floor = if (clamped < floor) {
-            0.85 * floor + 0.15 * clamped
+            0.84 * floor + 0.16 * clamped
         } else {
-            0.94 * floor + 0.06 * clamped
+            0.96 * floor + 0.04 * clamped
         }
     }
 
     companion object {
         const val DEFAULT_PRE_ROLL_CHUNKS = 4 // 400 ms at 100 ms/chunk
         const val DEFAULT_HANGOVER_CHUNKS = 23 // 2.3 s (> Gemini's 2000 ms silenceDurationMs)
-        private const val INITIAL_FLOOR = 110.0
-        private const val BT_INITIAL_FLOOR = 65.0
+        private const val INITIAL_FLOOR = 95.0
+        private const val BT_INITIAL_FLOOR = 60.0
         private const val MIN_FLOOR = 30.0
-        private const val MAX_FLOOR = 280.0
-        private const val MIN_SPEECH_RMS = 320
-        private const val MIN_HOLD_RMS = 230
-        private const val STRONG_SPEECH_RMS = 700
-        private const val BT_MIN_SPEECH_RMS = 150
-        private const val BT_MIN_HOLD_RMS = 110
-        private const val BT_STRONG_SPEECH_RMS = 420
-        private const val FLOOR_MULTIPLIER = 2.25
-        private const val HOLD_MULTIPLIER = 1.7
-        private const val SECOND_FRAME_RATIO = 0.85
+        private const val MAX_FLOOR = 155.0
+        private const val MIN_SPEECH_RMS = 210
+        private const val MIN_HOLD_RMS = 140
+        private const val STRONG_SPEECH_RMS = 500
+        private const val BT_MIN_SPEECH_RMS = 140
+        private const val BT_MIN_HOLD_RMS = 100
+        private const val BT_STRONG_SPEECH_RMS = 360
+        private const val FLOOR_MULTIPLIER = 1.85
+        private const val HOLD_MULTIPLIER = 1.40
+        private const val SECOND_FRAME_RATIO = 0.80
     }
 }

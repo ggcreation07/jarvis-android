@@ -90,6 +90,10 @@ object Capabilities {
         Capability("bugbounty_termux_status", "Check Termux tool status", Risk.Low),
         Capability("bugbounty_termux_run", "Run safe Termux command & read output", Risk.Medium),
         Capability("bugbounty_termux_auto_chain", "Run output-driven safe Termux recon chain", Risk.Medium),
+        Capability("bed_open_planner", "Open B.Ed. Lesson Planner", Risk.Low),
+        Capability("bed_generate_lesson", "Generate B.Ed. lesson plan", Risk.Low),
+        Capability("bed_edit_lesson", "Edit active B.Ed. lesson plan", Risk.Low),
+        Capability("bed_lesson_summary", "Summarize saved B.Ed. lesson plans", Risk.Low),
     ).associateBy { it.tool }
 
     fun of(tool: String): Capability? = all[tool]

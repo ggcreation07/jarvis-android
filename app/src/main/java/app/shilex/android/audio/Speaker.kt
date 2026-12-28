@@ -11,6 +11,7 @@ import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import app.shilex.android.Diag
+import app.shilex.android.assistant.LatencyTracker
 import app.shilex.android.notify.CallAudioBridge
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.locks.ReentrantLock
@@ -131,12 +132,12 @@ internal class PcmJitterQueue(
     }
 
     companion object {
-        const val DEFAULT_PREBUFFER_MS = 320L
-        const val DEFAULT_REBUFFER_MS = 220L
-        const val FAST_PREBUFFER_MS = 200L
-        const val FAST_REBUFFER_MS = 180L
-        const val LOW_NET_PREBUFFER_MS = 440L
-        const val LOW_NET_REBUFFER_MS = 360L
+        const val DEFAULT_PREBUFFER_MS = 250L
+        const val DEFAULT_REBUFFER_MS = 180L
+        const val FAST_PREBUFFER_MS = 120L
+        const val FAST_REBUFFER_MS = 110L
+        const val LOW_NET_PREBUFFER_MS = 400L
+        const val LOW_NET_REBUFFER_MS = 320L
         const val DEFAULT_MAX_WRITE_BYTES = 8_192 // ~170 ms at 24 kHz mono 16-bit
     }
 }
@@ -222,8 +223,21 @@ class Speaker {
 
     /** The server finished this reply; flush any remaining pre-buffered tail immediately. */
     fun endReply() {
+        LatencyTracker.record(LatencyTracker.Stage.COMPLETE_PLAYBACK)
+        val now = SystemClock.elapsedRealtime()
         lock.withLock {
             jitter.markEndOfReply()
+            val t = track
+            val rate = trackRate
+            val hwUnplayedMs = if (t != null && rate > 0 && t.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                val playing = (t.playbackHeadPosition.toLong() and 0xFFFFFFFFL) * REF_RATE / rate
+                val written = synchronized(ring) { ringWritten }
+                ((written - playing).coerceAtLeast(0L) * 1000L / REF_RATE).coerceAtMost(MAX_HW_DRAIN_MS)
+            } else {
+                0L
+            }
+            val remainingMs = jitter.bufferedMs() + hwUnplayedMs + 80L
+            audibleUntil = minOf(audibleUntil, now + remainingMs)
             wake.signalAll()
         }
     }
@@ -248,6 +262,9 @@ class Speaker {
     }
 
     fun flush() {
+        if (isAudible(0)) {
+            LatencyTracker.recordPlaybackInterruption()
+        }
         lock.withLock {
             generation++
             audibleUntil = 0L
@@ -342,6 +359,21 @@ class Speaker {
             val written = out.write(batch.pcm, offset, batch.pcm.size - offset, AudioTrack.WRITE_BLOCKING)
             if (written <= 0) break
             offset += written
+        }
+        if (out.playState == AudioTrack.PLAYSTATE_PLAYING) {
+            LatencyTracker.record(LatencyTracker.Stage.FIRST_AUDIBLE_PLAYBACK)
+        }
+        if (out.underrunCount > underrunsSeen) {
+            gaps++
+            underrunsSeen = out.underrunCount
+            LatencyTracker.recordPlaybackInterruption()
+            // Pause draining briefly to refill the jitter queue instead of stuttering packet by packet.
+            lock.withLock {
+                if (gen == generation) {
+                    jitter.triggerRebuffer()
+                    audibleUntil = maxOf(audibleUntil, SystemClock.elapsedRealtime() + PcmJitterQueue.DEFAULT_REBUFFER_MS)
+                }
+            }
         }
         underrunsSeen = out.underrunCount
     }
@@ -533,7 +565,7 @@ class Speaker {
         const val LEAD_IN_MS = 160L
         const val BUFFER_SECONDS = 2
         const val MIN_UNPLAYED_REF_SAMPLES = 320L // ~20 ms at 16 kHz
-        const val MAX_HW_DRAIN_MS = 1_600L
+        const val MAX_HW_DRAIN_MS = 600L
         // Slightly below 1.0f (-0.4 dB) prevents DAC/speaker clipping near the mic capsule that triggers modem NLP gating.
         const val CALL_BOOST_VOLUME = 0.95f
         // Guarded AEC-safe volume reduces near-field acoustic overload so cellular uplink AEC/NS is less likely to gate TTS.
