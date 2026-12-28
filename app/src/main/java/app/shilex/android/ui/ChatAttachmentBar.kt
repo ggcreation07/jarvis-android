@@ -225,12 +225,15 @@ fun AttachPickerMenu(
 @Composable
 fun PendingAttachmentStrip(
     attachments: List<ChatAttachment>,
-    importing: Boolean,
+    preparingCount: Int,
+    preparingDone: Int = 0,
+    preparingTotal: Int = 0,
     analyzing: Boolean,
     errorText: String?,
     onRemove: (ChatAttachment) -> Unit,
     onDismissError: () -> Unit,
 ) {
+    val importing = preparingCount > 0
     AnimatedVisibility(visible = attachments.isNotEmpty() || importing || analyzing || !errorText.isNullOrBlank()) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
@@ -247,11 +250,23 @@ fun PendingAttachmentStrip(
                 ) {
                     CircularProgressIndicator(strokeWidth = 2.dp, color = Accent, modifier = Modifier.size(16.dp))
                     Text(
-                        text = if (importing) "Preparing attachment…" else "Showing file to Jarvis…",
+                        text = when {
+                            importing && preparingTotal > 1 ->
+                                "Preparing $preparingDone/$preparingTotal files… Send unlocks when done"
+                            importing -> "Preparing file… Send unlocks when done"
+                            else -> "Sending to Gemini Live…"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
+            } else if (attachments.isNotEmpty()) {
+                Text(
+                    text = "${attachments.size} file${if (attachments.size == 1) "" else "s"} ready — tap Send",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Accent,
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                )
             }
             if (!errorText.isNullOrBlank()) {
                 Row(
@@ -360,13 +375,20 @@ private fun AttachmentPreviewChip(item: ChatAttachment, onRemove: () -> Unit) {
             )
             val meta = buildList {
                 add(item.kind.label)
-                if (item.kind == AttachmentKind.Video && item.durationLabel.isNotBlank()) add(item.durationLabel)
+                if (item.kind == AttachmentKind.Video && item.framePaths.isNotEmpty()) {
+                    add("${item.framePaths.size} frames")
+                } else if (item.kind == AttachmentKind.Document && item.framePaths.isNotEmpty()) {
+                    add("${item.framePaths.size} pages")
+                } else if (item.kind == AttachmentKind.Video && item.durationLabel.isNotBlank()) {
+                    add(item.durationLabel)
+                }
                 if (item.sizeLabel.isNotBlank()) add(item.sizeLabel)
+                add("Ready")
             }.joinToString(" • ")
             Text(
                 text = meta,
                 style = MaterialTheme.typography.labelSmall,
-                color = Muted,
+                color = Accent,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

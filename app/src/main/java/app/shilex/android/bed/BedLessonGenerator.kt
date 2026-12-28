@@ -4,6 +4,7 @@ import app.shilex.android.Diag
 import app.shilex.android.data.LiveModels
 import app.shilex.android.live.LiveProtocol
 import java.io.IOException
+import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -49,19 +50,32 @@ object BedLessonGenerator {
     /** Ordered model list used by the B.Ed. Lesson Planner: Gemini Live models only. */
     fun getModelCandidates(): List<String> = liveModelCandidates()
 
+    /** Lightweight JPEG payload for textbook pages sent over Gemini Live WebSocket. */
+    data class BedInputImage(
+        val bytes: ByteArray,
+        val mimeType: String = "image/jpeg",
+        val label: String = "Textbook Page",
+    )
+
     suspend fun generateFullLesson(
         http: OkHttpClient,
         apiKey: String,
         request: BedRequest,
+        images: List<BedInputImage> = emptyList(),
     ): Result<BedLessonPlan> = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) {
             return@withContext Result.failure(
                 IllegalStateException("Add your Gemini API key in Jarvis Settings first to generate B.Ed. lesson plans."),
             )
         }
-        val prompt = buildGenerationPrompt(request)
-        callGeminiJson(http, apiKey, prompt, temperature = 0.35).mapCatching { rawJson ->
-            parseGeneratedLesson(rawJson, request)
+        val effectiveReq = if (images.isNotEmpty() && !request.hasTextbookImages) {
+            request.copy(hasTextbookImages = true)
+        } else {
+            request
+        }
+        val prompt = buildGenerationPrompt(effectiveReq, imageCount = images.size)
+        callGeminiJson(http, apiKey, prompt, temperature = 0.35, images = images).mapCatching { rawJson ->
+            parseGeneratedLesson(rawJson, effectiveReq)
         }
     }
 
@@ -88,16 +102,32 @@ object BedLessonGenerator {
         }
     }
 
-    /** Builds the strict academic prompt covering all 22 B.Ed. sections, table, script, image prompts & blackboard guide. */
-    fun buildGenerationPrompt(req: BedRequest): String {
+    /** Builds the strict academic prompt covering clean Tachan summary, all 22 B.Ed. sections, 5-column evaluation table, key words, solved exercises, script, image prompts & ready-to-copy blackboard writing. */
+    fun buildGenerationPrompt(req: BedRequest, imageCount: Int = 0): String {
         val langName = req.language.englishName
         val nativeName = req.language.nativeName
-        val ageLine = req.ageGroup.ifBlank { "appropriate for ${req.className} students" }
-        val methodLine = req.teachingMethod.ifBlank { "Interactive, Inductive-Deductive & Activity-based method appropriate to the topic" }
+        val classDisplay = req.className.ifBlank { "read directly from the attached textbook page(s)" }
+        val subjectDisplay = req.subject.ifBlank { "read directly from the attached textbook page(s)" }
+        val topicDisplay = req.topic.ifBlank { "read directly from the attached textbook page(s)" }
+        val unitDisplay = req.unitName.ifBlank { "read from textbook page(s) if visible, otherwise blank" }
+        val ageLine = req.ageGroup.ifBlank { if (req.className.isNotBlank()) "appropriate for ${req.className} students" else "appropriate for the class shown on the textbook page(s)" }
+        val methodLine = req.teachingMethod.ifBlank { "Direct Method, Demonstration Method & Activity-based method appropriate to the topic" }
         val collegeLine = if (req.collegeFormat.isNotBlank()) {
             "College-specific format requirements: ${req.collegeFormat}"
         } else {
-            "Follow standard Maharashtra/Indian B.Ed. academic notebook lesson plan presentation style (inspired by structured Marathi 'काळ' and English 'My Word Family' reference formats: clear headings, concise numbered points, practical teacher/student actions, blackboard summary, and aligned evaluation)."
+            "Follow clean Maharashtra/Indian school 'Tachan' (पाठ टाचण) and B.Ed. lesson plan format: ultra-crisp numbered points for Previous Knowledge, Learning Outcomes, Teaching Method, and Teaching Points; a clear 5-column table (Content | Teacher's Activity | Student's Activity | Material Used | Evaluation) covering EVERY activity on the textbook page(s); key vocabulary words; solved textbook exercises; and ready-to-copy Blackboard Writing."
+        }
+        val imageRule = if (imageCount > 0) {
+            """
+IMPORTANT — TEXTBOOK PAGES ATTACHED ($imageCount photo(s)):
+- Carefully read EVERY visible heading, poem, story, picture caption, activity (e.g. Look and say, Listen and sing, Discuss with your friends, Look, listen and learn, Read, complete and repeat), vocabulary word, and fill-in-the-blank/exercise from ALL attached textbook pages.
+- In "activityTable", include ONE ROW per textbook heading/activity in the exact order shown on the page(s) so "teachingPoint" (Content) matches the real textbook titles.
+- In "keyWords", extract the important vocabulary words actually appearing on the textbook pages (e.g. Riddles, Paper, Puzzles, Pictures, Writer, Poet, Cover Page, Back Page, Story, Poem).
+- In "solvedExercises", provide accurate answers for EVERY visible exercise / complete-the-sentences / question on the textbook page(s).
+- Populate "meta" (className, subject, unitName, lessonTitle) accurately from the page(s).
+            """.trimIndent()
+        } else {
+            ""
         }
         val extraLine = if (req.additionalInstructions.isNotBlank()) {
             "Additional user instructions: ${req.additionalInstructions}"
@@ -105,36 +135,51 @@ object BedLessonGenerator {
             ""
         }
         val sectionKeys = BedSection.entries.joinToString("\n") {
-            "  \"${it.key}\": \"detailed content for ${it.number}. ${it.shortTitle(req.language)} (${it.englishTitle})\""
+            "  \"${it.key}\": \"content for ${it.number}. ${it.shortTitle(req.language)} (${it.englishTitle})\""
         }
 
         return """
 You are an expert B.Ed. Pedagogy Professor, Curriculum Designer, and Master School Teacher.
-Create a complete, classroom-ready, educationally accurate B.Ed. lesson plan STRICTLY in $langName ($nativeName).
+Create a complete, classroom-ready, crystal-clear Lesson Plan (Tachan / पाठ टाचण) STRICTLY in $langName ($nativeName).
 
 Lesson Details:
-- Class / Grade: ${req.className}
-- Subject: ${req.subject}
-- Topic / Lesson: ${req.topic}
-- Language: $langName ($nativeName) ONLY (do NOT mix other languages except necessary technical terms/proper nouns)
+- Class / Grade: $classDisplay
+- Subject: $subjectDisplay
+- Unit: $unitDisplay
+- Topic / Lesson: $topicDisplay
+- Language: $langName ($nativeName) ONLY (do NOT mix other languages except necessary textbook words/proper nouns)
 - Teaching Duration: ${req.durationMinutes} minutes
 - Student Age Group: $ageLine
 - Teaching Method: $methodLine
 - $collegeLine
+$imageRule
 $extraLine
 
 Formatting & Quality Rules:
-1. Write ALL 22 sections, examples, Q&A, Teaching Activity Table, Classroom Teaching Script, Blackboard Drawing Guide, and Diagram Labels inside Image Prompts in $langName ($nativeName).
-2. Match the difficulty, vocabulary, and examples to ${req.className} ($ageLine).
-3. Ensure educational facts and grammar in $langName are 100% accurate.
-4. Make every classroom activity practical and immediately usable by a B.Ed. trainee teacher.
-5. Align evaluation questions directly with the Specific Objectives and Learning Outcomes.
-6. Generate 2 to 4 genuinely useful educational image prompts (topic-specific: scientific diagrams for Science, shapes/graphs for Math, maps for Geography, illustrated vocabulary/concept charts for Marathi/Hindi/English).
-7. Every image prompt MUST specify: educational notebook drawing style, pencil sketch, hand-drawn notebook illustration, clean black outlines, simple line drawings, minimal shading, white notebook background, clear readable labels strictly in $langName, arrows/numbering where needed, composition, orientation, and easily reproducible on a classroom blackboard.
-8. Do NOT invent page numbers in the Image Placement Guide; always reference the EXACT section heading and teaching point.
+1. Keep "previous_knowledge", "learning_outcomes", "teaching_methods", and "teaching_points" crisp, clear, numbered points (1. ..., 2. ..., 3. ...) like a clean textbook lesson plan — no bloated paragraphs.
+2. In "activityTable", use 5 crisp columns mapped cleanly:
+   - "teachingPoint" = Content / Textbook heading or teaching point
+   - "teacherActivity" = Teacher's Activity (clear 1-2 sentence action)
+   - "studentActivity" = Student's Activity (clear 1-2 sentence response)
+   - "teachingAid" = Material Used (pictures, textbook, flashcards, blackboard, chart)
+   - "evaluation" = Concrete Evaluation question/check aligned to that row
+   - "expectedOutcome" = Short measurable outcome
+3. Provide "keyWords" as a JSON array of important vocabulary words from the lesson.
+4. Provide "solvedExercises" as a JSON array of solved fill-in-the-blank / textbook exercise sentences or Q&A.
+5. Provide "blackboardSummary" as ready-to-copy classroom Blackboard Writing (clean numbered headings + short bullet points, e.g. "1. Types of Books\n• Newspaper\n• Magazine\n\n2. New Words\n• Writer\n• Poet"). Mirror this in sections.blackboard_writing.
+6. Write ALL 22 sections, examples, Q&A, Teaching Activity Table, Classroom Teaching Script, Blackboard Writing & Drawing Guide, and Diagram Labels inside Image Prompts in $langName ($nativeName).
+7. Match difficulty, vocabulary, and examples to $classDisplay ($ageLine). Ensure educational facts and grammar are 100% accurate.
+8. Generate 2 to 4 useful educational image prompts specifying: educational notebook drawing style, pencil sketch, hand-drawn notebook illustration, clean black outlines, simple line drawings, minimal shading, white notebook background, clear readable labels strictly in $langName, blackboard-friendly clarity.
+9. Do NOT invent page numbers in the Image Placement Guide; always reference the EXACT section heading and teaching point.
 
 Return ONLY valid JSON matching this exact schema (no markdown commentary outside JSON):
 {
+  "meta": {
+    "className": "e.g. 2nd Standard",
+    "subject": "e.g. English",
+    "unitName": "e.g. Unit Four",
+    "lessonTitle": "e.g. 4.1 – Read a Book"
+  },
   "sections": {
 $sectionKeys
   },
@@ -146,13 +191,20 @@ $sectionKeys
   ],
   "activityTable": [
     {
-      "teachingPoint": "concise teaching point in $langName",
-      "teacherActivity": "exact step-by-step teacher action, explanation, and questions asked",
-      "studentActivity": "expected student actions, responses, and participation",
-      "teachingAid": "chalkboard / flashcard / chart / real object used",
+      "teachingPoint": "Content / exact textbook activity heading in $langName",
+      "teacherActivity": "concise teacher action and questions asked",
+      "studentActivity": "concise expected student actions and responses",
+      "teachingAid": "material used (pictures / textbook / blackboard / flashcards)",
+      "evaluation": "quick evaluation question or observation check for this activity",
       "expectedOutcome": "measurable learning outcome"
     }
   ],
+  "keyWords": ["word 1", "word 2", "word 3"],
+  "solvedExercises": [
+    "Complete sentence or textbook exercise answer 1",
+    "Complete sentence or textbook exercise answer 2"
+  ],
+  "blackboardSummary": "Clean ready-to-copy Blackboard Writing with numbered headings and bullet points strictly in $langName",
   "teachingScript": {
     "opening": "Natural classroom greeting, attention-grabbing, settling environment in $langName",
     "previousKnowledgeTesting": "Exact oral questions, expected answers, linking to today's topic in $langName",
@@ -185,7 +237,7 @@ $sectionKeys
     "finalPresentation": "Clean final blackboard layout summary (date, subject, topic, diagram, key points, homework)"
   }
 }
-Ensure at least 3 introQa items, at least 4 evaluationQa items, at least 4 rich activityTable rows, and 2-4 detailed imagePrompts.
+Ensure at least 3 introQa items, at least 4 evaluationQa items, at least 4-6 rich activityTable rows (covering every textbook activity), 5-12 keyWords, solvedExercises when applicable, clean blackboardSummary, and 2-4 detailed imagePrompts.
         """.trimIndent()
     }
 
@@ -199,7 +251,7 @@ Ensure at least 3 introQa items, at least 4 evaluationQa items, at least 4 rich 
         val lang = targetLanguage ?: existing.request.language
         val scopeNote = when {
             targetLanguage != null && targetLanguage != existing.request.language ->
-                "FULL LANGUAGE CONVERSION: Convert the ENTIRE lesson plan (all 22 sections, introQa, evaluationQa, activityTable, teachingScript, imagePrompts including labels inside promptText, and blackboardGuide) accurately into ${lang.englishName} (${lang.nativeName}). Return all updated fields."
+                "FULL LANGUAGE CONVERSION: Convert the ENTIRE lesson plan (all 22 sections, introQa, evaluationQa, activityTable including evaluation, keyWords, solvedExercises, blackboardSummary, teachingScript, imagePrompts including labels inside promptText, and blackboardGuide) accurately into ${lang.englishName} (${lang.nativeName}). Return all updated fields."
             targetSection.isNotBlank() ->
                 "TARGETED EDIT: Focus ONLY on '$targetSection' as requested. Return ONLY the JSON keys that actually change; omit untouched sections so existing content is preserved."
             else ->
@@ -207,10 +259,14 @@ Ensure at least 3 introQa items, at least 4 evaluationQa items, at least 4 rich 
         }
         val compactExisting = JSONObject()
             .put("request", existing.request.toJson())
+            .put("unitName", existing.effectiveUnitName)
             .put("sections", JSONObject().apply { existing.sections.forEach { (k, v) -> put(k, v) } })
             .put("introQa", JSONArray().apply { existing.introQa.forEach { put(it.toJson()) } })
             .put("evaluationQa", JSONArray().apply { existing.evaluationQa.forEach { put(it.toJson()) } })
             .put("activityTable", JSONArray().apply { existing.activityTable.forEach { put(it.toJson()) } })
+            .put("keyWords", JSONArray(existing.keyWords))
+            .put("solvedExercises", JSONArray(existing.solvedExercises))
+            .put("blackboardSummary", existing.effectiveBlackboardWriting)
             .put("teachingScript", existing.teachingScript.toJson())
             .put("imagePrompts", JSONArray().apply { existing.imagePrompts.forEach { put(it.toJson()) } })
             .put("blackboardGuide", existing.blackboardGuide.toJson())
@@ -229,7 +285,8 @@ Existing Lesson Plan JSON:
 $compactExisting
 
 Rules:
-- Return ONLY a valid JSON object containing the changed keys (any subset of: "sections", "introQa", "evaluationQa", "activityTable", "teachingScript", "imagePrompts", "blackboardGuide").
+- Return ONLY a valid JSON object containing the changed keys (any subset of: "meta", "sections", "introQa", "evaluationQa", "activityTable", "keyWords", "solvedExercises", "blackboardSummary", "teachingScript", "imagePrompts", "blackboardGuide").
+- When editing "blackboard_writing" or asked for "Blackboard Writing", write crisp ready-to-copy numbered headings with short bullet points in "blackboardSummary" (and matching "sections.blackboard_writing").
 - Inside "sections", include ONLY the section keys you updated.
 - For "imagePrompts", preserve pencil sketch hand-drawn notebook illustration style, clean black outlines, white background, minimal shading, readable labels in ${lang.englishName}, blackboard-reproducible clarity, and exact section-heading placement (no page numbers).
 - Maintain classroom accuracy for ${existing.request.className} ${existing.request.subject} (${existing.request.topic}).
@@ -255,6 +312,12 @@ Rules:
 
     fun parseGeneratedLesson(rawText: String, request: BedRequest): BedLessonPlan {
         val root = JSONObject(stripJsonFence(rawText))
+        val metaObj = root.optJSONObject("meta")
+        val resolvedClass = request.className.ifBlank { metaObj?.optString("className")?.trim().orEmpty() }
+        val resolvedSubject = request.subject.ifBlank { metaObj?.optString("subject")?.trim().orEmpty() }
+        val resolvedUnit = request.unitName.ifBlank { metaObj?.optString("unitName")?.trim().orEmpty() }
+        val resolvedTopic = request.topic.ifBlank { metaObj?.optString("lessonTitle")?.trim().orEmpty() }
+
         val secObj = root.optJSONObject("sections") ?: JSONObject()
         val sections = linkedMapOf<String, String>()
         BedSection.entries.forEach { sec ->
@@ -265,12 +328,26 @@ Rules:
             throw IllegalStateException("Gemini did not return structured B.Ed. sections. Please try again.")
         }
         if (sections[BedSection.LESSON_NAME.key].isNullOrBlank()) {
-            sections[BedSection.LESSON_NAME.key] = request.topic
+            sections[BedSection.LESSON_NAME.key] = resolvedTopic.ifBlank { "Lesson Plan" }
         }
+        val finalTopic = resolvedTopic.ifBlank { sections[BedSection.LESSON_NAME.key].orEmpty().lineSequence().firstOrNull()?.trim().orEmpty() }
+        val resolvedReq = request.copy(
+            className = resolvedClass,
+            subject = resolvedSubject,
+            topic = finalTopic,
+            unitName = resolvedUnit,
+        )
 
         val introQa = parseQaList(root.optJSONArray("introQa"))
         val evalQa = parseQaList(root.optJSONArray("evaluationQa"))
         val table = parseActivityTable(root.optJSONArray("activityTable"))
+        val keyWords = parseStringList(root.optJSONArray("keyWords"))
+        val solvedExercises = parseStringList(root.optJSONArray("solvedExercises"))
+        val blackboardSummary = root.optString("blackboardSummary").trim()
+            .ifBlank { sections[BedSection.BLACKBOARD_WRITING.key].orEmpty().trim() }
+        if (sections[BedSection.BLACKBOARD_WRITING.key].isNullOrBlank() && blackboardSummary.isNotBlank()) {
+            sections[BedSection.BLACKBOARD_WRITING.key] = blackboardSummary
+        }
         val script = BedTeachingScript.fromJson(root.optJSONObject("teachingScript"))
         val images = parseImagePrompts(root.optJSONArray("imagePrompts"))
         val board = BedBlackboardGuide.fromJson(root.optJSONObject("blackboardGuide"))
@@ -289,7 +366,7 @@ Rules:
 
         return BedLessonPlan(
             id = UUID.randomUUID().toString(),
-            request = request,
+            request = resolvedReq,
             sections = sections,
             activityTable = table,
             introQa = introQa,
@@ -298,6 +375,10 @@ Rules:
             imagePrompts = images,
             blackboardGuide = board,
             editHistory = emptyList(),
+            unitName = resolvedUnit,
+            keyWords = keyWords,
+            solvedExercises = solvedExercises,
+            blackboardSummary = blackboardSummary,
         )
     }
 
@@ -322,6 +403,17 @@ Rules:
         val introQa = if (patch.has("introQa")) parseQaList(patch.optJSONArray("introQa")).ifEmpty { existing.introQa } else existing.introQa
         val evalQa = if (patch.has("evaluationQa")) parseQaList(patch.optJSONArray("evaluationQa")).ifEmpty { existing.evaluationQa } else existing.evaluationQa
         val table = if (patch.has("activityTable")) parseActivityTable(patch.optJSONArray("activityTable")).ifEmpty { existing.activityTable } else existing.activityTable
+        val keyWords = if (patch.has("keyWords")) parseStringList(patch.optJSONArray("keyWords")).ifEmpty { existing.keyWords } else existing.keyWords
+        val solvedExercises = if (patch.has("solvedExercises")) parseStringList(patch.optJSONArray("solvedExercises")).ifEmpty { existing.solvedExercises } else existing.solvedExercises
+        val blackboardSummary = patch.optString("blackboardSummary").trim().ifBlank {
+            if (patch.optJSONObject("sections")?.has(BedSection.BLACKBOARD_WRITING.key) == true) {
+                mergedSections[BedSection.BLACKBOARD_WRITING.key].orEmpty()
+            } else {
+                existing.blackboardSummary
+            }
+        }
+        val unitName = patch.optJSONObject("meta")?.optString("unitName")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: existing.unitName
 
         val script = patch.optJSONObject("teachingScript")?.let { sp ->
             BedTeachingScript(
@@ -360,7 +452,8 @@ Rules:
             )
         } ?: existing.blackboardGuide
 
-        val nextReq = if (targetLanguage != null) existing.request.copy(language = targetLanguage) else existing.request
+        val nextReq = (if (targetLanguage != null) existing.request.copy(language = targetLanguage) else existing.request)
+            .copy(unitName = unitName)
 
         return existing.copy(
             request = nextReq,
@@ -373,7 +466,18 @@ Rules:
             blackboardGuide = board,
             editHistory = (existing.editHistory + instruction).takeLast(12),
             updatedAtMs = System.currentTimeMillis(),
+            unitName = unitName,
+            keyWords = keyWords,
+            solvedExercises = solvedExercises,
+            blackboardSummary = blackboardSummary,
         )
+    }
+
+    private fun parseStringList(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            arr.optString(i).trim().takeIf { it.isNotEmpty() }
+        }
     }
 
     private fun parseQaList(arr: JSONArray?): List<BedQaPair> {
@@ -402,6 +506,7 @@ Rules:
         apiKey: String,
         prompt: String,
         temperature: Double,
+        images: List<BedInputImage> = emptyList(),
     ): Result<String> {
         val client = http.newBuilder()
             .connectTimeout(20, TimeUnit.SECONDS)
@@ -413,12 +518,13 @@ Rules:
 
         for (model in liveModelCandidates()) {
             // 1. Try direct TEXT output on Gemini Live first (exact JSON when supported).
-            Diag.i("bed-gen: trying Gemini Live ($model) [TEXT]")
+            Diag.i("bed-gen: trying Gemini Live ($model) [TEXT, images=${images.size}]")
             val textResult = callGeminiLive(
                 client = client,
                 apiKey = apiKey,
                 setupJson = buildLiveTextSetupMessage(model, temperature),
                 prompt = prompt,
+                images = images,
                 timeoutMs = LIVE_TEXT_TIMEOUT_MS,
             )
             if (textResult.isSuccess) {
@@ -438,13 +544,15 @@ Rules:
 
             // 2. Native-audio Live models (e.g., gemini-3.1-flash-live-preview) only accept AUDIO modality
             //    with outputAudioTranscription enabled — still 100% Gemini Live WebSocket.
-            Diag.i("bed-gen: trying Gemini Live ($model) [AUDIO+transcription]")
+            Diag.i("bed-gen: trying Gemini Live ($model) [AUDIO+transcription, images=${images.size}]")
             val audioResult = callGeminiLive(
                 client = client,
                 apiKey = apiKey,
                 setupJson = buildLiveAudioTranscriptionSetupMessage(model, temperature),
                 prompt = prompt,
+                images = images,
                 timeoutMs = LIVE_AUDIO_TIMEOUT_MS,
+                sendImagesAsRealtimeVideo = false,
             )
             if (audioResult.isSuccess) {
                 val raw = audioResult.getOrThrow()
@@ -460,8 +568,59 @@ Rules:
                 lastError = err?.message ?: lastError
                 Diag.w("bed-gen: Gemini Live ($model) [AUDIO+transcription] failed ($lastError)")
             }
+
+            // 3. Fallback for Live models that prefer realtimeInput.video frames over clientContent inlineData.
+            if (images.isNotEmpty()) {
+                Diag.i("bed-gen: trying Gemini Live ($model) [AUDIO+realtimeVideo]")
+                val videoResult = callGeminiLive(
+                    client = client,
+                    apiKey = apiKey,
+                    setupJson = buildLiveAudioTranscriptionSetupMessage(model, temperature),
+                    prompt = prompt,
+                    images = images,
+                    timeoutMs = LIVE_AUDIO_TIMEOUT_MS,
+                    sendImagesAsRealtimeVideo = true,
+                )
+                if (videoResult.isSuccess) {
+                    val raw = videoResult.getOrThrow()
+                    if (isValidJsonObject(raw)) {
+                        Diag.i("bed-gen: succeeded via Gemini Live ($model) [AUDIO+realtimeVideo]")
+                        return Result.success(raw)
+                    }
+                    lastError = "Gemini Live returned incomplete JSON. Please try again."
+                } else {
+                    val err = videoResult.exceptionOrNull()
+                    if (err is AuthRejectedException) return Result.failure(err)
+                    lastError = err?.message ?: lastError
+                }
+            }
         }
         return Result.failure(IllegalStateException(lastError))
+    }
+
+    /** Builds a Gemini Live clientContent turn carrying optional textbook JPEG pages + text prompt. */
+    internal fun buildLiveMultimodalUserMessage(
+        prompt: String,
+        images: List<BedInputImage>,
+    ): String {
+        if (images.isEmpty()) return LiveProtocol.userTextMessage(prompt)
+        val parts = JSONArray()
+        images.forEachIndexed { idx, img ->
+            parts.put(JSONObject().put("text", "${img.label} ${idx + 1}:"))
+            parts.put(
+                JSONObject().put(
+                    "inlineData",
+                    JSONObject()
+                        .put("mimeType", img.mimeType.ifBlank { "image/jpeg" })
+                        .put("data", Base64.getEncoder().encodeToString(img.bytes)),
+                ),
+            )
+        }
+        parts.put(JSONObject().put("text", prompt))
+        val turn = JSONObject().put("role", "user").put("parts", parts)
+        return JSONObject()
+            .put("clientContent", JSONObject().put("turns", JSONArray().put(turn)).put("turnComplete", true))
+            .toString()
     }
 
     private suspend fun callGeminiLive(
@@ -469,7 +628,9 @@ Rules:
         apiKey: String,
         setupJson: String,
         prompt: String,
+        images: List<BedInputImage> = emptyList(),
         timeoutMs: Long,
+        sendImagesAsRealtimeVideo: Boolean = false,
     ): Result<String> {
         val result = withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine { cont ->
@@ -516,7 +677,13 @@ Rules:
                         private fun handleLiveMessage(webSocket: WebSocket, raw: String) {
                             val json = runCatching { JSONObject(raw) }.getOrNull() ?: return
                             if (json.has("setupComplete") && promptSent.compareAndSet(false, true)) {
-                                if (!webSocket.send(LiveProtocol.userTextMessage(prompt))) {
+                                val sentOk = if (images.isNotEmpty() && sendImagesAsRealtimeVideo) {
+                                    images.all { webSocket.send(LiveProtocol.videoMessage(it.bytes)) } &&
+                                        webSocket.send(LiveProtocol.userTextMessage(prompt))
+                                } else {
+                                    webSocket.send(buildLiveMultimodalUserMessage(prompt, images))
+                                }
+                                if (!sentOk) {
                                     finish(webSocket, Result.failure(IOException("Failed to send prompt to Gemini Live.")))
                                 }
                                 return

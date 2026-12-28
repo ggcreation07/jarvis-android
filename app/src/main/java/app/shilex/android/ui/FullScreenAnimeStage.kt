@@ -60,7 +60,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import app.shilex.android.Branding
 import app.shilex.android.R
 import app.shilex.android.assistant.Phase
@@ -99,6 +102,8 @@ fun FullScreenAnimeStage(
     }
 
     val liveSignal by SpeechExpressionBus.signal.collectAsStateWithLifecycle()
+    val envBucket = (liveSignal.speakingEnvelope * 5f).toInt()
+    val rateBucket = (liveSignal.speakingRate * 4f).toInt()
     val liveEmotion = remember(
         latestAssistantReply,
         latestUserMessage,
@@ -109,6 +114,8 @@ fun FullScreenAnimeStage(
         liveSignal.speakingPitch,
         liveSignal.listeningPitch,
         liveSignal.listeningEnvelope,
+        envBucket,
+        rateBucket,
     ) {
         AnimeEmotionDetector.detect(
             latestReply = latestAssistantReply,
@@ -121,29 +128,32 @@ fun FullScreenAnimeStage(
     val latestSignal by rememberUpdatedState(liveSignal)
     val latestEmotion by rememberUpdatedState(liveEmotion)
     val latestLevel by rememberUpdatedState(level)
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     val choreographer = remember { DynamicStageChoreographer() }
     var camState by remember { mutableStateOf(StageCameraState()) }
     var particleClock by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(Unit) {
-        var lastNs = 0L
-        while (true) {
-            val frameNs = withFrameNanos { it }
-            if (lastNs == 0L) {
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var lastNs = 0L
+            while (true) {
+                val frameNs = withFrameNanos { it }
+                if (lastNs == 0L) {
+                    lastNs = frameNs
+                    continue
+                }
+                val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
                 lastNs = frameNs
-                continue
+                particleClock = (particleClock + dt) % 10_000f
+                camState = choreographer.step(
+                    dtSeconds = dt,
+                    phase = latestPhase,
+                    signal = latestSignal,
+                    emotion = latestEmotion,
+                    fallbackLevel = latestLevel,
+                )
             }
-            val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
-            lastNs = frameNs
-            particleClock = (particleClock + dt) % 10_000f
-            camState = choreographer.step(
-                dtSeconds = dt,
-                phase = latestPhase,
-                signal = latestSignal,
-                emotion = latestEmotion,
-                fallbackLevel = latestLevel,
-            )
         }
     }
 

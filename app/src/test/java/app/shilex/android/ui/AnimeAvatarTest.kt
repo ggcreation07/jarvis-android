@@ -873,6 +873,87 @@ class AnimeAvatarTest {
         assertTrue("Camera should return smoothly to stomach-up close-up (${settled.zoom})", settled.zoom > 1.55f)
         assertEquals(StageMotionStyle.Calm, settled.motionStyle)
     }
+
+    @Test
+    fun universalPersonalityProfilesMultiVisemeSyncAndAntiShearFullBodyWorkAcrossAllCharacters() {
+        // 1. All 12 characters resolve unique tailored personalities, and future unknown characters fall back safely.
+        val femaleProfiles = AnimeCharacterCatalog.forCategory(AssistantCategory.Female).map { AnimePersonalityProfile.forSpec(it) }
+        val maleProfiles = AnimeCharacterCatalog.forCategory(AssistantCategory.Male).map { AnimePersonalityProfile.forSpec(it) }
+        assertEquals(6, femaleProfiles.size)
+        assertEquals(6, maleProfiles.size)
+        assertTrue(femaleProfiles.toSet().size >= 5)
+        assertTrue(maleProfiles.toSet().size >= 5)
+        assertTrue("Female hair physics average should exceed male", femaleProfiles.map { it.hairPhysicsScale }.average() > maleProfiles.map { it.hairPhysicsScale }.average())
+
+        // 2. Multilingual conversational meaning + new emotions (Excited, Serious, Playful).
+        assertEquals(AnimeEmotion.Excited, AnimeEmotionDetector.detect("Awesome, zabardast kaam kiya!", Phase.Speaking))
+        assertEquals(AnimeEmotion.Serious, AnimeEmotionDetector.detect("Important warning: dhyan se suno.", Phase.Speaking))
+        assertEquals(AnimeEmotion.Playful, AnimeEmotionDetector.detect("Hello boss, ek secret bataun.", Phase.Speaking))
+        assertEquals(AnimeEmotion.Funny, AnimeEmotionDetector.detect("Haha yeh joke badiya tha", Phase.Speaking))
+        assertEquals(AnimeEmotion.Sad, AnimeEmotionDetector.detect("Sorry yaar, mujhe bura laga.", Phase.Speaking))
+
+        // 3. Multi-viseme real-time mouth sync obeys Speaking state and distinct vowel cues.
+        val baseSig = app.shilex.android.audio.SpeechSignal(hasLiveAudio = true, speakingEnvelope = 0.72f, speakingPitch = 0.50f)
+        assertEquals(AnimeViseme.Smile, AnimeMouthSync.resolveViseme(Phase.Listening, baseSig, AnimeEmotion.Happy, 0f))
+        assertEquals(AnimeViseme.Smirk, AnimeMouthSync.resolveViseme(Phase.Listening, baseSig, AnimeEmotion.Playful, 0f))
+        assertEquals(AnimeViseme.Sad, AnimeMouthSync.resolveViseme(Phase.Off, baseSig, AnimeEmotion.Sad, 0f))
+        assertEquals(AnimeViseme.Laugh, AnimeMouthSync.resolveViseme(Phase.Speaking, baseSig, AnimeEmotion.Funny, 0.72f))
+        assertEquals(AnimeViseme.Surprised, AnimeMouthSync.resolveViseme(Phase.Speaking, baseSig, AnimeEmotion.Surprised, 0.60f))
+        assertEquals(AnimeViseme.OO, AnimeMouthSync.resolveViseme(Phase.Speaking, baseSig.copy(visemeHint = "OO"), AnimeEmotion.Neutral, 0.55f))
+        assertEquals(AnimeViseme.EE, AnimeMouthSync.resolveViseme(Phase.Speaking, baseSig.copy(visemeHint = "EE"), AnimeEmotion.Neutral, 0.55f))
+        assertEquals(AnimeViseme.OH, AnimeMouthSync.resolveViseme(Phase.Speaking, baseSig.copy(visemeHint = "OH"), AnimeEmotion.Neutral, 0.55f))
+        assertEquals(AnimeViseme.AA, AnimeMouthSync.resolveViseme(Phase.Speaking, baseSig.copy(visemeHint = "AA"), AnimeEmotion.Neutral, 0.55f))
+        assertEquals(AnimeViseme.MM, AnimeMouthSync.resolveViseme(Phase.Speaking, baseSig.copy(speakingPaused = true), AnimeEmotion.Neutral, 0.5f))
+
+        // 4. Real-time PCM spectral analyzer separates low-frequency vowels from bright high-frequency sounds.
+        fun makeSinePcm(freqHz: Double, sampleRate: Int = 16_000, samples: Int = 640): ByteArray {
+            val out = ByteArray(samples * 2)
+            for (i in 0 until samples) {
+                val s = (kotlin.math.sin(2.0 * Math.PI * freqHz * i / sampleRate) * 14_000.0).toInt().coerceIn(-32768, 32767)
+                out[2 * i] = (s and 0xFF).toByte()
+                out[2 * i + 1] = ((s ushr 8) and 0xFF).toByte()
+            }
+            return out
+        }
+        val lowMetrics = app.shilex.android.audio.PcmAcousticAnalyzer.analyze16BitPcm(makeSinePcm(260.0), 16_000)
+        val highMetrics = app.shilex.android.audio.PcmAcousticAnalyzer.analyze16BitPcm(makeSinePcm(1950.0), 16_000)
+        assertTrue("Low vowel tone must have stronger lowBandNorm (${lowMetrics.lowBandNorm} vs ${highMetrics.lowBandNorm})", lowMetrics.lowBandNorm > highMetrics.lowBandNorm)
+        assertTrue("Bright tone must have stronger highBandNorm (${highMetrics.highBandNorm} vs ${lowMetrics.highBandNorm})", highMetrics.highBandNorm > lowMetrics.highBandNorm)
+        assertEquals("EE", highMetrics.visemeHint)
+        assertTrue("Low tone should map to OO or OH (got ${lowMetrics.visemeHint})", lowMetrics.visemeHint == "OO" || lowMetrics.visemeHint == "OH")
+
+        // 5. Anti-shear verification: NO character bends into a grotesque diagonal parallelogram during Groove!
+        val mesh = FloatArray(AnimeFullBodyRig.FLOAT_ARRAY_SIZE)
+        val cols = AnimeFullBodyRig.MESH_COLS + 1
+        val dstW = 360f
+        val dstH = dstW * AnimeFullBodyRig.FULL_BODY_HEIGHT_RATIO
+        val groovePose = AnimeMotionEngine.pose(Phase.Speaking, AssistantCategory.Female, AnimeEmotion.Happy, 0.5f, 0.8f, 0.6f)
+        val chestRow = (0.31f * AnimeFullBodyRig.MESH_ROWS).toInt()
+        val hipRow = (0.52f * AnimeFullBodyRig.MESH_ROWS).toInt()
+        val centerCol = AnimeFullBodyRig.MESH_COLS / 2
+        AnimeCharacterCatalog.all.forEach { spec ->
+            AnimeFullBodyRig.computeMeshVertices(
+                outVerts = mesh,
+                dstLeft = 0f,
+                dstTop = 0f,
+                dstW = dstW,
+                dstH = dstH,
+                density = 2f,
+                spec = spec,
+                pose = groovePose,
+                motionStyle = StageMotionStyle.Groove,
+                actionPhase = 1.57f, // peak sway
+                actionIntensity = 1f,
+            )
+            val chestX = mesh[(chestRow * cols + centerCol) * 2]
+            val hipX = mesh[(hipRow * cols + centerCol) * 2]
+            val shearPx = kotlin.math.abs(hipX - chestX)
+            assertTrue(
+                "${spec.id} horizontal torso-hip shear too large during Groove ($shearPx px vs max ${dstW * 0.045f} px)",
+                shearPx <= dstW * 0.045f,
+            )
+        }
+    }
 }
 
 

@@ -198,4 +198,88 @@ class ChatAttachmentTest {
         assertNull(ChatAttachmentAnalyzer.extractResponseText("""{"candidates":[]}"""))
         assertNull(ChatAttachmentAnalyzer.extractResponseText("not json"))
     }
+
+    @Test
+    fun geminiLivePayloadAndSendGatingWorkProperly() {
+        val models = ChatAttachmentAnalyzer.liveModelCandidates()
+        assertTrue(models.isNotEmpty())
+        assertTrue(models.all { it.contains("live", ignoreCase = true) })
+        assertFalse(models.contains("gemini-2.0-flash"))
+        assertFalse(models.contains("gemini-2.5-flash"))
+        assertFalse(models.contains("gemini-flash-latest"))
+
+        // Send stays locked while any file is preparing or while analyzing.
+        assertFalse(ChatAttachment.isSendEnabled(hasText = false, readyCount = 0, preparingCount = 0, analyzing = false))
+        assertFalse(ChatAttachment.isSendEnabled(hasText = true, readyCount = 1, preparingCount = 1, analyzing = false))
+        assertFalse(ChatAttachment.isSendEnabled(hasText = false, readyCount = 2, preparingCount = 1, analyzing = false))
+        assertFalse(ChatAttachment.isSendEnabled(hasText = true, readyCount = 2, preparingCount = 0, analyzing = true))
+        assertTrue(ChatAttachment.isSendEnabled(hasText = false, readyCount = 2, preparingCount = 0, analyzing = false))
+        assertTrue(ChatAttachment.isSendEnabled(hasText = true, readyCount = 0, preparingCount = 0, analyzing = false))
+
+        val photo = File.createTempFile("live_photo_", ".jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val videoFrame = File.createTempFile("live_vid_", ".jpg").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+        val pdfPage = File.createTempFile("live_pdf_", ".jpg").apply { writeBytes(byteArrayOf(7, 8, 9)) }
+        try {
+            val (liveJson, _, rawFrames) = ChatAttachmentAnalyzer.buildLivePayload(
+                attachments = listOf(
+                    ChatAttachment(
+                        kind = AttachmentKind.Photo,
+                        displayName = "page1.jpg",
+                        mimeType = "image/jpeg",
+                        sizeBytes = 3,
+                        localPath = photo.absolutePath,
+                    ),
+                    ChatAttachment(
+                        kind = AttachmentKind.Video,
+                        displayName = "clip.mp4",
+                        mimeType = "video/mp4",
+                        sizeBytes = 1000,
+                        localPath = videoFrame.absolutePath,
+                        framePaths = listOf(videoFrame.absolutePath),
+                    ),
+                    ChatAttachment(
+                        kind = AttachmentKind.Document,
+                        displayName = "lesson.pdf",
+                        mimeType = "application/pdf",
+                        sizeBytes = 2000,
+                        localPath = pdfPage.absolutePath,
+                        framePaths = listOf(pdfPage.absolutePath),
+                    ),
+                    ChatAttachment(
+                        kind = AttachmentKind.Document,
+                        displayName = "notes.txt",
+                        mimeType = "text/plain",
+                        sizeBytes = 120,
+                        localPath = "",
+                        extractedText = "Unit Four Read a Book",
+                    ),
+                ),
+                userQuestion = "Explain all files",
+                assistantName = "JARVIS",
+                replyLanguage = "Auto",
+            )
+            val parts = org.json.JSONObject(liveJson)
+                .getJSONObject("clientContent")
+                .getJSONArray("turns")
+                .getJSONObject(0)
+                .getJSONArray("parts")
+            val mimes = mutableListOf<String>()
+            val combinedText = StringBuilder()
+            for (i in 0 until parts.length()) {
+                val p = parts.getJSONObject(i)
+                if (p.has("inlineData")) mimes += p.getJSONObject("inlineData").getString("mimeType")
+                if (p.has("text")) combinedText.append(p.getString("text")).append('\n')
+            }
+            // Gemini Live gets ONLY image/jpeg frames for photos, video frames, and rendered PDF pages (never raw application/pdf).
+            assertEquals(listOf("image/jpeg", "image/jpeg", "image/jpeg"), mimes)
+            assertEquals(3, rawFrames.size)
+            assertTrue(combinedText.toString().contains("Video frame 1:"))
+            assertTrue(combinedText.toString().contains("PDF Page 1:"))
+            assertTrue(combinedText.toString().contains("Unit Four Read a Book"))
+        } finally {
+            photo.delete()
+            videoFrame.delete()
+            pdfPage.delete()
+        }
+    }
 }

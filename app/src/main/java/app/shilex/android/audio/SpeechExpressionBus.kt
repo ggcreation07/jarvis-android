@@ -20,6 +20,9 @@ data class AcousticMetrics(
     val amplitude: Float,
     val pitchNorm: Float,
     val syllableTransient: Float,
+    val lowBandNorm: Float = 0.5f,
+    val highBandNorm: Float = 0.5f,
+    val visemeHint: String = "",
 )
 
 /**
@@ -56,6 +59,12 @@ data class SpeechSignal(
     val spokenEmotionHintText: String = "",
     /** Latest spoken user text for context-aware expressions while listening. */
     val userEmotionHintText: String = "",
+    /** Low-frequency vowel openness energy `[0f, 1f]` (strong on 'aa'/'oh'/'oo'). */
+    val lowBandNorm: Float = 0.5f,
+    /** High-frequency consonant/bright vowel energy `[0f, 1f]` (strong on 'ee'/'i'/'s'/'f'). */
+    val highBandNorm: Float = 0.5f,
+    /** Optional real-time phonetic viseme cue (`"AA"`, `"EE"`, `"OH"`, `"OO"`, `"MM"`, or `""`). */
+    val visemeHint: String = "",
 )
 
 /** Fast allocation-free analyzer converting PCM audio chunks into normalized amplitude, pitch, and syllable onset. */
@@ -73,13 +82,22 @@ internal object PcmAcousticAnalyzer {
             return AcousticMetrics(amplitude = 0f, pitchNorm = 0.5f, syllableTransient = 0f)
         }
         var sumSq = 0.0
+        var sumLowSq = 0.0
+        var sumHighSq = 0.0
         var zeroCrossings = 0
         var prevSample = (pcm[0].toInt() and 0xFF) or (pcm[1].toInt() shl 8)
+        var lowFiltered = prevSample.toDouble()
         sumSq += prevSample.toDouble() * prevSample
 
         for (i in 1 until sampleCount) {
             val s = (pcm[2 * i].toInt() and 0xFF) or (pcm[2 * i + 1].toInt() shl 8)
-            sumSq += s.toDouble() * s
+            val sd = s.toDouble()
+            sumSq += sd * sd
+            // Lightweight 1-pole low-pass / high-pass split (~700 Hz crossover) for vowel formant cueing.
+            lowFiltered += 0.22 * (sd - lowFiltered)
+            val highPart = sd - lowFiltered
+            sumLowSq += lowFiltered * lowFiltered
+            sumHighSq += highPart * highPart
             if ((s >= 0 && prevSample < 0) || (s < 0 && prevSample >= 0)) {
                 zeroCrossings++
             }
@@ -98,11 +116,25 @@ internal object PcmAcousticAnalyzer {
         } else {
             0.5f
         }
+        val totalBand = (sumLowSq + sumHighSq).coerceAtLeast(1.0)
+        val lowBand = if (perceptualAmp > 0.04f) (sumLowSq / totalBand).toFloat().coerceIn(0f, 1f) else 0.5f
+        val highBand = if (perceptualAmp > 0.04f) (sumHighSq / totalBand).toFloat().coerceIn(0f, 1f) else 0.5f
+        val visemeHint = when {
+            perceptualAmp < 0.06f -> "MM"
+            highBand > 0.52f || pitchNorm > 0.66f -> "EE"
+            lowBand > 0.78f && pitchNorm < 0.34f -> "OO"
+            lowBand > 0.64f && pitchNorm < 0.48f -> "OH"
+            perceptualAmp > 0.24f -> "AA"
+            else -> "MM"
+        }
         val transient = max(0f, (perceptualAmp - prevAmplitude) * 2.1f).coerceIn(0f, 1f)
         return AcousticMetrics(
             amplitude = perceptualAmp,
             pitchNorm = pitchNorm,
             syllableTransient = transient,
+            lowBandNorm = lowBand,
+            highBandNorm = highBand,
+            visemeHint = visemeHint,
         )
     }
 
@@ -203,6 +235,9 @@ object SpeechExpressionBus {
                 syllablePulse = if (isPaused) 0f else max(metrics.syllableTransient, metrics.amplitude * 0.7f),
                 speakingPaused = isPaused,
                 lastAudioAtMs = t,
+                lowBandNorm = metrics.lowBandNorm,
+                highBandNorm = metrics.highBandNorm,
+                visemeHint = if (isPaused) "MM" else metrics.visemeHint,
             )
         }
     }
@@ -356,6 +391,9 @@ object SpeechExpressionBus {
                 syllablePulse = if (pause) 0f else max(metrics.syllableTransient, metrics.amplitude * 0.78f),
                 speakingPaused = pause,
                 lastAudioAtMs = t,
+                lowBandNorm = metrics.lowBandNorm,
+                highBandNorm = metrics.highBandNorm,
+                visemeHint = if (pause) "MM" else metrics.visemeHint,
             )
         }
     }
@@ -384,6 +422,16 @@ object SpeechExpressionBus {
             (meta.avgEnvelope * (0.72f + 0.35f * wordLenFactor)).coerceIn(0.28f, 1.0f)
         }
 
+        val visemeFromSlice = when {
+            isPunctuationPause -> "MM"
+            lower.any { it == 'o' || it == 'ओ' || it == 'ऑ' } -> "OH"
+            lower.any { it == 'u' || it == 'w' || it == 'ऊ' || it == 'उ' } -> "OO"
+            lower.any { it == 'e' || it == 'i' || it == 'y' || it == 'इ' || it == 'ई' || it == 'ए' } -> "EE"
+            lower.any { it == 'a' || it == 'अ' || it == 'आ' } -> "AA"
+            lower.any { it == 'm' || it == 'b' || it == 'p' || it == 'म' || it == 'ब' || it == 'प' } -> "MM"
+            else -> "AA"
+        }
+
         _signal.update {
             it.copy(
                 hasLiveAudio = true,
@@ -393,6 +441,7 @@ object SpeechExpressionBus {
                 syllablePulse = if (isPunctuationPause) 0f else (0.65f + 0.35f * wordLenFactor).coerceIn(0f, 1f),
                 speakingPaused = isPunctuationPause,
                 lastAudioAtMs = t,
+                visemeHint = visemeFromSlice,
             )
         }
     }

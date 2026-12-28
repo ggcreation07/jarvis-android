@@ -34,7 +34,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import app.shilex.android.R
 import app.shilex.android.assistant.Phase
 import app.shilex.android.audio.SpeechExpressionBus
@@ -49,19 +52,69 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+/** Phoneme / expression mouth shapes driven by real-time audio acoustics and emotional context. */
+enum class AnimeViseme {
+    Rest,
+    MM,
+    AA,
+    EE,
+    OH,
+    OO,
+    Smile,
+    Laugh,
+    Surprised,
+    Sad,
+    Smirk,
+}
+
 /** Pure math helper driving real-time audio-synced multi-viseme anime lip-sync & shape modulation. */
 internal object AnimeMouthSync {
     data class MouthFrame(
         val open: Float,
         val jawDropNorm: Float,
         val widthMod: Float,
+        val viseme: AnimeViseme = AnimeViseme.Rest,
     )
 
     data class MouthTarget(
         val open: Float,
         val jawDropNorm: Float,
         val widthMod: Float,
+        val viseme: AnimeViseme = AnimeViseme.Rest,
     )
+
+    /** Resolves active viseme strictly from live acoustic metrics + emotion (closed/resting outside Speaking). */
+    fun resolveViseme(
+        phase: Phase,
+        signal: SpeechSignal,
+        emotion: AnimeEmotion,
+        mouthOpen: Float,
+    ): AnimeViseme {
+        if (phase != Phase.Speaking) {
+            return when (emotion) {
+                AnimeEmotion.Sad, AnimeEmotion.Crying -> AnimeViseme.Sad
+                AnimeEmotion.Playful -> AnimeViseme.Smirk
+                AnimeEmotion.Happy, AnimeEmotion.Excited, AnimeEmotion.Funny -> AnimeViseme.Smile
+                else -> AnimeViseme.Rest
+            }
+        }
+        if (signal.speakingPaused || mouthOpen <= 0.08f) return AnimeViseme.MM
+        if (emotion == AnimeEmotion.Funny && mouthOpen > 0.36f) return AnimeViseme.Laugh
+        if (emotion == AnimeEmotion.Surprised && mouthOpen > 0.32f) return AnimeViseme.Surprised
+        return when (signal.visemeHint) {
+            "OO" -> AnimeViseme.OO
+            "OH" -> AnimeViseme.OH
+            "EE" -> AnimeViseme.EE
+            "AA" -> AnimeViseme.AA
+            "MM" -> if (mouthOpen > 0.24f) AnimeViseme.AA else AnimeViseme.MM
+            else -> when {
+                signal.highBandNorm > 0.54f || signal.speakingPitch > 0.66f -> AnimeViseme.EE
+                signal.lowBandNorm > 0.78f && signal.speakingPitch < 0.36f -> AnimeViseme.OO
+                signal.lowBandNorm > 0.64f && signal.speakingPitch < 0.48f -> AnimeViseme.OH
+                else -> AnimeViseme.AA
+            }
+        }
+    }
 
     /**
      * Real-time audio-driven lip-sync target integrating Gemini PCM / Android TTS envelope,
@@ -73,13 +126,14 @@ internal object AnimeMouthSync {
         signal: SpeechSignal,
         fallbackLevel: Float,
         clockSeconds: Float,
+        emotion: AnimeEmotion = AnimeEmotion.Neutral,
     ): MouthTarget {
         if (phase != Phase.Speaking) {
-            return MouthTarget(open = 0f, jawDropNorm = 0f, widthMod = 1f)
+            return MouthTarget(open = 0f, jawDropNorm = 0f, widthMod = 1f, viseme = resolveViseme(phase, signal, emotion, 0f))
         }
         if (signal.hasLiveAudio) {
             if (signal.speakingPaused || signal.speakingEnvelope <= 0.04f) {
-                return MouthTarget(open = 0f, jawDropNorm = 0f, widthMod = 1f)
+                return MouthTarget(open = 0f, jawDropNorm = 0f, widthMod = 1f, viseme = AnimeViseme.MM)
             }
             val env = signal.speakingEnvelope.coerceIn(0f, 1f)
             val rate = signal.speakingRate.coerceIn(0.65f, 1.85f)
@@ -93,12 +147,14 @@ internal object AnimeMouthSync {
             // Brighter high-pitch vowels ("ee"/"aa") widen slightly; deeper tones ("oo"/"oh") round subtly.
             val widthMod = (0.93f + pitch * 0.13f + 0.02f * pulse).coerceIn(0.91f, 1.07f)
             val jawDrop = (drivenOpen * (0.90f + 0.18f * pulse + (1f - pitch) * 0.08f)).coerceIn(0f, 1.15f)
-            return MouthTarget(open = drivenOpen, jawDropNorm = jawDrop, widthMod = widthMod)
+            val viseme = resolveViseme(phase, signal, emotion, drivenOpen)
+            return MouthTarget(open = drivenOpen, jawDropNorm = jawDrop, widthMod = widthMod, viseme = viseme)
         }
 
         val open = targetOpen(phase, fallbackLevel, clockSeconds)
         val frame = mouthFrame(phase, open, clockSeconds)
-        return MouthTarget(open = frame.open, jawDropNorm = frame.jawDropNorm, widthMod = frame.widthMod)
+        val viseme = resolveViseme(phase, signal, emotion, frame.open)
+        return MouthTarget(open = frame.open, jawDropNorm = frame.jawDropNorm, widthMod = frame.widthMod, viseme = viseme)
     }
 
     /**
@@ -208,6 +264,9 @@ fun AnimeTalkingAvatar(
     val spec = remember(category, characterId) {
         AnimeCharacterCatalog.resolve(category, characterId)
     }
+    val personality = remember(spec.id) {
+        AnimePersonalityProfile.forSpec(spec)
+    }
 
     var assets by remember(spec.id, showFullBody) { mutableStateOf<AnimeCutoutAssets?>(null) }
     var fullBodyArt by remember(spec.id, showFullBody) { mutableStateOf<ImageBitmap?>(null) }
@@ -231,6 +290,8 @@ fun AnimeTalkingAvatar(
 
     val liveSignal by SpeechExpressionBus.signal.collectAsStateWithLifecycle()
     val effectiveSignal = speechSignal ?: liveSignal
+    val envBucket = (effectiveSignal.speakingEnvelope * 5f).toInt()
+    val rateBucket = (effectiveSignal.speakingRate * 4f).toInt()
 
     val emotion = emotionOverride ?: remember(
         latestReply,
@@ -242,6 +303,8 @@ fun AnimeTalkingAvatar(
         effectiveSignal.speakingPitch,
         effectiveSignal.listeningPitch,
         effectiveSignal.listeningEnvelope,
+        envBucket,
+        rateBucket,
     ) {
         AnimeEmotionDetector.detect(
             latestReply = latestReply,
@@ -264,13 +327,16 @@ fun AnimeTalkingAvatar(
     val latestEmotion by rememberUpdatedState(emotion)
     val latestCategory by rememberUpdatedState(category)
     val latestSignal by rememberUpdatedState(effectiveSignal)
+    val latestPersonality by rememberUpdatedState(personality)
 
+    val lifecycleOwner = LocalLifecycleOwner.current
     val rig = remember { ProceduralAnimeRig() }
     var clock by remember { mutableFloatStateOf(0f) }
     var voice by remember { mutableFloatStateOf(0f) }
     var mouthOpen by remember { mutableFloatStateOf(0f) }
     var mouthWidth by remember { mutableFloatStateOf(1f) }
     var mouthJawDrop by remember { mutableFloatStateOf(0f) }
+    var activeViseme by remember { mutableStateOf(AnimeViseme.Rest) }
     var blink by remember { mutableFloatStateOf(0f) }
     var pose by remember {
         mutableStateOf(
@@ -278,63 +344,67 @@ fun AnimeTalkingAvatar(
         )
     }
 
-    // Smooth frame-synchronized procedural rig & real-time lip-sync loop (Android 9-16 compatible).
-    LaunchedEffect(Unit) {
-        var lastNs = 0L
-        while (true) {
-            val frameNs = withFrameNanos { it }
-            if (lastNs == 0L) {
+    // Smooth frame-synchronized procedural rig & real-time lip-sync loop paused automatically when backgrounded.
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var lastNs = 0L
+            while (true) {
+                val frameNs = withFrameNanos { it }
+                if (lastNs == 0L) {
+                    lastNs = frameNs
+                    continue
+                }
+                val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
                 lastNs = frameNs
-                continue
+                clock = (clock + dt) % 10_000f
+
+                val curPhase = latestPhase
+                val curEmotion = latestEmotion
+                val curCat = latestCategory
+                val sig = latestSignal
+                val fallbackV = latestLevel.coerceIn(0f, 1f)
+
+                val targetV = when {
+                    curPhase == Phase.Speaking && sig.hasLiveAudio ->
+                        if (sig.speakingPaused) 0.04f else sig.speakingEnvelope
+                    curPhase == Phase.Listening ->
+                        max(sig.listeningEnvelope, fallbackV)
+                    curPhase == Phase.Speaking -> fallbackV
+                    else -> 0f
+                }.coerceIn(0f, 1f)
+
+                val mouthTarget = AnimeMouthSync.targetMouth(curPhase, sig, fallbackV, clock, curEmotion)
+                voice += (targetV - voice) * (1f - exp(-14f * dt))
+
+                // Snappier open/close transitions stop lip motion cleanly right on speech pause/interruption.
+                val mouthBlend = if (mouthTarget.open > mouthOpen) 1f - exp(-34f * dt) else 1f - exp(-28f * dt)
+                mouthOpen += (mouthTarget.open - mouthOpen) * mouthBlend
+                mouthWidth += (mouthTarget.widthMod - mouthWidth) * (1f - exp(-22f * dt))
+                mouthJawDrop += (mouthTarget.jawDropNorm - mouthJawDrop) * (1f - exp(-24f * dt))
+                activeViseme = mouthTarget.viseme
+
+                pose = rig.step(
+                    dtSeconds = dt,
+                    phase = curPhase,
+                    category = curCat,
+                    emotion = curEmotion,
+                    signal = sig,
+                    mouthOpen = mouthOpen,
+                    fallbackLevel = fallbackV,
+                    personality = latestPersonality,
+                )
+                blink = rig.currentBlink()
             }
-            val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
-            lastNs = frameNs
-            clock = (clock + dt) % 10_000f
-
-            val curPhase = latestPhase
-            val curEmotion = latestEmotion
-            val curCat = latestCategory
-            val sig = latestSignal
-            val fallbackV = latestLevel.coerceIn(0f, 1f)
-
-            val targetV = when {
-                curPhase == Phase.Speaking && sig.hasLiveAudio ->
-                    if (sig.speakingPaused) 0.04f else sig.speakingEnvelope
-                curPhase == Phase.Listening ->
-                    max(sig.listeningEnvelope, fallbackV)
-                curPhase == Phase.Speaking -> fallbackV
-                else -> 0f
-            }.coerceIn(0f, 1f)
-
-            val mouthTarget = AnimeMouthSync.targetMouth(curPhase, sig, fallbackV, clock)
-            voice += (targetV - voice) * (1f - exp(-14f * dt))
-
-            // Snappier open/close transitions stop lip motion cleanly right on speech pause/interruption.
-            val mouthBlend = if (mouthTarget.open > mouthOpen) 1f - exp(-34f * dt) else 1f - exp(-28f * dt)
-            mouthOpen += (mouthTarget.open - mouthOpen) * mouthBlend
-            mouthWidth += (mouthTarget.widthMod - mouthWidth) * (1f - exp(-22f * dt))
-            mouthJawDrop += (mouthTarget.jawDropNorm - mouthJawDrop) * (1f - exp(-24f * dt))
-
-            pose = rig.step(
-                dtSeconds = dt,
-                phase = curPhase,
-                category = curCat,
-                emotion = curEmotion,
-                signal = sig,
-                mouthOpen = mouthOpen,
-                fallbackLevel = fallbackV,
-            )
-            blink = rig.currentBlink()
         }
     }
 
     val loaded = assets
     val loadedFullBody = fullBodyArt
-    val mouthFrame = remember(phase, mouthOpen, mouthWidth, mouthJawDrop) {
+    val mouthFrame = remember(phase, mouthOpen, mouthWidth, mouthJawDrop, activeViseme) {
         if (phase != Phase.Speaking || mouthOpen <= 0.04f) {
-            AnimeMouthSync.MouthFrame(0f, 0f, 1f)
+            AnimeMouthSync.MouthFrame(0f, 0f, 1f, activeViseme)
         } else {
-            AnimeMouthSync.MouthFrame(mouthOpen, mouthJawDrop, mouthWidth)
+            AnimeMouthSync.MouthFrame(mouthOpen, mouthJawDrop, mouthWidth, activeViseme)
         }
     }
 
@@ -441,6 +511,7 @@ fun AnimeTalkingAvatar(
                                 dstW = drawW,
                                 dstH = drawH,
                                 clock = clock,
+                                viseme = mouthFrame.viseme,
                             )
                         }
                     }
@@ -833,16 +904,28 @@ private fun DrawScope.drawLightweightStatusAccents(
                 )
             }
         }
-        AnimeEmotion.Happy -> {
-            repeat(2) { i ->
-                val side = if (i == 0) -1f else 1f
-                val sx = cx + side * sideR * 0.86f
-                val sy = size.height * (0.28f + 0.12f * i) + sin(clock * 2.2f + i) * 4f * density
-                val twinkle = 0.3f + 0.6f * (sin(clock * 3.4f + i * 1.5f) * 0.5f + 0.5f)
+        AnimeEmotion.Happy, AnimeEmotion.Excited -> {
+            val count = if (emotion == AnimeEmotion.Excited) 4 else 2
+            repeat(count) { i ->
+                val side = if (i % 2 == 0) -1f else 1f
+                val sx = cx + side * sideR * (0.86f + (i / 2) * 0.12f)
+                val sy = size.height * (0.28f + 0.10f * i) + sin(clock * (if (emotion == AnimeEmotion.Excited) 3.8f else 2.2f) + i) * 4f * density
+                val twinkle = 0.3f + 0.65f * (sin(clock * 3.6f + i * 1.5f) * 0.5f + 0.5f)
                 drawFourPointStar(
                     center = Offset(sx, sy),
-                    radius = 3.2f * density,
-                    color = primary.copy(alpha = twinkle * 0.68f),
+                    radius = (if (emotion == AnimeEmotion.Excited) 3.8f else 3.2f) * density,
+                    color = (if (i % 2 == 0) primary else secondary).copy(alpha = twinkle * 0.72f),
+                )
+            }
+        }
+        AnimeEmotion.Playful -> {
+            repeat(2) { i ->
+                val sx = cx + sideR * (0.84f + i * 0.10f)
+                val sy = size.height * (0.24f + i * 0.08f) + sin(clock * 3.0f + i * 1.4f) * 3.5f * density
+                drawFourPointStar(
+                    center = Offset(sx, sy),
+                    radius = (3.1f + i * 0.8f) * density,
+                    color = (if (i == 0) primary else secondary).copy(alpha = 0.66f),
                 )
             }
         }

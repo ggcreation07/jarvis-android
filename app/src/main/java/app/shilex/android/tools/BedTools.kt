@@ -47,10 +47,11 @@ object BedTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Generates a complete academic B.Ed. lesson plan in Marathi, Hindi, or English (22 sections, Teaching Activity Table, 6-part Classroom Teaching Script, Google Gemini pencil-sketch Image Prompts + Placement Guide, and Blackboard Drawing Guide). Asks naturally for clarification if Class, Subject, or Topic is missing.",
-            Schema.string("class_name", "Class or grade (e.g. Class 4, Std 5, इयत्ता ४ थी, कक्षा 6).", required = false),
+            "Generates a complete classroom-ready Lesson Plan / Tachan (पाठ टाचण) in Marathi, Hindi, or English via Gemini Live (Previous Knowledge, Learning Outcomes, Teaching Method, Teaching Points, 5-column Content | Teacher's Activity | Student's Activity | Material Used | Evaluation table, Key Words, Solved Exercises, ready-to-copy Blackboard Writing, all 22 B.Ed. sections, 6-part Teaching Script, Gemini image prompts, and Blackboard Drawing Guide). Asks naturally for clarification if Class, Subject, or Topic is missing.",
+            Schema.string("class_name", "Class or grade (e.g. 2nd Standard, Class 4, इयत्ता ४ थी, कक्षा 6).", required = false),
             Schema.string("subject", "Subject (e.g. Marathi, Mathematics, Science, Hindi, English).", required = false),
-            Schema.string("topic", "Lesson / Chapter / Topic name (e.g. काळ, Fractions, Water Cycle).", required = false),
+            Schema.string("unit_name", "Unit name or number if mentioned (e.g. Unit Four).", required = false),
+            Schema.string("topic", "Lesson / Chapter / Topic name (e.g. 4.1 Read a Book, काळ, Fractions).", required = false),
             Schema.string("language", "Lesson language: auto, mr (Marathi), hi (Hindi), or en (English).", required = false, choices = listOf("auto", "mr", "hi", "en")),
             Schema.integer("duration_minutes", "Teaching duration in minutes (default 35)."),
             Schema.string("age_group", "Student age group (optional)."),
@@ -62,6 +63,7 @@ object BedTools {
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
             val className = args.text("class_name")
             val subject = args.text("subject")
+            val unitName = args.text("unit_name")
             val topic = args.text("topic")
             val explicitLang = BedLanguage.fromCode(args.text("language").takeUnless { it.equals("auto", true) })
             val detectedLang = explicitLang ?: BedLanguage.detect("$className $subject $topic ${host.recentUserSpeech()}")
@@ -76,6 +78,7 @@ object BedTools {
                 teachingMethod = args.text("teaching_method"),
                 collegeFormat = args.text("college_format"),
                 additionalInstructions = args.text("additional_instructions"),
+                unitName = unitName,
             )
             val missing = req.missingEssentialFields()
             if (missing.isNotEmpty()) {
@@ -116,7 +119,7 @@ object BedTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Edits the active B.Ed. lesson plan using conversation context — updates ONLY the requested section when possible (e.g. Introduction, Teaching Activities, Questions, Blackboard Writing, Image Prompts, Teaching Script) or converts language (Marathi/Hindi/English).",
+            "Edits the active B.Ed. lesson plan / Tachan using conversation context — updates ONLY the requested section when possible (e.g. Introduction, Teaching Activities, Evaluation, Key Words, Solved Exercises, ready-to-copy Blackboard Writing / 'blak bord writing', Image Prompts, Teaching Script) or converts language (Marathi/Hindi/English).",
             Schema.string("instruction", "Exact change requested by the user.", required = true),
             Schema.string(
                 "section",

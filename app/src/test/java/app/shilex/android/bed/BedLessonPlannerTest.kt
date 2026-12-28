@@ -380,4 +380,104 @@ class BedLessonPlannerTest {
         )
         assertTrue(audioSetup.has("outputAudioTranscription"))
     }
+
+    @Test
+    fun tachanFormatDetectionMultimodalPayloadAndParsingWorkCorrectly() {
+        assertTrue(BedLessonPlan.isLessonPlanRequest("Tachan kadhun dhya english class 2nd"))
+        assertTrue(BedLessonPlan.isLessonPlanRequest("पाठ टाचण तयार करा"))
+        assertTrue(BedLessonPlan.isLessonPlanRequest("Blak bord writing"))
+        assertTrue(BedLessonPlan.isLessonPlanRequest("blackboard writing de"))
+        assertFalse(BedLessonPlan.isLessonPlanRequest("What is the weather today?"))
+
+        // Photo-backed requests do not block on missing typed fields.
+        val photoReq = BedRequest(
+            className = "",
+            subject = "",
+            topic = "",
+            language = BedLanguage.ENGLISH,
+            hasTextbookImages = true,
+        )
+        assertTrue(photoReq.missingEssentialFields().isEmpty())
+
+        val genPrompt = BedLessonGenerator.buildGenerationPrompt(photoReq, imageCount = 2)
+        assertTrue(genPrompt.contains("TEXTBOOK PAGES ATTACHED (2 photo(s))"))
+        assertTrue(genPrompt.contains("\"evaluation\""))
+        assertTrue(genPrompt.contains("\"keyWords\""))
+        assertTrue(genPrompt.contains("\"solvedExercises\""))
+        assertTrue(genPrompt.contains("\"blackboardSummary\""))
+
+        val fakeJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+        val mmMsg = JSONObject(
+            BedLessonGenerator.buildLiveMultimodalUserMessage(
+                prompt = "Generate tachan",
+                images = listOf(BedLessonGenerator.BedInputImage(fakeJpeg, "image/jpeg", "Textbook Page 1")),
+            ),
+        )
+        val parts = mmMsg.getJSONObject("clientContent")
+            .getJSONArray("turns")
+            .getJSONObject(0)
+            .getJSONArray("parts")
+        assertTrue(parts.length() >= 3)
+        assertEquals("image/jpeg", parts.getJSONObject(1).getJSONObject("inlineData").getString("mimeType"))
+
+        val tachanJson = """
+            {
+              "meta": {
+                "className": "2nd Standard",
+                "subject": "English",
+                "unitName": "Unit Four",
+                "lessonTitle": "4.1 – Read a Book"
+              },
+              "sections": {
+                "previous_knowledge": "1. Students know names of some books.\n2. Students can read simple words.",
+                "learning_outcomes": "1. Students will identify types of books.",
+                "teaching_methods": "1. Direct Method\n2. Demonstration Method",
+                "teaching_points": "1. Types of books\n2. New words"
+              },
+              "activityTable": [
+                {
+                  "teachingPoint": "Look and say",
+                  "teacherActivity": "Shows pictures of newspaper, magazine, comics.",
+                  "studentActivity": "Observe and name the pictures.",
+                  "teachingAid": "Picture cards",
+                  "evaluation": "Ask students to name two types of books.",
+                  "expectedOutcome": "Identifies pictures"
+                }
+              ],
+              "keyWords": ["Riddles", "Paper", "Puzzles", "Writer", "Poet"],
+              "solvedExercises": ["Bina brings a big blue bag."],
+              "blackboardSummary": "1. Types of Books\n• Newspaper\n• Magazine\n\n2. New Words\n• Writer\n• Poet"
+            }
+        """.trimIndent()
+
+        val plan = BedLessonGenerator.parseGeneratedLesson(tachanJson, photoReq)
+        assertEquals("2nd Standard", plan.request.className)
+        assertEquals("English", plan.request.subject)
+        assertEquals("Unit Four", plan.effectiveUnitName)
+        assertEquals("4.1 – Read a Book", plan.displayTitle)
+        assertEquals("Ask students to name two types of books.", plan.activityTable[0].effectiveEvaluation)
+        assertEquals(listOf("Riddles", "Paper", "Puzzles", "Writer", "Poet"), plan.keyWords)
+        assertEquals(listOf("Bina brings a big blue bag."), plan.solvedExercises)
+        assertTrue(plan.effectiveBlackboardWriting.contains("Types of Books"))
+
+        val tachanText = plan.toTachanText()
+        assertTrue(tachanText.contains("Lesson Plan – English"))
+        assertTrue(tachanText.contains("Unit: Unit Four"))
+        assertTrue(tachanText.contains("Content | Teacher's Activity | Student's Activity | Material Used | Evaluation"))
+        assertTrue(tachanText.contains("Riddles, Paper, Puzzles, Writer, Poet"))
+        assertTrue(tachanText.contains("Bina brings a big blue bag."))
+        assertTrue(tachanText.contains("Blackboard Writing:"))
+
+        // Round-trip & backwards compatibility (legacy JSON without new fields).
+        val roundTripped = BedLessonPlan.fromJson(plan.toJson())
+        assertEquals(plan.unitName, roundTripped.unitName)
+        assertEquals(plan.keyWords, roundTripped.keyWords)
+        assertEquals(plan.solvedExercises, roundTripped.solvedExercises)
+        assertEquals(plan.blackboardSummary, roundTripped.blackboardSummary)
+
+        val legacyRow = BedActivityRow.fromJson(
+            JSONObject("""{"teachingPoint":"T","teacherActivity":"TA","studentActivity":"SA","teachingAid":"Aid","expectedOutcome":"Legacy outcome"}"""),
+        )
+        assertEquals("Legacy outcome", legacyRow.effectiveEvaluation)
+    }
 }

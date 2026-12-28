@@ -171,14 +171,16 @@ internal class DynamicStageChoreographer(
         // Pick expressive full-body style purely from live conversation mood, voice energy, and pitch/cadence.
         val motionStyle = when {
             !isSpeaking || dollyOut < 0.14f -> StageMotionStyle.Calm
-            emotion == AnimeEmotion.Funny ||
-                (emotion == AnimeEmotion.Happy && (voiceLevel > 0.35f || activeRate > 1.15f || activePitch > 0.62f)) ->
+            emotion == AnimeEmotion.Funny || emotion == AnimeEmotion.Excited ||
+                ((emotion == AnimeEmotion.Happy || emotion == AnimeEmotion.Playful) &&
+                    (voiceLevel > 0.35f || activeRate > 1.15f || activePitch > 0.62f)) ->
                 StageMotionStyle.Groove
             emotion == AnimeEmotion.Surprised && pulse > 0.45f ->
                 StageMotionStyle.Hop
             emotion == AnimeEmotion.Thinking ||
                 emotion == AnimeEmotion.Curiosity ||
                 emotion == AnimeEmotion.Confusion ||
+                emotion == AnimeEmotion.Serious ||
                 emotion == AnimeEmotion.Sad ||
                 emotion == AnimeEmotion.Crying ||
                 (voiceLevel < 0.35f && pulse < 0.42f) ->
@@ -238,7 +240,9 @@ internal class DynamicStageChoreographer(
         }
 
         val targetShadowAlpha = (dollyOut * 0.90f).coerceIn(0f, 0.90f)
-        val baseActionIntensity = (0.10f * voiceLevel + 0.90f * dollyOut * max(voiceLevel, 0.30f))
+        // Always maintain subtle living idle/listening energy (0.24..0.38) so the character never looks frozen!
+        val idleAliveBase = if (isListening) 0.34f + voiceLevel * 0.22f else 0.24f
+        val baseActionIntensity = max(idleAliveBase, 0.12f * voiceLevel + 0.88f * dollyOut * max(voiceLevel, 0.34f))
             .coerceIn(0f, 1f)
 
         val targetJump = if (motionStyle == StageMotionStyle.Hop) {

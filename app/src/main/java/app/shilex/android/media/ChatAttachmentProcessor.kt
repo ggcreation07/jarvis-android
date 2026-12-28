@@ -3,10 +3,14 @@ package app.shilex.android.media
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.pdf.PdfRenderer
 import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import app.shilex.android.Diag
 import java.io.ByteArrayOutputStream
@@ -26,9 +30,10 @@ import kotlinx.coroutines.withContext
 object ChatAttachmentProcessor {
     private const val DIR_NAME = "chat_attachments"
     private const val MAX_IMAGE_SIDE = 1280
+    private const val MAX_PDF_SIDE = 1024
     private const val MAX_THUMB_SIDE = 360
     private const val MAX_VIDEO_FRAMES = 6
-    private const val MAX_SAVED_FILES = 40
+    private const val MAX_SAVED_FILES = 60
 
     suspend fun importUri(context: Context, uri: Uri): Result<ChatAttachment> = withContext(Dispatchers.IO) {
         runCatching {
@@ -185,15 +190,15 @@ object ChatAttachmentProcessor {
             retriever.setDataSource(videoFile.absolutePath)
             durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             val frameCount = when {
-                copied <= ChatAttachment.MAX_INLINE_VIDEO_BYTES -> 1 // Thumbnail only; Gemini gets full video inline!
-                durationMs in 1..15_000L -> 4
-                else -> MAX_VIDEO_FRAMES
+                durationMs in 1..8_000L -> 4
+                durationMs > 0L -> MAX_VIDEO_FRAMES
+                else -> 1
             }
             for (i in 0 until frameCount) {
                 val fraction = if (frameCount == 1) 0.1 else (i + 0.5) / frameCount
                 val timeUs = (durationMs * 1000L * fraction).toLong().coerceAtLeast(0L)
                 val frame = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: continue
-                val scaled = scaleBitmap(frame, if (i == 0 && frameCount == 1) MAX_THUMB_SIDE else 960)
+                val scaled = scaleBitmap(frame, 864)
                 val fOut = File(dir, "${id}_frame_${i}.jpg")
                 FileOutputStream(fOut).use { out ->
                     scaled.compress(Bitmap.CompressFormat.JPEG, 78, out)
@@ -201,9 +206,7 @@ object ChatAttachmentProcessor {
                 if (scaled !== frame) frame.recycle()
                 scaled.recycle()
                 if (previewPath.isEmpty()) previewPath = fOut.absolutePath
-                if (copied > ChatAttachment.MAX_INLINE_VIDEO_BYTES) {
-                    framePaths += fOut.absolutePath
-                }
+                framePaths += fOut.absolutePath
             }
         } catch (e: Throwable) {
             Diag.w("chat-attach: video metadata error ${e.javaClass.simpleName}")
@@ -211,10 +214,10 @@ object ChatAttachmentProcessor {
             runCatching { retriever.release() }
         }
 
-        val note = if (copied > ChatAttachment.MAX_INLINE_VIDEO_BYTES && framePaths.isNotEmpty()) {
-            "Video exceeds 8 MB; sending ${framePaths.size} evenly-spaced frames for analysis."
+        val note = if (framePaths.isNotEmpty()) {
+            "Prepared ${framePaths.size} frame(s) for Gemini Live (visual frames only; audio not included)."
         } else {
-            ""
+            "Could not extract video frames on this device."
         }
         val cleanMime = mimeType.ifBlank { "video/$ext" }.let { if (it.startsWith("video/")) it else "video/mp4" }
         return ChatAttachment(
@@ -255,6 +258,8 @@ object ChatAttachmentProcessor {
             mimeType.isNotBlank() -> mimeType
             else -> guessMimeFromName(safeName).ifBlank { "application/octet-stream" }
         }
+        val isPdfFile = ChatAttachment.isPdf(resolvedMime, safeName)
+        val pdfPagePaths = if (isPdfFile) renderPdfPages(docFile, dir, id) else emptyList()
         val extractedText = when {
             ChatAttachment.isInlineTextDocument(resolvedMime, safeName) ->
                 runCatching { docFile.readText(Charsets.UTF_8).take(ChatAttachment.MAX_EXTRACTED_TEXT_CHARS) }.getOrDefault("")
@@ -263,7 +268,8 @@ object ChatAttachmentProcessor {
             else -> ""
         }
         val note = when {
-            ChatAttachment.isPdf(resolvedMime, safeName) -> "PDF attached natively"
+            isPdfFile && pdfPagePaths.isNotEmpty() -> "Rendered ${pdfPagePaths.size} page image(s) for Gemini Live"
+            isPdfFile -> "Could not render PDF pages on device."
             extractedText.isNotBlank() -> "${extractedText.length} chars extracted"
             else -> "Binary format ($resolvedMime); limited direct text extraction."
         }
@@ -274,9 +280,46 @@ object ChatAttachmentProcessor {
             mimeType = resolvedMime,
             sizeBytes = copied,
             localPath = docFile.absolutePath,
+            previewPath = pdfPagePaths.firstOrNull().orEmpty(),
             extractedText = extractedText,
+            framePaths = pdfPagePaths,
             note = note,
         )
+    }
+
+    /** Renders up to [ChatAttachment.MAX_PDF_RENDER_PAGES] PDF pages as white-background JPEGs for Gemini Live vision. */
+    private fun renderPdfPages(pdfFile: File, dir: File, id: String): List<String> {
+        val outPaths = mutableListOf<String>()
+        var pfd: ParcelFileDescriptor? = null
+        var renderer: PdfRenderer? = null
+        try {
+            pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            renderer = PdfRenderer(pfd)
+            val count = minOf(renderer.pageCount, ChatAttachment.MAX_PDF_RENDER_PAGES)
+            for (i in 0 until count) {
+                renderer.openPage(i).use { page ->
+                    val scale = (MAX_PDF_SIDE.toFloat() / maxOf(page.width, page.height).coerceAtLeast(1))
+                        .coerceIn(0.5f, 2.5f)
+                    val w = (page.width * scale).toInt().coerceAtLeast(1)
+                    val h = (page.height * scale).toInt().coerceAtLeast(1)
+                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    Canvas(bmp).drawColor(Color.WHITE)
+                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    val outFile = File(dir, "${id}_pdf_page_${i + 1}.jpg")
+                    FileOutputStream(outFile).use { out ->
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                    }
+                    bmp.recycle()
+                    outPaths += outFile.absolutePath
+                }
+            }
+        } catch (e: Throwable) {
+            Diag.w("chat-attach: pdf render failed ${e.javaClass.simpleName}: ${e.message}")
+        } finally {
+            runCatching { renderer?.close() }
+            runCatching { pfd?.close() }
+        }
+        return outPaths
     }
 
     private fun queryMeta(resolver: android.content.ContentResolver, uri: Uri): Pair<String, Long> {

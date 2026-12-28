@@ -20,7 +20,13 @@ import app.shilex.android.audio.SpeechExpressionBus
 import app.shilex.android.audio.VOICE_LEVEL
 import app.shilex.android.audio.headphonesConnected
 import app.shilex.android.audio.pcmLevel
+import app.shilex.android.bed.BedLanguage
+import app.shilex.android.bed.BedLessonGenerator
+import app.shilex.android.bed.BedLessonPlan
+import app.shilex.android.bed.BedNavigator
+import app.shilex.android.bed.BedRequest
 import app.shilex.android.bed.BedStore
+import app.shilex.android.bed.BedTab
 import app.shilex.android.bugbounty.BugBountyStore
 import app.shilex.android.data.AssistantCategory
 import app.shilex.android.data.KeyCheckResult
@@ -756,6 +762,82 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         val recentContext = transcript.snapshot().takeLast(6).joinToString("\n") { line ->
             val who = if (line.fromUser) "User" else settings.assistantName
             "$who: ${line.text.take(180)}"
+        }
+
+        val lessonPageImages = buildList {
+            attachments.forEach { item ->
+                when {
+                    item.kind == AttachmentKind.Photo && item.localPath.isNotBlank() -> {
+                        val bytes = runCatching { java.io.File(item.localPath).readBytes() }.getOrNull()
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            add(
+                                BedLessonGenerator.BedInputImage(
+                                    bytes = bytes,
+                                    mimeType = item.mimeType.ifBlank { "image/jpeg" },
+                                    label = "Textbook Page ${size + 1}",
+                                ),
+                            )
+                        }
+                    }
+                    item.kind == AttachmentKind.Document &&
+                        ChatAttachment.isPdf(item.mimeType, item.displayName) &&
+                        item.framePaths.isNotEmpty() -> {
+                        item.framePaths.forEach { pagePath ->
+                            val bytes = runCatching { java.io.File(pagePath).readBytes() }.getOrNull()
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                add(
+                                    BedLessonGenerator.BedInputImage(
+                                        bytes = bytes,
+                                        mimeType = "image/jpeg",
+                                        label = "Textbook PDF Page ${size + 1}",
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (lessonPageImages.isNotEmpty() && BedLessonPlan.isLessonPlanRequest(cleanText)) {
+            scope.launch {
+                val reqLang = BedLanguage.detect(cleanText)
+                val req = BedRequest(
+                    className = "",
+                    subject = "",
+                    topic = "",
+                    language = reqLang,
+                    additionalInstructions = cleanText,
+                    hasTextbookImages = true,
+                )
+                val bedStore = BedStore.get(app)
+                BedNavigator.openDashboard(BedTab.LessonPlan)
+                bedStore.setGenerating(true, "Reading ${lessonPageImages.size} textbook page(s) with Gemini Live...")
+                BedLessonGenerator.generateFullLesson(
+                    http = http,
+                    apiKey = apiKey,
+                    request = req,
+                    images = lessonPageImages,
+                ).fold(
+                    onSuccess = { lesson ->
+                        bedStore.saveLesson(lesson, select = true)
+                        bedStore.setStatus("Ready: ${lesson.displayTitle} (${lesson.request.language.nativeName})")
+                        val reply = lesson.toTachanText().take(1800)
+                        _state.update { it.copy(attachmentBusy = false) }
+                        SpeechExpressionBus.onAssistantText("Lesson plan ready on screen!")
+                        recordChatLine(fromUser = false, text = reply)
+                        if (!busyCallActive && !(wanted && socketReady)) {
+                            LocalTurn.get(app).speak("Lesson plan ready for ${lesson.displayTitle}. Opened in Lesson Planner.")
+                        }
+                    },
+                    onFailure = { err ->
+                        val msg = err.message ?: "Could not generate lesson plan from textbook file(s)."
+                        bedStore.setError(msg)
+                        _state.update { it.copy(attachmentBusy = false, attachmentError = msg) }
+                        recordChatLine(fromUser = false, text = msg)
+                    },
+                )
+            }
+            return
         }
 
         scope.launch {

@@ -30,12 +30,21 @@ data class ChatAttachment(
     val durationLabel: String get() = formatDuration(durationMs)
 
     companion object {
-        const val MAX_ATTACHMENTS = 3
+        const val MAX_ATTACHMENTS = 5
+        const val MAX_PDF_RENDER_PAGES = 6
         const val MAX_IMAGE_BYTES = 10L * 1024L * 1024L
         const val MAX_INLINE_VIDEO_BYTES = 8L * 1024L * 1024L
         const val MAX_VIDEO_COPY_BYTES = 50L * 1024L * 1024L
         const val MAX_DOCUMENT_BYTES = 15L * 1024L * 1024L
         const val MAX_EXTRACTED_TEXT_CHARS = 60_000
+
+        /** Send button stays locked until every selected attachment finishes preparing and no request is in flight. */
+        fun isSendEnabled(
+            hasText: Boolean,
+            readyCount: Int,
+            preparingCount: Int,
+            analyzing: Boolean,
+        ): Boolean = (hasText || readyCount > 0) && preparingCount <= 0 && !analyzing
 
         private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif")
         private val VIDEO_EXTS = setOf("mp4", "mov", "mkv", "webm", "3gp", "avi", "m4v")

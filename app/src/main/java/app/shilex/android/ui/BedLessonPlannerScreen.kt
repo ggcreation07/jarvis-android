@@ -1,7 +1,11 @@
 package app.shilex.android.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -30,6 +34,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -49,10 +54,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import android.graphics.BitmapFactory
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.shilex.android.bed.BedChecklistField
 import app.shilex.android.bed.BedLanguage
@@ -62,6 +71,10 @@ import app.shilex.android.bed.BedRequest
 import app.shilex.android.bed.BedStore
 import app.shilex.android.bed.BedTab
 import app.shilex.android.data.KeyVault
+import app.shilex.android.media.AttachmentKind
+import app.shilex.android.media.ChatAttachment
+import app.shilex.android.media.ChatAttachmentProcessor
+import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -95,6 +108,7 @@ fun BedLessonPlannerScreen(onBack: () -> Unit) {
     // Generator form state
     var className by remember { mutableStateOf("") }
     var subject by remember { mutableStateOf("") }
+    var unitName by remember { mutableStateOf("") }
     var topic by remember { mutableStateOf("") }
     var languageChoice by remember { mutableStateOf<BedLanguage?>(null) } // null = auto
     var durationText by remember { mutableStateOf("35") }
@@ -103,6 +117,27 @@ fun BedLessonPlannerScreen(onBack: () -> Unit) {
     var collegeFormat by remember { mutableStateOf("") }
     var extraInstructions by remember { mutableStateOf("") }
     var showMoreOptions by remember { mutableStateOf(false) }
+    var textbookPhotos by remember { mutableStateOf<List<ChatAttachment>>(emptyList()) }
+
+    val pickTextbookPages = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 4),
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            val added = mutableListOf<ChatAttachment>()
+            for (uri in uris) {
+                ChatAttachmentProcessor.importUri(context, uri).onSuccess { item ->
+                    if (item.kind == AttachmentKind.Photo) added += item
+                }
+            }
+            if (added.isNotEmpty()) {
+                textbookPhotos = (textbookPhotos + added).take(4)
+                feedback = "Added ${added.size} textbook page photo(s)."
+            } else {
+                store.setError("Could not load selected photo(s).")
+            }
+        }
+    }
 
     // Interactive edit bar state
     var editInstruction by remember { mutableStateOf("") }
@@ -113,7 +148,7 @@ fun BedLessonPlannerScreen(onBack: () -> Unit) {
     }
 
     val runGenerate: () -> Unit = {
-        val reqLang = languageChoice ?: BedLanguage.detect("$className $subject $topic $extraInstructions")
+        val reqLang = languageChoice ?: BedLanguage.detect("$className $subject $unitName $topic $extraInstructions")
         val req = BedRequest(
             className = className.trim(),
             subject = subject.trim(),
@@ -124,15 +159,31 @@ fun BedLessonPlannerScreen(onBack: () -> Unit) {
             teachingMethod = teachingMethod.trim(),
             collegeFormat = collegeFormat.trim(),
             additionalInstructions = extraInstructions.trim(),
+            unitName = unitName.trim(),
+            hasTextbookImages = textbookPhotos.isNotEmpty(),
         )
         val missing = req.missingEssentialFields()
         if (missing.isNotEmpty()) {
-            store.setError("Please fill: ${missing.joinToString(", ")}.")
+            store.setError("Attach textbook page photo(s) OR fill: ${missing.joinToString(", ")}.")
         } else {
             val apiKey = KeyVault(context).read(KeyVault.GEMINI_KEY).orEmpty()
+            val inputImages = textbookPhotos.mapIndexedNotNull { idx, item ->
+                val bytes = runCatching { File(item.localPath).readBytes() }.getOrNull()
+                    ?.takeIf { it.isNotEmpty() } ?: return@mapIndexedNotNull null
+                BedLessonGenerator.BedInputImage(
+                    bytes = bytes,
+                    mimeType = item.mimeType.ifBlank { "image/jpeg" },
+                    label = "Textbook Page ${idx + 1}",
+                )
+            }
             scope.launch {
-                store.setGenerating(true, "Creating ${reqLang.nativeName} B.Ed. lesson plan for ${req.className} ${req.subject}...")
-                BedLessonGenerator.generateFullLesson(http, apiKey, req).fold(
+                val msg = if (inputImages.isNotEmpty()) {
+                    "Reading ${inputImages.size} textbook page(s) with Gemini Live..."
+                } else {
+                    "Creating ${reqLang.nativeName} Lesson Plan (Tachan) for ${req.className} ${req.subject}..."
+                }
+                store.setGenerating(true, msg)
+                BedLessonGenerator.generateFullLesson(http, apiKey, req, images = inputImages).fold(
                     onSuccess = { lesson ->
                         store.saveLesson(lesson, select = true)
                         showGenerator = false
@@ -158,6 +209,9 @@ fun BedLessonPlannerScreen(onBack: () -> Unit) {
                     onSuccess = { updated ->
                         store.saveLesson(updated, select = true)
                         editInstruction = ""
+                        if (targetSection == "blackboard_writing") {
+                            BedNavigator.selectTab(BedTab.Blackboard)
+                        }
                         feedback = "Updated '${updated.displayTitle}'!"
                     },
                     onFailure = { err ->
@@ -270,11 +324,76 @@ fun BedLessonPlannerScreen(onBack: () -> Unit) {
                 AnimatedVisibility(visible = showGenerator || activeLesson == null) {
                     Section("Create Dynamic B.Ed. Lesson Plan") {
                         Text(
-                            "Enter any class, subject, and topic — or ask Jarvis by voice in Marathi, Hindi, or English.",
+                            "Attach textbook page photo(s) OR enter Class, Subject & Lesson — powered by Gemini Live.",
                             style = MaterialTheme.typography.bodySmall,
                             color = Muted,
-                            modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
+                            modifier = Modifier.padding(top = 6.dp, bottom = 6.dp),
                         )
+                        // Zero-permission Android Photo Picker for textbook pages
+                        OutlinedButton(
+                            enabled = !snap.isGenerating && textbookPhotos.size < 4,
+                            onClick = {
+                                pickTextbookPages.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("bed_attach_textbook_button"),
+                        ) {
+                            Icon(AttachPhotoIcon, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (textbookPhotos.isEmpty()) "Attach Textbook Page Photos (Optional)"
+                                else "Add More Pages (${textbookPhotos.size}/4)",
+                            )
+                        }
+                        if (textbookPhotos.isNotEmpty()) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                textbookPhotos.forEach { photo ->
+                                    val bmp = remember(photo.localPath) {
+                                        runCatching { BitmapFactory.decodeFile(photo.localPath) }.getOrNull()
+                                    }
+                                    Box(modifier = Modifier.size(width = 92.dp, height = 108.dp)) {
+                                        if (bmp != null) {
+                                            Image(
+                                                bitmap = bmp.asImageBitmap(),
+                                                contentDescription = photo.displayName,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp)),
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                ChatAttachmentProcessor.removeLocalFiles(photo)
+                                                textbookPhotos = textbookPhotos.filterNot { it.id == photo.id }
+                                            },
+                                            modifier = Modifier.align(Alignment.TopEnd).testTag("bed_remove_photo_${photo.id.take(6)}"),
+                                        ) {
+                                            Box(
+                                                Modifier
+                                                    .size(24.dp)
+                                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), RoundedCornerShape(12.dp)),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.Close,
+                                                    contentDescription = "Remove page photo",
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         FlowRow(
                             Modifier.fillMaxWidth().padding(vertical = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -283,7 +402,7 @@ fun BedLessonPlannerScreen(onBack: () -> Unit) {
                             listOf(
                                 Triple("Class 4", "Marathi", "काळ") to BedLanguage.MARATHI,
                                 Triple("Class 5", "Mathematics", "Fractions") to BedLanguage.ENGLISH,
-                                Triple("Class 3", "English", "My Family") to BedLanguage.ENGLISH,
+                                Triple("Class 2", "English", "4.1 Read a Book") to BedLanguage.ENGLISH,
                                 Triple("Class 6", "Hindi", "संज्ञा") to BedLanguage.HINDI,
                                 Triple("Class 7", "Science", "Water Cycle") to BedLanguage.ENGLISH,
                             ).forEach { (triple, lang) ->
@@ -304,24 +423,36 @@ fun BedLessonPlannerScreen(onBack: () -> Unit) {
                                 value = className,
                                 onValueChange = { className = it },
                                 singleLine = true,
-                                label = { Text("Class / Grade") },
+                                label = { Text(if (textbookPhotos.isNotEmpty()) "Class (auto)" else "Class / Grade") },
                                 modifier = Modifier.weight(1f).testTag("bed_input_class"),
                             )
                             OutlinedTextField(
                                 value = subject,
                                 onValueChange = { subject = it },
                                 singleLine = true,
-                                label = { Text("Subject") },
+                                label = { Text(if (textbookPhotos.isNotEmpty()) "Subject (auto)" else "Subject") },
                                 modifier = Modifier.weight(1f).testTag("bed_input_subject"),
                             )
                         }
-                        OutlinedTextField(
-                            value = topic,
-                            onValueChange = { topic = it },
-                            singleLine = true,
-                            label = { Text("Lesson / Chapter / Topic") },
-                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp).testTag("bed_input_topic"),
-                        )
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = unitName,
+                                onValueChange = { unitName = it },
+                                singleLine = true,
+                                label = { Text("Unit (optional)") },
+                                modifier = Modifier.weight(0.45f).testTag("bed_input_unit"),
+                            )
+                            OutlinedTextField(
+                                value = topic,
+                                onValueChange = { topic = it },
+                                singleLine = true,
+                                label = { Text(if (textbookPhotos.isNotEmpty()) "Lesson (auto)" else "Lesson / Topic") },
+                                modifier = Modifier.weight(0.55f).testTag("bed_input_topic"),
+                            )
+                        }
                         FlowRow(
                             Modifier.fillMaxWidth().padding(vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -387,7 +518,13 @@ fun BedLessonPlannerScreen(onBack: () -> Unit) {
                             onClick = runGenerate,
                             modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).heightIn(min = 48.dp).testTag("bed_generate_button"),
                         ) {
-                            Text(if (snap.isGenerating) "Generating Lesson Plan..." else "Generate Complete Lesson Plan")
+                            Text(
+                                when {
+                                    snap.isGenerating -> "Generating with Gemini Live..."
+                                    textbookPhotos.isNotEmpty() -> "Generate Lesson Plan from ${textbookPhotos.size} Page(s)"
+                                    else -> "Generate Lesson Plan (Tachan)"
+                                },
+                            )
                         }
                     }
                 }
@@ -444,11 +581,11 @@ fun BedLessonPlannerScreen(onBack: () -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         listOf(
+                            Triple("Blackboard Writing", "Create crisp ready-to-copy Blackboard Writing points (numbered headings + bullet points) in blackboardSummary and blackboard_writing", "blackboard_writing") to null,
                             Triple("Detail Intro", "Make the introduction more detailed with daily-life examples", "introduction") to null,
-                            Triple("More Activities", "Add more practical teacher and student activities", "activity_table") to null,
+                            Triple("More Activities", "Add more practical teacher and student activities with evaluation column", "activity_table") to null,
                             Triple("Change Q&A", "Replace previous knowledge and evaluation questions with better ones", "evaluation_qa") to null,
                             Triple("Add Diagrams", "Suggest 2 more accurate educational diagram prompts", "images") to null,
-                            Triple("Better Board", "Improve the blackboard writing and drawing guide", "blackboard_writing") to null,
                             Triple("Simple Script", "Rewrite the teaching script in simpler classroom language", "teaching_script") to null,
                             Triple("→ मराठी", "Convert the entire lesson plan into accurate Marathi", "all") to BedLanguage.MARATHI,
                             Triple("→ हिन्दी", "Convert the entire lesson plan into accurate Hindi", "all") to BedLanguage.HINDI,

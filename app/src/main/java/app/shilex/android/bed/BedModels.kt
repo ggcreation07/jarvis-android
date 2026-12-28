@@ -118,12 +118,18 @@ data class BedRequest(
     val teachingMethod: String = "",
     val collegeFormat: String = "",
     val additionalInstructions: String = "",
+    val unitName: String = "",
+    val hasTextbookImages: Boolean = false,
 ) {
     /** Returns missing essential fields so Jarvis can ask for clarification naturally. */
-    fun missingEssentialFields(): List<String> = buildList {
-        if (className.isBlank()) add("Class / Grade")
-        if (subject.isBlank()) add("Subject")
-        if (topic.isBlank()) add("Topic / Lesson")
+    fun missingEssentialFields(): List<String> {
+        // When textbook page photos are attached, Gemini Live reads Class/Subject/Lesson from them.
+        if (hasTextbookImages) return emptyList()
+        return buildList {
+            if (className.isBlank()) add("Class / Grade")
+            if (subject.isBlank()) add("Subject")
+            if (topic.isBlank()) add("Topic / Lesson")
+        }
     }
 
     fun toJson(): JSONObject = JSONObject()
@@ -136,6 +142,8 @@ data class BedRequest(
         .put("teachingMethod", teachingMethod)
         .put("collegeFormat", collegeFormat)
         .put("additionalInstructions", additionalInstructions)
+        .put("unitName", unitName)
+        .put("hasTextbookImages", hasTextbookImages)
 
     companion object {
         fun fromJson(obj: JSONObject): BedRequest = BedRequest(
@@ -148,6 +156,8 @@ data class BedRequest(
             teachingMethod = obj.optString("teachingMethod").trim(),
             collegeFormat = obj.optString("collegeFormat").trim(),
             additionalInstructions = obj.optString("additionalInstructions").trim(),
+            unitName = obj.optString("unitName").trim(),
+            hasTextbookImages = obj.optBoolean("hasTextbookImages", false),
         )
     }
 }
@@ -174,13 +184,19 @@ data class BedActivityRow(
     val studentActivity: String,
     val teachingAid: String,
     val expectedOutcome: String,
+    val evaluation: String = "",
 ) {
+    /** 5th column value: prefers concrete Evaluation check, falling back to expectedOutcome for older plans. */
+    val effectiveEvaluation: String
+        get() = evaluation.ifBlank { expectedOutcome }
+
     fun toJson(): JSONObject = JSONObject()
         .put("teachingPoint", teachingPoint)
         .put("teacherActivity", teacherActivity)
         .put("studentActivity", studentActivity)
         .put("teachingAid", teachingAid)
         .put("expectedOutcome", expectedOutcome)
+        .put("evaluation", evaluation)
 
     companion object {
         fun fromJson(obj: JSONObject) = BedActivityRow(
@@ -189,6 +205,7 @@ data class BedActivityRow(
             studentActivity = obj.optString("studentActivity").trim(),
             teachingAid = obj.optString("teachingAid").trim(),
             expectedOutcome = obj.optString("expectedOutcome").trim(),
+            evaluation = obj.optString("evaluation").trim(),
         )
     }
 }
@@ -358,10 +375,32 @@ data class BedLessonPlan(
     val editHistory: List<String> = emptyList(),
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis(),
+    val unitName: String = "",
+    val keyWords: List<String> = emptyList(),
+    val solvedExercises: List<String> = emptyList(),
+    val blackboardSummary: String = "",
 ) {
     val displayTitle: String
         get() = sections[BedSection.LESSON_NAME.key]?.lineSequence()?.firstOrNull()?.trim().orEmpty()
             .ifBlank { request.topic }
+
+    val effectiveUnitName: String
+        get() = unitName.ifBlank { request.unitName }
+
+    val effectiveBlackboardWriting: String
+        get() = blackboardSummary.ifBlank { sections[BedSection.BLACKBOARD_WRITING.key].orEmpty() }.trim()
+
+    fun keyWordsHeading(): String = when (request.language) {
+        BedLanguage.MARATHI -> "पाठातील महत्त्वाचे शब्द (Key Words):"
+        BedLanguage.HINDI -> "पाठ के महत्वपूर्ण शब्द (Key Words):"
+        BedLanguage.ENGLISH -> "Key Words / Vocabulary:"
+    }
+
+    fun exercisesHeading(): String = when (request.language) {
+        BedLanguage.MARATHI -> "स्वाध्याय / वाक्य पूर्ण करा:"
+        BedLanguage.HINDI -> "अभ्यास / वाक्य पूर्ण करें:"
+        BedLanguage.ENGLISH -> "Complete the Sentences / Exercise Answers:"
+    }
 
     fun sectionCopyText(section: BedSection): String = buildString {
         appendLine("${section.number}. ${section.title(request.language)}")
@@ -381,8 +420,61 @@ data class BedLessonPlan(
         }
     }.trim()
 
+    /** Returns the clean ChatGPT-style Tachan summary block (header, core 4 sections, table, key words, exercises, board writing). */
+    fun toTachanText(): String = buildString {
+        appendLine("Lesson Plan – ${request.subject.ifBlank { "Lesson" }}")
+        if (request.className.isNotBlank()) appendLine("Class: ${request.className}")
+        if (effectiveUnitName.isNotBlank()) appendLine("Unit: $effectiveUnitName")
+        if (displayTitle.isNotBlank()) appendLine("Lesson: $displayTitle")
+        appendLine()
+        val core = listOf(
+            BedSection.PREVIOUS_KNOWLEDGE,
+            BedSection.LEARNING_OUTCOMES,
+            BedSection.TEACHING_METHODS,
+            BedSection.TEACHING_POINTS,
+        )
+        core.forEachIndexed { idx, sec ->
+            val body = sections[sec.key].orEmpty().trim()
+            if (body.isNotBlank()) {
+                appendLine("${idx + 1}. ${sec.shortTitle(request.language)}")
+                appendLine(body)
+                appendLine()
+            }
+        }
+        if (activityTable.isNotEmpty()) {
+            appendLine("Content | Teacher's Activity | Student's Activity | Material Used | Evaluation")
+            appendLine("------------------------------------------------------------")
+            activityTable.forEach { r ->
+                appendLine("${r.teachingPoint} | ${r.teacherActivity} | ${r.studentActivity} | ${r.teachingAid} | ${r.effectiveEvaluation}")
+            }
+            appendLine()
+        }
+        if (keyWords.isNotEmpty()) {
+            appendLine(keyWordsHeading())
+            appendLine(keyWords.joinToString(", "))
+            appendLine()
+        }
+        if (solvedExercises.isNotEmpty()) {
+            appendLine(exercisesHeading())
+            solvedExercises.forEachIndexed { i, ex ->
+                val cleaned = ex.trim()
+                if (cleaned.startsWith("${i + 1}.") || cleaned.startsWith("${i + 1})")) {
+                    appendLine(cleaned)
+                } else {
+                    appendLine("${i + 1}. $cleaned")
+                }
+            }
+            appendLine()
+        }
+        if (effectiveBlackboardWriting.isNotBlank()) {
+            appendLine("Blackboard Writing:")
+            appendLine(effectiveBlackboardWriting)
+        }
+    }.trim()
+
     fun toNotebookText(): String = buildString {
         appendLine("B.Ed. Lesson Plan — ${request.className} | ${request.subject} | ${request.topic} (${request.language.nativeName})")
+        if (effectiveUnitName.isNotBlank()) appendLine("Unit: $effectiveUnitName")
         appendLine("============================================================")
         BedSection.entries.forEach { sec ->
             appendLine()
@@ -391,14 +483,31 @@ data class BedLessonPlan(
         if (activityTable.isNotEmpty()) {
             appendLine()
             appendLine("Teaching Activity Table")
+            appendLine("Content | Teacher's Activity | Student's Activity | Material Used | Evaluation")
             appendLine("------------------------------------------------------------")
             activityTable.forEachIndexed { i, row ->
-                appendLine("[Row ${i + 1}] ${row.teachingPoint}")
-                appendLine("  Teacher Activity: ${row.teacherActivity}")
-                appendLine("  Student Activity: ${row.studentActivity}")
-                appendLine("  Teaching Material: ${row.teachingAid}")
-                appendLine("  Expected Outcome: ${row.expectedOutcome}")
+                appendLine("[Row ${i + 1}] Content: ${row.teachingPoint}")
+                appendLine("  Teacher's Activity: ${row.teacherActivity}")
+                appendLine("  Student's Activity: ${row.studentActivity}")
+                appendLine("  Material Used: ${row.teachingAid}")
+                appendLine("  Evaluation: ${row.effectiveEvaluation}")
             }
+        }
+        if (keyWords.isNotEmpty()) {
+            appendLine()
+            appendLine(keyWordsHeading())
+            appendLine(keyWords.joinToString(", "))
+        }
+        if (solvedExercises.isNotEmpty()) {
+            appendLine()
+            appendLine(exercisesHeading())
+            solvedExercises.forEachIndexed { i, ex -> appendLine("${i + 1}. $ex") }
+        }
+        if (effectiveBlackboardWriting.isNotBlank()) {
+            appendLine()
+            appendLine("Blackboard Writing (Ready to Copy)")
+            appendLine("------------------------------------------------------------")
+            appendLine(effectiveBlackboardWriting)
         }
         if (!teachingScript.isEmpty()) {
             appendLine()
@@ -444,8 +553,24 @@ data class BedLessonPlan(
         .put("editHistory", JSONArray(editHistory))
         .put("createdAtMs", createdAtMs)
         .put("updatedAtMs", updatedAtMs)
+        .put("unitName", unitName)
+        .put("keyWords", JSONArray(keyWords))
+        .put("solvedExercises", JSONArray(solvedExercises))
+        .put("blackboardSummary", blackboardSummary)
 
     companion object {
+        /** Returns true when a user prompt asks for a lesson plan / पाठ टाचण / blackboard writing. */
+        fun isLessonPlanRequest(text: String): Boolean {
+            val lower = text.trim().lowercase()
+            if (lower.isEmpty()) return false
+            val keywords = listOf(
+                "tachan", "tachen", "taachan", "टाचण", "पाठ टाचण",
+                "lesson plan", "पाठ योजना", "पाठ नियोजन", "b.ed", "bed plan",
+                "blackboard writing", "blak bord writing", "blakboard", "फळालेखन", "श्यामपट्ट कार्य",
+            )
+            return keywords.any { lower.contains(it) }
+        }
+
         fun fromJson(obj: JSONObject): BedLessonPlan {
             val secObj = obj.optJSONObject("sections") ?: JSONObject()
             val secMap = linkedMapOf<String, String>()
@@ -473,6 +598,14 @@ data class BedLessonPlan(
             val hist = (0 until histArr.length()).mapNotNull { i ->
                 histArr.optString(i).takeIf { it.isNotBlank() }
             }
+            val kwArr = obj.optJSONArray("keyWords") ?: JSONArray()
+            val keyWords = (0 until kwArr.length()).mapNotNull { i ->
+                kwArr.optString(i).trim().takeIf { it.isNotEmpty() }
+            }
+            val exArr = obj.optJSONArray("solvedExercises") ?: JSONArray()
+            val solvedExercises = (0 until exArr.length()).mapNotNull { i ->
+                exArr.optString(i).trim().takeIf { it.isNotEmpty() }
+            }
             return BedLessonPlan(
                 id = obj.optString("id").takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
                 request = BedRequest.fromJson(obj.optJSONObject("request") ?: JSONObject()),
@@ -486,6 +619,10 @@ data class BedLessonPlan(
                 editHistory = hist,
                 createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis()),
                 updatedAtMs = obj.optLong("updatedAtMs", System.currentTimeMillis()),
+                unitName = obj.optString("unitName").trim(),
+                keyWords = keyWords,
+                solvedExercises = solvedExercises,
+                blackboardSummary = obj.optString("blackboardSummary").trim(),
             )
         }
     }

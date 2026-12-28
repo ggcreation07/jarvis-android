@@ -16,6 +16,8 @@ enum class AnimeEmotion(val label: String) {
     Neutral("Normal"),
     Listening("Listening"),
     Happy("Happy"),
+    Excited("Excited"),
+    Playful("Playful"),
     Funny("Funny"),
     Sad("Sad"),
     Crying("Crying"),
@@ -23,6 +25,7 @@ enum class AnimeEmotion(val label: String) {
     Thinking("Thinking"),
     Curiosity("Curious"),
     Confusion("Confused"),
+    Serious("Serious"),
 }
 
 /**
@@ -49,8 +52,8 @@ internal object AnimeEmotionDetector {
                 signal.listeningEnvelope > 0.08f && signal.listeningPitch < 0.24f && signal.listeningRate < 0.88f ->
                     AnimeEmotion.Thinking
                 else -> {
-                    val contour = classifyContour(effectiveUser)
-                    if (contour != AnimeEmotion.Neutral) contour else AnimeEmotion.Listening
+                    val textMood = classifyMeaningAndContour(effectiveUser)
+                    if (textMood != AnimeEmotion.Neutral) textMood else AnimeEmotion.Listening
                 }
             }
         }
@@ -63,6 +66,8 @@ internal object AnimeEmotionDetector {
                     AnimeEmotion.Surprised
                 signal.speakingEnvelope > 0.68f && signal.speakingPitch > 0.66f && signal.speakingRate > 1.28f ->
                     AnimeEmotion.Funny
+                signal.speakingEnvelope > 0.74f && signal.speakingPitch > 0.60f && signal.speakingRate > 1.05f ->
+                    AnimeEmotion.Excited
                 signal.speakingEnvelope > 0.56f && signal.speakingPitch > 0.58f && signal.speakingRate > 1.08f ->
                     AnimeEmotion.Happy
                 signal.speakingEnvelope in 0.06f..0.28f && signal.speakingPitch < 0.28f && signal.speakingRate < 0.88f ->
@@ -73,17 +78,59 @@ internal object AnimeEmotionDetector {
         }
 
         val activeText = if (phase == Phase.Speaking) effectiveReply else effectiveReply.ifBlank { effectiveUser }
-        return classifyContour(activeText)
+        return classifyMeaningAndContour(activeText)
     }
 
-    /** Language-agnostic intonation contour inferred solely from universal punctuation & pauses. */
-    private fun classifyContour(raw: String): AnimeEmotion {
+    /** Multilingual (English + Hindi/Hinglish) tone + universal punctuation contour classifier. */
+    private fun classifyMeaningAndContour(raw: String): AnimeEmotion {
         val text = raw.trim()
         if (text.isEmpty()) return AnimeEmotion.Neutral
+        val lower = text.lowercase()
+
+        // Strong punctuation contours evaluated first for crisp intonation fidelity.
+        when {
+            "?!" in text || "!?" in text || "??" in text -> return AnimeEmotion.Confusion
+            "..." in text || "…" in text -> return AnimeEmotion.Thinking
+        }
+
+        // Conversational meaning cues across English, Hinglish, and Devanagari.
+        val hasLaugh = listOf("haha", "hehe", "lol", "lmao", "rofl", "mazak", "funny", "joke", "हंसी", "मज़ाक")
+            .any { it in lower }
+        if (hasLaugh) return AnimeEmotion.Funny
+
+        val hasCry = listOf("crying", "cry", "tears", "rona", "ro raha", "ro rahi", "heartbreak", "रो")
+            .any { it in lower }
+        if (hasCry) return AnimeEmotion.Crying
+
+        val hasSad = listOf("sorry", "sad", "miss you", "dukh", "bura laga", "afsos", "unfortunately", "maaf", "दुख", "उदास")
+            .any { it in lower }
+        if (hasSad) return AnimeEmotion.Sad
+
+        val hasSurprised = listOf("omg", "whoa", "wow", "arey", "arre", "really", "sach mein", "unbelievable", "shocked", "ओह", "वाह")
+            .any { it in lower }
+        if (hasSurprised && ("!" in text || text.length <= 50)) return AnimeEmotion.Surprised
+
+        val hasExcited = listOf("awesome", "amazing", "fantastic", "yay", "hurray", "super", "badiya", "zabardast", "shandaar", "excited", "party", "congrats", "congratulations", "बधाई", "शानदार")
+            .any { it in lower }
+        if (hasExcited) return AnimeEmotion.Excited
+
+        val hasPlayful = listOf("wink", "tease", "cutie", "cute", "masti", "shararat", "naughty", "hehe", "boss", "pakka na", "secret")
+            .any { it in lower }
+        if (hasPlayful && ("!" in text || "?" !in text)) return AnimeEmotion.Playful
+
+        val hasSerious = listOf("important", "warning", "careful", "danger", "urgent", "strictly", "zaroori", "dhyan", "savdhan", "serious", "emergency", "critical", "सावधान", "ज़रूरी")
+            .any { it in lower }
+        if (hasSerious) return AnimeEmotion.Serious
+
+        val hasConfused = listOf("confused", "samajh nahi", "doesn't make sense", "not sure", "kya matlab", "कन्फ्यूज़", "समझ नहीं")
+            .any { it in lower }
+        if (hasConfused) return AnimeEmotion.Confusion
+
+        val hasHappy = listOf("great", "good job", "love it", "thank", "welcome", "khush", "happy", "glad", "nice", "perfect", "धन्यवाद", "खुश")
+            .any { it in lower }
+        if (hasHappy) return AnimeEmotion.Happy
+
         return when {
-            "?!" in text || "!?" in text -> AnimeEmotion.Confusion
-            "??" in text -> AnimeEmotion.Confusion
-            "..." in text || "…" in text -> AnimeEmotion.Thinking
             text.endsWith("?") -> AnimeEmotion.Curiosity
             "!" in text && text.length <= 60 -> AnimeEmotion.Happy
             else -> AnimeEmotion.Neutral
@@ -125,6 +172,8 @@ internal object AnimeMotionEngine {
         val topHairShiftDp: Float = 0f,
         val hairLagDeg: Float = 0f,
         val upperBodyLeanScale: Float = 1f,
+        val smileBias: Float = 0f,
+        val winkAmount: Float = 0f,
         // Kept for backwards-compatible Pose consumers & tests (represents primary head/idle animation metrics).
         val shiftX: Float = headShiftX,
         val shiftY: Float = headNodY,
@@ -157,10 +206,13 @@ internal object AnimeMotionEngine {
         )
         AnimeEmotion.Funny -> GlowPalette(Color(0xFFFF9AD5), Color(0xFFFACC15))
         AnimeEmotion.Happy -> GlowPalette(Color(0xFFFF8EC7), Color(0xFFFB923C))
+        AnimeEmotion.Excited -> GlowPalette(Color(0xFFFDE047), Color(0xFFFF72B6))
+        AnimeEmotion.Playful -> GlowPalette(Color(0xFFF472B6), Color(0xFF38BDF8))
         AnimeEmotion.Sad -> GlowPalette(Color(0xFF60A5FA), Color(0xFF64748B))
         AnimeEmotion.Crying -> GlowPalette(Color(0xFF38BDF8), Color(0xFF4F46E5))
         AnimeEmotion.Surprised -> GlowPalette(Color(0xFFFBBF24), Color(0xFFEC4899))
         AnimeEmotion.Thinking -> GlowPalette(Color(0xFF22D3EE), Color(0xFF818CF8))
+        AnimeEmotion.Serious -> GlowPalette(Color(0xFF64748B), Color(0xFF38BDF8))
         AnimeEmotion.Neutral -> if (neutralPrimary != null && neutralSecondary != null) {
             GlowPalette(neutralPrimary, neutralSecondary)
         } else if (category == AssistantCategory.Female) {
@@ -409,6 +461,40 @@ internal object AnimeMotionEngine {
                 gazeX = 0.42f
                 gazeY = -0.42f
             }
+            AnimeEmotion.Excited -> {
+                headNodY += -abs(sin(clockSeconds * 5.8f)) * 2.1f
+                headTilt += sin(clockSeconds * 4.2f) * (if (category == AssistantCategory.Female) 3.4f else 2.2f)
+                leftShoulderShiftY -= 1.05f
+                rightShoulderShiftY -= 0.90f
+                shoulderTiltDeg += sin(clockSeconds * 3.6f) * 0.60f
+                browLift = 0.68f
+                leftBrow = 0.68f
+                rightBrow = 0.68f
+                blushAlpha = 0.25f
+                eyeSquint = 0.24f
+            }
+            AnimeEmotion.Playful -> {
+                headNodY += -0.7f + sin(clockSeconds * 3.4f) * 0.8f
+                headTilt += (if (category == AssistantCategory.Female) 4.8f else 3.2f) + sin(clockSeconds * 2.2f) * 1.4f
+                leftShoulderShiftY -= 0.6f
+                rightShoulderShiftY += 0.45f
+                shoulderTiltDeg += 0.58f
+                leftBrow = 0.42f
+                rightBrow = 0.14f
+                browAsym = 0.34f
+                blushAlpha = 0.20f
+                eyeSquint = 0.18f
+            }
+            AnimeEmotion.Serious -> {
+                headNodY += 0.5f
+                headTilt += sin(clockSeconds * 0.8f) * 0.5f
+                leftShoulderShiftY += 0.25f
+                rightShoulderShiftY += 0.25f
+                browLift = -0.45f
+                leftBrow = -0.48f
+                rightBrow = -0.48f
+                eyeSquint = 0.14f
+            }
             AnimeEmotion.Listening, AnimeEmotion.Neutral -> Unit
         }
 
@@ -515,8 +601,13 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
     private var hairLag = 0f
     private var hairLagVel = 0f
     private var blinkValue = 0f
+    private var winkValue = 0f
+    private var smileValue = 0.18f
     private var interruptPulse = 0f
     private var turnBiasX = initialSeed.tiltSideBias
+    private var idleGestureTimer = 3.2f + initialSeed.blinkBias * 2.0f
+    private var idleGesturePhase = 0f
+    private var activeIdleGlance = 0f
 
     fun currentBlink(): Float = blinkValue
 
@@ -528,6 +619,7 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
         signal: SpeechSignal,
         mouthOpen: Float,
         fallbackLevel: Float = 0f,
+        personality: AnimePersonalityProfile = AnimePersonalityProfile.defaultFor(category),
     ): AnimeMotionEngine.Pose {
         val dt = dtSeconds.coerceIn(0.001f, 0.05f)
 
@@ -576,12 +668,13 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
         }
 
         // Mutually irrational frequency ratios prevent repeating fixed timelines across turns.
+        val tempo = personality.gestureTempo
         val breathRate = (if (category == AssistantCategory.Female) 1.72f else 1.38f) *
-            (0.92f + activeVoice * 0.25f)
-        val swayRate = 0.771f * (0.85f + 0.35f * activeRate)
-        val gestureRate = (1.618f + 0.75f * activeRate) * (0.88f + 0.32f * activePitch)
+            (0.92f + activeVoice * 0.25f) * (0.94f + 0.12f * personality.energyLevel)
+        val swayRate = 0.771f * (0.85f + 0.35f * activeRate) * tempo
+        val gestureRate = (1.618f + 0.75f * activeRate) * (0.88f + 0.32f * activePitch) * tempo
         val hairRate = (1.414f + 0.9f * activeVoice + 0.45f * activeRate)
-        val gazeRate = 0.577f * (0.8f + 0.6f * activeVoice)
+        val gazeRate = 0.631f * (0.85f + 0.55f * activeVoice) * personality.eyeTrackScale
 
         accBreath = (accBreath + dt * breathRate) % 628.318f
         accSway = (accSway + dt * swayRate) % 628.318f
@@ -589,26 +682,46 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
         accHair = (accHair + dt * hairRate) % 628.318f
         accGaze = (accGaze + dt * gazeRate) % 628.318f
 
+        // Occasional unscripted micro-glance / head-tilt beat while idle or listening so the character feels alive.
+        idleGestureTimer -= dt
+        if (idleGestureTimer <= 0f) {
+            blinkCounter++
+            val h = ((blinkCounter * 0.61803399f + seed.phaseC) % 1f)
+            idleGestureTimer = 3.4f + h * 4.2f
+            idleGesturePhase = 1.0f
+            activeIdleGlance = (h - 0.5f) * 1.4f
+            if (h > 0.72f && emotion == AnimeEmotion.Playful) {
+                winkValue = 1.0f
+            }
+        }
+        idleGesturePhase = (idleGesturePhase - dt * 0.62f).coerceAtLeast(0f)
+
         val breathe = sin(accBreath)
         val aperiodicSway = sin(accSway) * 0.64f + sin(accSway * 1.732f + seed.phaseC) * 0.36f
         val aperiodicGesture = sin(accGesture) * 0.58f + cos(accGesture * 1.414f + seed.phaseB) * 0.42f
 
         val pitchLiftBias = (activePitch - 0.5f) * 2f // -1 (low voice) .. +1 (bright high voice)
 
-        // Compute organic target pose driven by live signals + emotion context.
-        var targetTilt = aperiodicSway * (if (category == AssistantCategory.Female) 1.9f else 1.05f)
-        var targetNod = breathe * (if (category == AssistantCategory.Female) 1.25f else 0.88f)
-        var targetShiftX = 0f
-        var targetLeftSh = sin(accBreath + 0.32f) * (if (category == AssistantCategory.Female) 0.85f else 0.65f)
-        var targetRightSh = sin(accBreath - 0.32f) * (if (category == AssistantCategory.Female) 0.85f else 0.65f)
-        var targetShoulderTilt = aperiodicSway * 0.35f
-        var targetGazeX = sin(accGaze + seed.phaseD) * 0.14f + seed.gazeSideBias * 0.25f
-        var targetGazeY = cos(accGaze * 1.38f + seed.phaseB) * 0.10f
+        // Compute organic target pose driven by live signals + emotion + universal personality profile.
+        val tiltScale = personality.headTiltScale
+        val nodScale = personality.headNodScale
+        val shScale = personality.shoulderExpressiveness
+        var targetTilt = (aperiodicSway * 2.2f + sin(idleGesturePhase * PI.toFloat()) * activeIdleGlance * 3.8f) * tiltScale
+        var targetNod = (breathe * 1.25f + sin(idleGesturePhase * PI.toFloat()) * 0.75f) * nodScale
+        var targetShiftX = aperiodicSway * 0.45f * personality.swayWidthScale
+        var targetLeftSh = sin(accBreath + 0.32f) * 0.85f * shScale
+        var targetRightSh = sin(accBreath - 0.32f) * 0.85f * shScale
+        var targetShoulderTilt = aperiodicSway * 0.42f * shScale
+        var targetGazeX = (sin(accGaze + seed.phaseD) * 0.24f + seed.gazeSideBias * 0.35f +
+            sin(idleGesturePhase * PI.toFloat()) * activeIdleGlance * 0.42f) * personality.eyeTrackScale
+        var targetGazeY = (cos(accGaze * 1.38f + seed.phaseB) * 0.14f) * personality.eyeTrackScale
         var targetLeftBrow = 0f
         var targetRightBrow = 0f
         var browAsym = 0f
-        var blushAlpha = 0f
+        var blushAlpha = if (category == AssistantCategory.Female) 0.06f else 0.02f
         var eyeSquint = 0f
+        var targetSmile = personality.smileBias
+        var targetWink = 0f
 
         when {
             isListening -> {
@@ -764,7 +877,54 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
                 targetGazeX = turnBiasX * 0.42f
                 targetGazeY = -0.40f
             }
+            AnimeEmotion.Excited -> {
+                targetNod += -abs(sin(accGesture * 1.9f)) * 2.0f * nodScale
+                targetTilt += sin(accGesture * 1.4f) * 3.1f * tiltScale
+                targetLeftSh -= 0.95f * shScale
+                targetRightSh -= 0.82f * shScale
+                targetShoulderTilt += sin(accGesture * 1.3f) * 0.55f
+                targetLeftBrow += 0.66f
+                targetRightBrow += 0.66f
+                blushAlpha = 0.26f
+                eyeSquint = 0.24f
+                targetSmile = 0.92f
+            }
+            AnimeEmotion.Playful -> {
+                targetNod += -0.65f + sin(accGesture * 1.5f) * 0.75f
+                targetTilt += turnBiasX * 4.4f * tiltScale + sin(accSway * 1.7f) * 1.2f
+                targetLeftSh -= 0.55f * turnBiasX
+                targetRightSh += 0.45f * turnBiasX
+                targetShoulderTilt += turnBiasX * 0.55f
+                targetLeftBrow += 0.40f
+                targetRightBrow += 0.12f
+                browAsym = turnBiasX * 0.34f
+                blushAlpha = 0.22f
+                eyeSquint = 0.18f
+                targetSmile = 0.72f
+                if (idleGesturePhase > 0.45f) targetWink = 1.0f
+            }
+            AnimeEmotion.Serious -> {
+                targetNod += 0.5f
+                targetTilt += aperiodicSway * 0.55f
+                targetLeftSh += 0.25f
+                targetRightSh += 0.25f
+                targetLeftBrow = -0.46f
+                targetRightBrow = -0.46f
+                eyeSquint = 0.15f
+                targetGazeX *= 0.25f
+                targetGazeY = 0.04f
+                targetSmile = -0.15f
+            }
             AnimeEmotion.Listening, AnimeEmotion.Neutral -> Unit
+        }
+        if (emotion == AnimeEmotion.Happy || emotion == AnimeEmotion.Funny) {
+            targetSmile = if (emotion == AnimeEmotion.Funny) 1.0f else 0.78f
+        } else if (emotion == AnimeEmotion.Sad || emotion == AnimeEmotion.Crying) {
+            targetSmile = -0.65f
+        } else if (emotion == AnimeEmotion.Confusion) {
+            targetSmile = -0.25f
+        } else if (emotion == AnimeEmotion.Surprised) {
+            targetSmile = 0.05f
         }
 
         if (interruptPulse > 0.01f) {
@@ -798,19 +958,25 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
         shoulderRight += (targetRightSh - shoulderRight) * shBlend
 
         val browBlend = 1f - exp(-12f * dt)
-        browLeft += (targetLeftBrow.coerceIn(-1f, 1f) - browLeft) * browBlend
-        browRight += (targetRightBrow.coerceIn(-1f, 1f) - browRight) * browBlend
+        browLeft += (targetLeftBrow.coerceIn(-1f, 1f) * personality.browExpressiveness - browLeft) * browBlend
+        browRight += (targetRightBrow.coerceIn(-1f, 1f) * personality.browExpressiveness - browRight) * browBlend
 
         val gazeBlend = 1f - exp(-10.5f * dt)
         gazeX += (targetGazeX.coerceIn(-1f, 1f) - gazeX) * gazeBlend
         gazeY += (targetGazeY.coerceIn(-1f, 1f) - gazeY) * gazeBlend
 
-        // Organic irregular eye blink update.
-        blinkValue = stepOrganicBlink(dt, category, emotion, mouthOpen)
+        val smileBlend = 1f - exp(-7.5f * dt)
+        smileValue += (targetSmile.coerceIn(-1f, 1f) - smileValue) * smileBlend
 
-        val windStrength = if (category == AssistantCategory.Female) 1f else 0.45f
-        val breezeAmp = (if (category == AssistantCategory.Female) 1.0f else 0.42f) *
-            (0.85f + activeVoice * 0.75f + 0.15f * activeRate)
+        val winkBlend = 1f - exp(-11f * dt)
+        winkValue += (targetWink - winkValue) * winkBlend
+
+        // Organic irregular eye blink update.
+        blinkValue = stepOrganicBlink(dt, category, emotion, mouthOpen, personality.blinkRateScale)
+
+        val windStrength = personality.hairPhysicsScale
+        val breezeAmp = personality.hairPhysicsScale *
+            (0.85f + activeVoice * 0.72f + 0.16f * activeRate)
         val leftHairDeg = (sin(accHair) * 1.45f + sin(accHair * 1.618f + seed.phaseB) * 0.72f) * breezeAmp + hairLag * 0.65f
         val rightHairDeg = (sin(accHair + 0.68f) * 1.45f + sin(accHair * 1.618f + seed.phaseC) * 0.72f) * breezeAmp + hairLag * 0.65f
         val topHairDp = (sin(accHair * 1.15f + seed.phaseA) * 0.85f) * breezeAmp + hairLag * 0.18f
@@ -843,6 +1009,8 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
             topHairShiftDp = topHairDp.coerceIn(-2.4f, 2.4f),
             hairLagDeg = hairLag,
             upperBodyLeanScale = upperBodyLean,
+            smileBias = smileValue.coerceIn(-1f, 1f),
+            winkAmount = winkValue.coerceIn(0f, 1f),
         )
     }
 
@@ -851,6 +1019,7 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
         category: AssistantCategory,
         emotion: AnimeEmotion,
         mouthOpen: Float,
+        rateScale: Float = 1f,
     ): Float {
         if (emotion == AnimeEmotion.Crying) {
             blinkTimer += dt
@@ -877,16 +1046,17 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
         if (blinkTimer >= nextBlinkAt) {
             blinkTimer = 0f
             blinkCounter++
-            // Low-discrepancy golden-ratio sequence gives varied natural intervals (~2.2s - 5.1s).
+            // Low-discrepancy golden-ratio sequence gives varied natural intervals (~2.0s - 4.9s).
             val frac = ((blinkCounter * 0.61803399f + seed.phaseD) % 1f)
             val baseMin = when (emotion) {
                 AnimeEmotion.Sad -> 2.1f
-                AnimeEmotion.Funny -> 1.8f
-                AnimeEmotion.Listening, AnimeEmotion.Curiosity -> 2.6f
+                AnimeEmotion.Funny, AnimeEmotion.Excited -> 1.8f
+                AnimeEmotion.Listening, AnimeEmotion.Curiosity -> 2.5f
+                AnimeEmotion.Serious -> 3.0f
                 else -> if (category == AssistantCategory.Female) 2.2f else 2.7f
             }
-            nextBlinkAt = baseMin + frac * 2.5f
-            doubleBlinkQueued = (emotion == AnimeEmotion.Curiosity || emotion == AnimeEmotion.Surprised) && (blinkCounter % 3 == 0)
+            nextBlinkAt = ((baseMin + frac * 2.4f) / rateScale.coerceIn(0.65f, 1.35f)).coerceIn(1.4f, 5.6f)
+            doubleBlinkQueued = (emotion == AnimeEmotion.Curiosity || emotion == AnimeEmotion.Surprised || emotion == AnimeEmotion.Playful) && (blinkCounter % 3 == 0)
             blinkElapsed = 0f
         }
         return 0f
