@@ -412,16 +412,26 @@ class LocalActions(private val context: Context) {
         val entry = IncomingMonitor.latestMessage()
         if (entry != null) {
             IncomingMonitor.markRead(entry.id)
-            return LocalResult(IncomingFormatter.readMessageText(entry.sender, entry.app, entry.text, isCode = entry.isCode))
+            return LocalResult(
+                IncomingFormatter.readMessageText(
+                    sender = entry.sender,
+                    app = entry.app,
+                    text = entry.text,
+                    isCode = entry.isCode,
+                    eventType = entry.eventType,
+                ),
+            )
         }
         val seen = NotificationWatch.since(System.currentTimeMillis() - 3 * 60 * 60 * 1000L)
             .lastOrNull { it.packageName != context.packageName && it.packageName !in setOf("android", "com.android.systemui") && (it.title.isNotBlank() || it.text.isNotBlank()) }
             ?: return LocalResult("Abhi koi naya notification ya message nahi mila hai.")
+        val classified = app.shilex.android.notify.NotificationClassifier.classify(seen)
         val kind = app.shilex.android.notify.Triage.classify(seen).kind
         return LocalResult(
-            IncomingFormatter.readNotificationText(
+            app.shilex.android.notify.NotificationClassifier.readAloud(
+                type = classified.type,
+                actor = classified.actor,
                 app = seen.app,
-                title = seen.title,
                 text = seen.text,
                 isCode = kind == app.shilex.android.notify.Triage.Kind.Code,
             ),

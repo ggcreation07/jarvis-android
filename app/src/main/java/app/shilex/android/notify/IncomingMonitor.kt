@@ -64,11 +64,18 @@ object IncomingFormatter {
         }
     }
 
-    fun messageAnnouncement(sender: String, app: String, isCode: Boolean = false, isSuspicious: Boolean = false): String {
-        val who = sender.trim().ifEmpty { app }
+    fun messageAnnouncement(
+        sender: String,
+        app: String,
+        isCode: Boolean = false,
+        isSuspicious: Boolean = false,
+        eventType: NotificationEventType = NotificationEventType.MESSAGE,
+    ): String {
+        val who = NotificationClassifier.cleanDisplayName(sender, fallback = app)
         return when {
             isSuspicious -> "$app par $who se ek link wala message aaya hai, dhyan rakhein."
             isCode -> "$app par $who se verification code aaya hai."
+            eventType != NotificationEventType.MESSAGE -> NotificationClassifier.announcement(eventType, who, app)
             else -> "$app par $who ka message aaya hai."
         }
     }
@@ -83,22 +90,28 @@ object IncomingFormatter {
         RegexOption.IGNORE_CASE,
     )
 
-    fun readMessageText(sender: String, app: String, text: String, isCode: Boolean = false): String {
-        val who = sender.trim().ifEmpty { app }
+    fun readMessageText(
+        sender: String,
+        app: String,
+        text: String,
+        isCode: Boolean = false,
+        eventType: NotificationEventType = NotificationEventType.MESSAGE,
+    ): String {
+        val who = NotificationClassifier.cleanDisplayName(sender, fallback = app)
         val mask = isCode || isSensitiveOtpOrBank(sender, text)
-        return if (mask) {
-            "$app par $who se ek security code ya banking alert aaya hai, safety ke liye digits nahi padh raha hoon."
-        } else {
-            "$who ne $app par likha hai: $text"
+        return when {
+            mask -> "$app par $who se ek security code ya banking alert aaya hai, safety ke liye digits nahi padh raha hoon."
+            eventType != NotificationEventType.MESSAGE -> NotificationClassifier.readAloud(eventType, who, app, text, isCode = false)
+            else -> "$who ne $app par likha hai: $text"
         }
     }
 
     /** Formats a human-readable notification announcement line without attributing it to Jarvis. */
     fun readNotificationText(app: String, title: String, text: String, isCode: Boolean = false): String {
         val cleanApp = resolveAppName("", app)
-        val cleanTitle = title.trim()
+        val cleanTitle = NotificationClassifier.cleanDisplayName(title, fallback = "")
         val cleanText = text.trim()
-        val mask = isCode || isSensitiveOtpOrBank(cleanTitle, cleanText)
+        val mask = isCode || isSensitiveOtpOrBank(title, cleanText)
         return when {
             mask -> "$cleanApp se ek security code ya banking alert aaya hai, safety ke liye digits nahi padh raha hoon."
             cleanTitle.isNotEmpty() && cleanText.isNotEmpty() && !cleanTitle.equals(cleanApp, ignoreCase = true) ->
@@ -303,6 +316,7 @@ object IncomingMonitor {
         val isSuspicious: Boolean,
         val atMillis: Long,
         val readAloud: Boolean = false,
+        val eventType: NotificationEventType = NotificationEventType.MESSAGE,
     )
 
     sealed interface CallOutcome {
@@ -655,6 +669,7 @@ object IncomingMonitor {
         isSuspicious: Boolean,
         atMillis: Long,
         announce: Boolean = true,
+        eventType: NotificationEventType = NotificationEventType.MESSAGE,
     ) {
         if (IncomingFormatter.isBoilerplateText(text)) return
         if (!deduper.shouldAnnounce("msg|$packageName|$sender|$text", System.currentTimeMillis())) return
@@ -673,6 +688,7 @@ object IncomingMonitor {
             isCode = isCode,
             isSuspicious = isSuspicious,
             atMillis = atMillis,
+            eventType = eventType,
         )
         synchronized(lock) {
             messages.add(entry)
@@ -680,18 +696,28 @@ object IncomingMonitor {
         }
         if (!announce || !isJarvisActive(context)) return
 
-        val spoken = IncomingFormatter.messageAnnouncement(sender, cleanApp, isCode = isCode, isSuspicious = isSuspicious)
+        val spokenName = NotificationClassifier.cleanDisplayName(sender, fallback = cleanApp)
+        val spoken = IncomingFormatter.messageAnnouncement(
+            sender = spokenName,
+            app = cleanApp,
+            isCode = isCode,
+            isSuspicious = isSuspicious,
+            eventType = eventType,
+        )
         val note = if (isSuspicious) {
-            "Notification came from $cleanApp (NOT from Jarvis). Suspicious link from $sender (id=${entry.id}). " +
-                "Warn the user in 1 short sentence that $sender sent a suspicious link on $cleanApp; do not open any app or link."
+            "Notification came from $cleanApp (NOT from Jarvis). Suspicious link from $spokenName (id=${entry.id}). " +
+                "Warn the user in 1 short sentence that $spokenName sent a suspicious link on $cleanApp; do not open any app or link."
         } else {
+            val typeDesc = eventType.shortLabel
             "Notification came from the app \"$cleanApp\" (NOT from Jarvis — never say Jarvis sent it!). " +
-                "Sender/title: \"$sender\" (id=${entry.id}, reply_id=${replyId ?: "none"}). " +
-                "Say concisely in 1 short sentence: \"$cleanApp par $sender ka notification/message aaya hai.\" " +
-                "Do NOT open any app. If the user asks to read it, call read_latest_message and read the text straight away."
+                "Type: $typeDesc. Clean display name: \"$spokenName\" (id=${entry.id}, reply_id=${replyId ?: "none"}). " +
+                "Say ONLY the clean name naturally — NEVER read underscores, dashes, emojis, fancy symbols, or spell characters one by one. " +
+                "Do NOT call it a \"message\" unless Type is \"message\"! " +
+                "Say concisely in 1 short sentence: \"$spoken\" " +
+                "Do NOT open any app. If the user asks for details, call read_latest_message and read it straight away."
         }
         deliverAnnouncement(context, note, spoken)
-        Diag.i("incoming: announced message on $cleanApp")
+        Diag.i("incoming: announced ${eventType.shortLabel} on $cleanApp")
     }
 
     /** Returns the most recent incoming message (optionally matching [senderQuery] against sender or app), preferring unread ones when querying all. */

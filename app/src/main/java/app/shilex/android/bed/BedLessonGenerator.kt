@@ -12,10 +12,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -24,20 +22,21 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Generates and edits structured B.Ed. lesson plans by reusing Jarvis's existing Gemini API key
- * and OkHttpClient. Tries the Gemini Live WebSocket first (with `responseModalities: ["TEXT"]`),
- * and automatically falls back to standard non-live REST models if the active native-audio Live
- * model rejects direct text-only output. Never sends `-live-` models to REST `:generateContent`.
- * All prompt builders and JSON parsers are pure/public for offline unit testing.
+ * Generates and edits structured B.Ed. lesson plans exclusively through Jarvis's active
+ * **Gemini Live** WebSocket (`BidiGenerateContent`) reusing the user's Gemini API key and
+ * OkHttpClient. No non-live REST models (`gemini-2.0-flash`, `gemini-2.5-flash`, `gemini-flash-latest`)
+ * are used. Tries `responseModalities: ["TEXT"]` first, and if a native-audio Live model rejects
+ * text-only output, retries on the **same Gemini Live model** using `["AUDIO"]` with
+ * `outputAudioTranscription` enabled to capture the JSON text.
  */
 object BedLessonGenerator {
-    private const val ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
     private const val LIVE_WS_URL = "wss://generativelanguage.googleapis.com/ws/" +
         "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
     private const val DEFAULT_LIVE_MODEL = "gemini-3.1-flash-live-preview"
-    private const val LIVE_TIMEOUT_MS = 75_000L
+    private const val LIVE_TEXT_TIMEOUT_MS = 75_000L
+    private const val LIVE_AUDIO_TIMEOUT_MS = 120_000L
 
-    /** Gemini Live WebSocket model candidates (always `-live-` models). */
+    /** Gemini Live WebSocket model candidates (always `-live-` models only). */
     fun liveModelCandidates(): List<String> {
         val currentLive = runCatching { LiveModels.current() }
             .getOrDefault(DEFAULT_LIVE_MODEL)
@@ -47,15 +46,8 @@ object BedLessonGenerator {
             .distinct()
     }
 
-    /** Standard non-live REST fallback models for `:generateContent` (excludes `-live-` and `gemini-2.0-flash`). */
-    fun restFallbackModels(): List<String> = listOf(
-        "gemini-flash-latest",
-        "gemini-2.5-flash",
-    )
-
-    /** Ordered model preference list: Gemini Live first, then non-live REST fallbacks. */
-    fun getModelCandidates(): List<String> =
-        (liveModelCandidates() + restFallbackModels()).distinct()
+    /** Ordered model list used by the B.Ed. Lesson Planner: Gemini Live models only. */
+    fun getModelCandidates(): List<String> = liveModelCandidates()
 
     suspend fun generateFullLesson(
         http: OkHttpClient,
@@ -413,109 +405,84 @@ Rules:
     ): Result<String> {
         val client = http.newBuilder()
             .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(90, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .build()
 
-        var lastError = "Could not generate lesson plan right now."
+        var lastError = "Could not generate lesson plan via Gemini Live right now."
 
-        // 1. Try Gemini Live WebSocket first with text-only response modality.
         for (model in liveModelCandidates()) {
-            Diag.i("bed-gen: trying Gemini Live WebSocket model $model")
-            val liveResult = callGeminiLiveText(client, apiKey, model, prompt, temperature)
-            if (liveResult.isSuccess) {
-                val raw = liveResult.getOrThrow()
+            // 1. Try direct TEXT output on Gemini Live first (exact JSON when supported).
+            Diag.i("bed-gen: trying Gemini Live ($model) [TEXT]")
+            val textResult = callGeminiLive(
+                client = client,
+                apiKey = apiKey,
+                setupJson = buildLiveTextSetupMessage(model, temperature),
+                prompt = prompt,
+                timeoutMs = LIVE_TEXT_TIMEOUT_MS,
+            )
+            if (textResult.isSuccess) {
+                val raw = textResult.getOrThrow()
                 if (isValidJsonObject(raw)) {
-                    Diag.i("bed-gen: succeeded via Gemini Live ($model)")
+                    Diag.i("bed-gen: succeeded via Gemini Live ($model) [TEXT]")
                     return Result.success(raw)
                 }
-                Diag.w("bed-gen: live model $model returned non-JSON text; falling back")
                 lastError = "Gemini Live returned a non-JSON response."
+                Diag.w("bed-gen: Gemini Live ($model) [TEXT] returned non-JSON; trying AUDIO transcription")
             } else {
-                val err = liveResult.exceptionOrNull()
-                if (err is AuthRejectedException) {
-                    return Result.failure(err)
-                }
+                val err = textResult.exceptionOrNull()
+                if (err is AuthRejectedException) return Result.failure(err)
                 lastError = err?.message ?: lastError
-                Diag.w("bed-gen: live model $model unavailable ($lastError); falling back")
+                Diag.w("bed-gen: Gemini Live ($model) [TEXT] unavailable ($lastError); trying AUDIO transcription")
             }
-        }
 
-        // 2. Fallback to standard non-live REST models if native-audio Live model rejects TEXT output.
-        val body = JSONObject()
-            .put(
-                "contents",
-                JSONArray().put(
-                    JSONObject()
-                        .put("role", "user")
-                        .put("parts", JSONArray().put(JSONObject().put("text", prompt))),
-                ),
+            // 2. Native-audio Live models (e.g., gemini-3.1-flash-live-preview) only accept AUDIO modality
+            //    with outputAudioTranscription enabled — still 100% Gemini Live WebSocket.
+            Diag.i("bed-gen: trying Gemini Live ($model) [AUDIO+transcription]")
+            val audioResult = callGeminiLive(
+                client = client,
+                apiKey = apiKey,
+                setupJson = buildLiveAudioTranscriptionSetupMessage(model, temperature),
+                prompt = prompt,
+                timeoutMs = LIVE_AUDIO_TIMEOUT_MS,
             )
-            .put(
-                "generationConfig",
-                JSONObject()
-                    .put("responseMimeType", "application/json")
-                    .put("temperature", temperature),
-            )
-            .toString()
-
-        for (model in restFallbackModels()) {
-            Diag.i("bed-gen: requesting generation with fallback model $model")
-            val request = Request.Builder()
-                .url("$ENDPOINT/$model:generateContent")
-                .header("x-goog-api-key", apiKey)
-                .post(body.toRequestBody("application/json".toMediaType()))
-                .build()
-            try {
-                client.newCall(request).execute().use { response ->
-                    val respText = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) {
-                        Diag.w("bed-gen: $model HTTP ${response.code}")
-                        lastError = when (response.code) {
-                            401, 403 -> "Gemini API key was rejected (HTTP ${response.code}). Check your key in Settings."
-                            429 -> "Gemini API rate limit reached (HTTP 429). Wait a moment and retry."
-                            else -> "Gemini returned HTTP ${response.code} for $model."
-                        }
-                        if (response.code == 401 || response.code == 403) {
-                            return Result.failure(IllegalStateException(lastError))
-                        }
-                        return@use
-                    }
-                    val extracted = JSONObject(respText)
-                        .optJSONArray("candidates")
-                        ?.optJSONObject(0)
-                        ?.optJSONObject("content")
-                        ?.optJSONArray("parts")
-                        ?.optJSONObject(0)
-                        ?.optString("text")
-                        .orEmpty()
-                    if (extracted.isNotBlank()) return Result.success(extracted)
-                    lastError = "Gemini returned an empty response."
+            if (audioResult.isSuccess) {
+                val raw = audioResult.getOrThrow()
+                if (isValidJsonObject(raw)) {
+                    Diag.i("bed-gen: succeeded via Gemini Live ($model) [AUDIO+transcription]")
+                    return Result.success(raw)
                 }
-            } catch (e: IOException) {
-                Diag.w("bed-gen: $model IO ${e.javaClass.simpleName}: ${e.message}")
-                lastError = "Network issue while connecting to Gemini. Check your internet and try again."
-                break
-            } catch (e: Throwable) {
-                Diag.w("bed-gen: $model err ${e.javaClass.simpleName}: ${e.message}")
-                lastError = e.message ?: lastError
+                lastError = "Gemini Live returned incomplete JSON. Please try again."
+                Diag.w("bed-gen: Gemini Live ($model) [AUDIO+transcription] returned non-JSON")
+            } else {
+                val err = audioResult.exceptionOrNull()
+                if (err is AuthRejectedException) return Result.failure(err)
+                lastError = err?.message ?: lastError
+                Diag.w("bed-gen: Gemini Live ($model) [AUDIO+transcription] failed ($lastError)")
             }
         }
         return Result.failure(IllegalStateException(lastError))
     }
 
-    private suspend fun callGeminiLiveText(
+    private suspend fun callGeminiLive(
         client: OkHttpClient,
         apiKey: String,
-        model: String,
+        setupJson: String,
         prompt: String,
-        temperature: Double,
+        timeoutMs: Long,
     ): Result<String> {
-        val result = withTimeoutOrNull(LIVE_TIMEOUT_MS) {
+        val result = withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine { cont ->
                 val done = AtomicBoolean(false)
                 val promptSent = AtomicBoolean(false)
-                val output = StringBuilder()
+                val directText = StringBuilder()
+                val transcriptText = StringBuilder()
+
+                fun currentOutput(): String {
+                    val direct = directText.toString().trim()
+                    if (direct.isNotEmpty()) return direct
+                    return transcriptText.toString().trim()
+                }
 
                 fun finish(ws: WebSocket?, outcome: Result<String>) {
                     if (done.compareAndSet(false, true)) {
@@ -533,7 +500,6 @@ Rules:
                     request,
                     object : WebSocketListener() {
                         override fun onOpen(webSocket: WebSocket, response: Response) {
-                            val setupJson = buildLiveTextSetupMessage(model, temperature)
                             if (!webSocket.send(setupJson)) {
                                 finish(webSocket, Result.failure(IOException("Failed to send Gemini Live setup.")))
                             }
@@ -561,10 +527,14 @@ Rules:
                                 val part = parts?.optJSONObject(i) ?: continue
                                 if (part.optBoolean("thought", false)) continue
                                 val chunk = part.optString("text")
-                                if (chunk.isNotEmpty()) output.append(chunk)
+                                if (chunk.isNotEmpty()) directText.append(chunk)
                             }
+                            content.optJSONObject("outputTranscription")?.optString("text")
+                                ?.takeIf { it.isNotEmpty() }
+                                ?.let { transcriptText.append(it) }
+
                             if (content.optBoolean("turnComplete", false)) {
-                                val text = output.toString().trim()
+                                val text = currentOutput()
                                 if (text.isNotEmpty()) {
                                     finish(webSocket, Result.success(text))
                                 } else {
@@ -585,7 +555,7 @@ Rules:
                         }
 
                         private fun handleClose(webSocket: WebSocket, code: Int, reason: String) {
-                            val text = output.toString().trim()
+                            val text = currentOutput()
                             if (text.isNotEmpty()) {
                                 finish(webSocket, Result.success(text))
                                 return
@@ -596,7 +566,7 @@ Rules:
                             val ex = if (isAuth) {
                                 AuthRejectedException("Gemini API key was rejected ($code). Check your key in Settings.")
                             } else {
-                                IllegalStateException("Gemini Live closed ($code): ${reason.ifBlank { "no text output" }}")
+                                IllegalStateException("Gemini Live closed ($code): ${reason.ifBlank { "no output" }}")
                             }
                             finish(webSocket, Result.failure(ex))
                         }
@@ -635,6 +605,26 @@ Rules:
                     "parts",
                     JSONArray().put(
                         JSONObject().put("text", "Return ONLY valid JSON matching the user's schema. No markdown prose outside JSON."),
+                    ),
+                ),
+            )
+        return JSONObject().put("setup", body).toString()
+    }
+
+    internal fun buildLiveAudioTranscriptionSetupMessage(model: String, temperature: Double): String {
+        val generation = JSONObject()
+            .put("responseModalities", JSONArray().put("AUDIO"))
+            .put("temperature", temperature)
+        val body = JSONObject()
+            .put("model", "models/$model")
+            .put("generationConfig", generation)
+            .put("outputAudioTranscription", JSONObject())
+            .put(
+                "systemInstruction",
+                JSONObject().put(
+                    "parts",
+                    JSONArray().put(
+                        JSONObject().put("text", "Output ONLY valid JSON matching the user's exact schema with no extra commentary before or after the JSON object."),
                     ),
                 ),
             )

@@ -11,6 +11,8 @@ data class Seen(
     val category: String = "",
     /** Short id for answering through the notification (Replies), when it has a Reply box. */
     val replyId: Int? = null,
+    /** True when the notification uses Android MessagingStyle (a real DM/chat message). */
+    val hasMessagingStyle: Boolean = false,
 )
 
 /**
@@ -26,7 +28,7 @@ object Triage {
 
     private val CHAT_APPS = setOf(
         "com.whatsapp", "com.whatsapp.w4b", "org.telegram.messenger", "com.google.android.apps.messaging",
-        "com.samsung.android.messaging", "com.instagram.android", "com.facebook.orca", "com.Slack",
+        "com.samsung.android.messaging", "com.facebook.orca", "com.Slack",
     )
     private val MAIL_APPS = setOf(
         "com.google.android.gm", "com.microsoft.office.outlook", "com.samsung.android.email.provider", "com.yahoo.mobile.client.android.mail",
@@ -55,19 +57,30 @@ object Triage {
         .map(::classify)
 
     fun classify(n: Seen): Item {
-        val who = n.title.ifBlank { n.app }
         val body = "${n.title} ${n.text}"
+        val event = NotificationClassifier.classify(n)
+        val who = event.actor.ifBlank { n.title.ifBlank { n.app } }
         return when {
-            (CODE.containsMatchIn(body) && DIGITS.containsMatchIn(body)) || BANKING.containsMatchIn(body) ->
+            event.type == NotificationEventType.SECURITY_CODE ||
+                (CODE.containsMatchIn(body) && DIGITS.containsMatchIn(body)) ||
+                BANKING.containsMatchIn(body) ->
                 Item(Kind.Code, "A security code or banking alert from ${n.app} (digits hidden).")
-            LINK.containsMatchIn(n.text) && unknownSender(n) -> Item(Kind.Suspicious, "${who} (${n.app}, not a saved contact) sent a link.")
-            n.group || n.category == "promo" || PROMO.containsMatchIn(body) -> Item(Kind.Quiet, n.app)
+            event.type == NotificationEventType.SUSPICIOUS_LINK ||
+                (LINK.containsMatchIn(n.text) && unknownSender(n)) ->
+                Item(Kind.Suspicious, "${who} (${n.app}, not a saved contact) sent a link.")
+            n.group || n.category == "promo" || PROMO.containsMatchIn(body) ->
+                Item(Kind.Quiet, n.app)
             n.packageName in MAIL_APPS || n.category == "email" ->
                 if (NO_REPLY.containsMatchIn(n.title)) Item(Kind.Quiet, n.app) else Item(Kind.Mail, "$who: ${short(n.text)}")
-            n.packageName in CALL_APPS || n.category == "missed_call" -> Item(Kind.Needs, "${who}: ${short(n.text.ifBlank { "missed call" })}")
-            n.packageName in CHAT_APPS || n.category == "msg" ->
+            n.packageName in CALL_APPS || n.category == "missed_call" ||
+                event.type == NotificationEventType.VOICE_CALL || event.type == NotificationEventType.VIDEO_CALL ->
+                Item(Kind.Needs, "$who (${n.app} · ${event.type.shortLabel}): ${short(n.text.ifBlank { event.type.shortLabel })}")
+            event.type.isSocialActivity ->
+                Item(Kind.Needs, "$who (${n.app} · ${event.type.shortLabel}): ${short(n.text)}")
+            event.type == NotificationEventType.MESSAGE || n.packageName in CHAT_APPS || n.category == "msg" ->
                 Item(Kind.Needs, "$who (${n.app}): ${short(n.text)}" + (n.replyId?.let { " [reply $it]" } ?: ""))
-            n.category == "reminder" || n.category == "event" || n.category == "alarm" -> Item(Kind.Needs, "${n.app}: ${short(n.title)} ${short(n.text)}".trim())
+            n.category == "reminder" || n.category == "event" || n.category == "alarm" ->
+                Item(Kind.Needs, "${n.app}: ${short(n.title)} ${short(n.text)}".trim())
             else -> Item(Kind.Quiet, n.app)
         }
     }

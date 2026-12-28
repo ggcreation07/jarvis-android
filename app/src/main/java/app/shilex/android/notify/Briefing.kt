@@ -102,7 +102,15 @@ object Briefing {
             sensitive -> "$app: $n ${if (CODE.containsMatchIn(units.joinToString(" ") { it.text })) "security code" else "private alert"}${s(n)}, not read aloud."
             hidden -> "You have ${if (n == 1) "a new" else "$n new"} $app notification${s(n)}; the preview is hidden."
             n == 1 -> "$app, ${line(units[0], conversation)}"
-            else -> "$app, $where: $n new messages. Latest: ${line(units.last(), conversation)}"
+            else -> {
+                val hasOnlyMessages = units.all { u ->
+                    NotificationClassifier.detectType(
+                        Seen(pkg, app, u.sender, u.text, u.atMillis, hasMessagingStyle = false),
+                    ) == NotificationEventType.MESSAGE
+                }
+                val kindWord = if (hasOnlyMessages) "new messages" else "new notifications"
+                "$app, $where: $n $kindWord. Latest: ${line(units.last(), conversation)}"
+            }
         }
         val full = if (sensitive || hidden) spoken else "$app, $where: " + units.joinToString(" Then ") { line(it, conversation) }
         return Item(app, pkg, conversation, units, spoken, full)
@@ -110,9 +118,9 @@ object Briefing {
 
     /** "Papa said: Meeting cancelled." The words as shown, shortened only at a word boundary. */
     private fun line(u: Unit, conversation: String): String {
-        val who = u.sender.ifBlank { "someone" }
+        val who = NotificationClassifier.cleanDisplayName(u.sender, fallback = "someone")
         val text = u.text.let { if (it.length > MAX_CHARS) it.take(MAX_CHARS).substringBeforeLast(' ') + "…" else it }
-        return if (conversation.isNotBlank() && who != conversation) "$who said: $text" else "$who: $text"
+        return if (conversation.isNotBlank() && u.sender != conversation) "$who said: $text" else "$who: $text"
     }
 
     fun hiddenPreview(text: String): Boolean = text.isBlank() || HIDDEN.matches(text.trim())

@@ -91,6 +91,7 @@ class NotificationWatch : NotificationListenerService() {
             rawTitle
         }
         val rawText = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty()
+        val hasMessagingStyle = runCatching { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n) != null }.getOrDefault(false)
         val seen = Seen(
             packageName = sbn.packageName,
             app = label,
@@ -99,6 +100,7 @@ class NotificationWatch : NotificationListenerService() {
             atMillis = sbn.postTime,
             group = group,
             category = n.category.orEmpty(),
+            hasMessagingStyle = hasMessagingStyle,
         ).let { s ->
             // Only people's own chats can be answered hands-free, never groups.
             if (group) s else s.copy(replyId = Replies.register(sbn.key, s.title.ifBlank { label }, label, sbn.packageName, n, sbn.postTime))
@@ -125,7 +127,9 @@ class NotificationWatch : NotificationListenerService() {
 
         val style = runCatching { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n) }.getOrNull()
         val lastMsg = style?.messages?.lastOrNull()
-        val rawSender = lastMsg?.person?.name?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: seen.title.ifBlank { seen.app }
+        val classified = NotificationClassifier.classify(seen)
+        val rawSender = lastMsg?.person?.name?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: classified.actor.ifBlank { seen.title.ifBlank { seen.app } }
         val numberIfPhone = rawSender.takeIf { app.shilex.android.tools.ContactMatch.looksLikePhoneNumber(it) }
         val resolvedSender = if (numberIfPhone != null) {
             app.shilex.android.tools.ContactsReader(this).lookupName(numberIfPhone) ?: rawSender
@@ -147,6 +151,7 @@ class NotificationWatch : NotificationListenerService() {
             isSuspicious = item.kind == Triage.Kind.Suspicious,
             atMillis = seen.atMillis,
             announce = shouldAnnounce,
+            eventType = classified.type,
         )
     }
 

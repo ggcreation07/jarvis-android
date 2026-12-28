@@ -24,10 +24,16 @@ class WatchRules {
         lastSpoke = now
         return when (item.kind) {
             Triage.Kind.Suspicious -> "Careful: a link from an unknown number on ${n.app}. Don't open it."
-            else -> if (n.category == "missed_call" || n.text.contains("missed call", ignoreCase = true)) {
-                "Missed call from $who."
-            } else {
-                "$who sent a message on ${n.app}."
+            else -> {
+                val event = NotificationClassifier.classify(n)
+                when (event.type) {
+                    NotificationEventType.VOICE_CALL, NotificationEventType.VIDEO_CALL ->
+                        "Missed call from ${event.actor.ifBlank { who }}."
+                    NotificationEventType.MESSAGE ->
+                        "${event.actor.ifBlank { who }} sent a message on ${n.app}."
+                    else ->
+                        NotificationClassifier.announcement(event.type, event.actor.ifBlank { who }, n.app)
+                }
             }
         }
     }

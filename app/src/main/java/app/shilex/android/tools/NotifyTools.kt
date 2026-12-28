@@ -7,6 +7,7 @@ import app.shilex.android.notify.BusyCallManager
 import app.shilex.android.notify.IncomingFormatter
 import app.shilex.android.notify.IncomingMonitor
 import app.shilex.android.notify.MessageWatch
+import app.shilex.android.notify.NotificationClassifier
 import app.shilex.android.notify.NotificationWatch
 import app.shilex.android.notify.Replies
 import app.shilex.android.notify.Triage
@@ -132,7 +133,13 @@ object NotifyTools {
             val entry = IncomingMonitor.latestMessage(sender)
             if (entry != null) {
                 IncomingMonitor.markRead(entry.id)
-                val line = IncomingFormatter.readMessageText(entry.sender, entry.app, entry.text, isCode = entry.isCode)
+                val line = IncomingFormatter.readMessageText(
+                    sender = entry.sender,
+                    app = entry.app,
+                    text = entry.text,
+                    isCode = entry.isCode,
+                    eventType = entry.eventType,
+                )
                 val replyHint = entry.replyId?.let { " [reply_id=$it]" } ?: ""
                 return Results.done("Read this aloud directly in 1 short sentence (do NOT open any app): $line$replyHint")
             }
@@ -144,12 +151,13 @@ object NotifyTools {
                         (q.isEmpty() || q in it.title.lowercase() || q in it.app.lowercase() || q in it.text.lowercase())
                 }
                 ?: return Results.failed("no_message", "No recent notification or message found. Say so directly in one short sentence; do NOT open any app.")
-            val kind = Triage.classify(fallback).kind
-            val line = IncomingFormatter.readNotificationText(
+            val classified = NotificationClassifier.classify(fallback)
+            val line = NotificationClassifier.readAloud(
+                type = classified.type,
+                actor = classified.actor,
                 app = fallback.app,
-                title = fallback.title,
                 text = fallback.text,
-                isCode = kind == Triage.Kind.Code,
+                isCode = Triage.classify(fallback).kind == Triage.Kind.Code,
             )
             return Results.done("Read this aloud directly in 1 short sentence (do NOT open any app, do NOT say it came from Jarvis): $line")
         }
