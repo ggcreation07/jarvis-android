@@ -609,7 +609,22 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
     private var idleGesturePhase = 0f
     private var activeIdleGlance = 0f
 
+    // Smooth crossfade weights across Idle / Listening / Thinking / Speaking (always normalized to sum to 1.0f).
+    private var wIdle = 1f
+    private var wListening = 0f
+    private var wThinking = 0f
+    private var wSpeaking = 0f
+
+    internal data class StateWeights(
+        val idle: Float,
+        val listening: Float,
+        val thinking: Float,
+        val speaking: Float,
+    )
+
     fun currentBlink(): Float = blinkValue
+
+    fun currentStateWeights(): StateWeights = StateWeights(wIdle, wListening, wThinking, wSpeaking)
 
     fun step(
         dtSeconds: Float,
@@ -649,6 +664,22 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
         val isSpeaking = phase == Phase.Speaking
         val isListening = phase == Phase.Listening
         val isConnecting = phase == Phase.Connecting
+
+        // Smooth exponential crossfade across Idle / Listening / Thinking / Speaking (zero snaps or jumps!).
+        val targetIdle = if (phase == Phase.Off) 1f else 0f
+        val targetListen = if (isListening) 1f else 0f
+        val targetThink = if (isConnecting) 1f else 0f
+        val targetSpeak = if (isSpeaking) 1f else 0f
+        val stateBlend = 1f - exp(-7.2f * dt)
+        wIdle += (targetIdle - wIdle) * stateBlend
+        wListening += (targetListen - wListening) * stateBlend
+        wThinking += (targetThink - wThinking) * stateBlend
+        wSpeaking += (targetSpeak - wSpeaking) * stateBlend
+        val wSum = (wIdle + wListening + wThinking + wSpeaking).coerceAtLeast(0.0001f)
+        wIdle /= wSum
+        wListening /= wSum
+        wThinking /= wSum
+        wSpeaking /= wSum
 
         val activeVoice = when {
             isSpeaking && signal.hasLiveAudio -> if (signal.speakingPaused) 0.05f else signal.speakingEnvelope
@@ -702,20 +733,18 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
 
         val pitchLiftBias = (activePitch - 0.5f) * 2f // -1 (low voice) .. +1 (bright high voice)
 
-        // Compute organic target pose driven by live signals + emotion + universal personality profile.
+        // Compute organic target pose blended smoothly by crossfade weights across all 4 states.
         val tiltScale = personality.headTiltScale
         val nodScale = personality.headNodScale
         val shScale = personality.shoulderExpressiveness
-        var targetTilt = if (isSpeaking) {
-            (aperiodicSway * 2.0f + sin(idleGesturePhase * PI.toFloat()) * activeIdleGlance * 3.4f) * tiltScale
-        } else {
-            (aperiodicSway * 0.55f + sin(idleGesturePhase * PI.toFloat()) * activeIdleGlance * 1.4f) * tiltScale
-        }
-        var targetNod = (breathe * (if (isSpeaking) 1.15f else 0.55f) + sin(idleGesturePhase * PI.toFloat()) * 0.45f) * nodScale
-        var targetShiftX = if (isSpeaking) aperiodicSway * 0.35f * personality.swayWidthScale else 0f
-        var targetLeftSh = sin(accBreath + 0.32f) * (if (isSpeaking) 0.75f else 0.32f) * shScale
-        var targetRightSh = sin(accBreath - 0.32f) * (if (isSpeaking) 0.75f else 0.32f) * shScale
-        var targetShoulderTilt = if (isSpeaking) aperiodicSway * 0.38f * shScale else 0f
+        val speakMix = wSpeaking
+        var targetTilt = ((aperiodicSway * (0.55f + 1.45f * speakMix)) +
+            sin(idleGesturePhase * PI.toFloat()) * activeIdleGlance * (1.4f + 2.0f * speakMix)) * tiltScale
+        var targetNod = (breathe * (0.55f + 0.60f * speakMix) + sin(idleGesturePhase * PI.toFloat()) * 0.45f) * nodScale
+        var targetShiftX = aperiodicSway * 0.35f * personality.swayWidthScale * speakMix
+        var targetLeftSh = sin(accBreath + 0.32f) * (0.32f + 0.43f * speakMix) * shScale
+        var targetRightSh = sin(accBreath - 0.32f) * (0.32f + 0.43f * speakMix) * shScale
+        var targetShoulderTilt = aperiodicSway * 0.38f * shScale * speakMix
         var targetGazeX = (sin(accGaze + seed.phaseD) * 0.24f + seed.gazeSideBias * 0.35f +
             sin(idleGesturePhase * PI.toFloat()) * activeIdleGlance * 0.42f) * personality.eyeTrackScale
         var targetGazeY = (cos(accGaze * 1.38f + seed.phaseB) * 0.14f) * personality.eyeTrackScale
@@ -727,59 +756,58 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
         var targetSmile = personality.smileBias
         var targetWink = 0f
 
-        when {
-            isListening -> {
-                val sideMag = if (category == AssistantCategory.Female) 3.1f else 2.1f
-                targetTilt += turnBiasX * sideMag + aperiodicGesture * (0.6f + 0.9f * activeVoice)
-                val listenerNod = if (activeVoice > 0.12f) {
-                    (sin(accGesture * 1.65f) * 0.5f + 0.5f) * (1.1f + 2.4f * activeVoice)
-                } else {
-                    0.5f + aperiodicSway * 0.55f
-                }
-                targetNod += listenerNod - pitchLiftBias * 0.45f
-                targetLeftSh -= 0.28f * activeVoice + 0.18f * pitchLiftBias
-                targetRightSh += 0.18f * activeVoice - 0.18f * pitchLiftBias
-                targetShoulderTilt += turnBiasX * 0.16f
-                val listenBrow = 0.28f + activeVoice * 0.35f + max(0f, pitchLiftBias) * 0.18f
-                targetLeftBrow += listenBrow
-                targetRightBrow += listenBrow
-                targetGazeX *= 0.35f // attentive forward eye lock when user speaks
-                targetGazeY = -0.05f - pitchLiftBias * 0.12f
-                blushAlpha += 0.06f
+        if (wListening > 0.005f) {
+            val sideMag = if (category == AssistantCategory.Female) 3.1f else 2.1f
+            targetTilt += wListening * (turnBiasX * sideMag + aperiodicGesture * (0.6f + 0.9f * activeVoice))
+            val listenerNod = if (activeVoice > 0.12f) {
+                (sin(accGesture * 1.65f) * 0.5f + 0.5f) * (1.1f + 2.4f * activeVoice)
+            } else {
+                0.5f + aperiodicSway * 0.55f
             }
-            isSpeaking && signal.speakingPaused -> {
-                // Mid-sentence pause beat: mouth rests closed while head holds subtle thoughtful inflection.
-                targetTilt += turnBiasX * 2.2f + aperiodicSway * 0.8f
-                targetNod += -0.6f
-                targetGazeX += turnBiasX * 0.24f
-                targetGazeY -= 0.14f
-                targetLeftBrow += 0.18f
-                targetRightBrow += 0.30f
-                browAsym += turnBiasX * 0.16f
-            }
-            isSpeaking -> {
-                val syllAccent = max(signal.syllablePulse, mouthOpen)
-                val energyNod = (0.7f + 1.5f * activeVoice + 0.7f * syllAccent) *
-                    (if (category == AssistantCategory.Female) 1.0f else 0.78f)
-                targetNod += aperiodicGesture * energyNod - pitchLiftBias * 0.75f
-                targetTilt += aperiodicSway * (1.25f + 1.45f * activeVoice) + turnBiasX * pitchLiftBias * 0.8f
-                targetShiftX += sin(accSway * 1.15f) * (0.30f + 0.45f * activeVoice)
-                targetLeftSh += sin(accGesture + 0.4f) * (0.40f + 0.55f * activeVoice) - pitchLiftBias * 0.40f
-                targetRightSh += sin(accGesture + 1.3f) * (0.40f + 0.55f * activeVoice) - pitchLiftBias * 0.40f
-                targetShoulderTilt += sin(accSway * 1.4f) * (0.28f + 0.32f * activeVoice)
-                val speakBrow = 0.10f + mouthOpen * 0.26f + max(0f, pitchLiftBias) * 0.20f
-                targetLeftBrow += speakBrow
-                targetRightBrow += speakBrow
-                targetGazeX += sin(accGaze * 1.45f) * 0.18f
-                targetGazeY -= pitchLiftBias * 0.14f
-            }
-            isConnecting -> {
-                targetTilt += turnBiasX * 3.0f
-                targetNod += -0.7f
-                targetGazeX = turnBiasX * 0.38f
-                targetGazeY = -0.35f
-            }
+            targetNod += wListening * (listenerNod - pitchLiftBias * 0.45f)
+            targetLeftSh += wListening * (-0.28f * activeVoice - 0.18f * pitchLiftBias)
+            targetRightSh += wListening * (0.18f * activeVoice - 0.18f * pitchLiftBias)
+            targetShoulderTilt += wListening * turnBiasX * 0.16f
+            val listenBrow = 0.28f + activeVoice * 0.35f + max(0f, pitchLiftBias) * 0.18f
+            targetLeftBrow += wListening * listenBrow
+            targetRightBrow += wListening * listenBrow
+            targetGazeX *= (1f - 0.65f * wListening) // attentive forward eye lock when user speaks
+            targetGazeY = targetGazeY * (1f - wListening) + wListening * (-0.05f - pitchLiftBias * 0.12f)
+            blushAlpha += 0.06f * wListening
         }
+        if (wSpeaking > 0.005f && signal.speakingPaused) {
+            // Mid-sentence pause beat: mouth rests closed while head holds subtle thoughtful inflection.
+            targetTilt += wSpeaking * (turnBiasX * 2.2f + aperiodicSway * 0.8f)
+            targetNod += wSpeaking * -0.6f
+            targetGazeX += wSpeaking * turnBiasX * 0.24f
+            targetGazeY -= wSpeaking * 0.14f
+            targetLeftBrow += wSpeaking * 0.18f
+            targetRightBrow += wSpeaking * 0.30f
+            browAsym += wSpeaking * turnBiasX * 0.16f
+        } else if (wSpeaking > 0.005f) {
+            val syllAccent = max(signal.syllablePulse, mouthOpen)
+            val energyNod = (0.7f + 1.5f * activeVoice + 0.7f * syllAccent) *
+                (if (category == AssistantCategory.Female) 1.0f else 0.78f)
+            targetNod += wSpeaking * (aperiodicGesture * energyNod - pitchLiftBias * 0.75f)
+            targetTilt += wSpeaking * (aperiodicSway * (1.25f + 1.45f * activeVoice) + turnBiasX * pitchLiftBias * 0.8f)
+            targetShiftX += wSpeaking * sin(accSway * 1.15f) * (0.30f + 0.45f * activeVoice)
+            targetLeftSh += wSpeaking * (sin(accGesture + 0.4f) * (0.40f + 0.55f * activeVoice) - pitchLiftBias * 0.40f)
+            targetRightSh += wSpeaking * (sin(accGesture + 1.3f) * (0.40f + 0.55f * activeVoice) - pitchLiftBias * 0.40f)
+            targetShoulderTilt += wSpeaking * sin(accSway * 1.4f) * (0.28f + 0.32f * activeVoice)
+            val speakBrow = 0.10f + mouthOpen * 0.26f + max(0f, pitchLiftBias) * 0.20f
+            targetLeftBrow += wSpeaking * speakBrow
+            targetRightBrow += wSpeaking * speakBrow
+            targetGazeX += wSpeaking * sin(accGaze * 1.45f) * 0.18f
+            targetGazeY -= wSpeaking * pitchLiftBias * 0.14f
+        }
+        if (wThinking > 0.005f) {
+            targetTilt += wThinking * turnBiasX * 3.0f
+            targetNod += wThinking * -0.7f
+            targetGazeX = targetGazeX * (1f - wThinking) + wThinking * turnBiasX * 0.38f
+            targetGazeY = targetGazeY * (1f - wThinking) + wThinking * -0.35f
+        }
+        // Subtle natural eye stabilization: eyes gently counter-track when head tilts so eye contact feels human.
+        targetGazeX -= (targetTilt * 0.015f).coerceIn(-0.18f, 0.18f)
 
         when (emotion) {
             AnimeEmotion.Funny -> {

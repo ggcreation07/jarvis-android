@@ -25,26 +25,49 @@ internal data class AnimeCutoutAssets(
     val blinkEyesRect: EyesOverlayRect,
 )
 
+/** Full-body transparent cutout paired with its cached silhouette-hugging graded glow aura bitmap. */
+internal data class FullBodyCutoutAssets(
+    val cutout: ImageBitmap,
+    val glowAura: ImageBitmap,
+)
+
 /**
  * Converts solid chroma-green (#00FF00) anime sprite JPGs into crisp, transparent floating
  * cutouts with smooth edge feathering, green-spill removal, soft bottom chest fade for compact
- * docks, a crisp `fullBody` bitmap for Full-Screen stage mode, and soft elliptical mouth/eye
- * overlays extracted directly from cropped regions to minimize CPU and memory load.
+ * docks, a crisp `fullBody` bitmap paired with a silhouette-hugging dual-tone graded glow aura
+ * for Full-Screen stage mode, and soft elliptical mouth/eye overlays extracted directly from
+ * cropped regions to minimize CPU and memory load.
  */
 internal object AnimeCutoutProcessor {
     private const val MAX_CUTOUT_PX = 768
     private const val MAX_FULL_BODY_PX = 1024
     private const val MAX_TALL_FULL_BODY_PX = 1376
     private val cache = LruCache<String, AnimeCutoutAssets>(4)
-    private val fullBodyCache = LruCache<String, ImageBitmap>(3)
+    private val fullBodyCache = LruCache<String, FullBodyCutoutAssets>(3)
 
     fun getOrProcessFullBody(
         context: Context,
         spec: AnimeCharacterSpec,
-    ): ImageBitmap {
-        fullBodyCache.get(spec.id)?.let { return it }
+    ): ImageBitmap = getOrProcessFullBodyAssets(context, spec).cutout
+
+    fun getOrProcessFullBodyAssets(
+        context: Context,
+        spec: AnimeCharacterSpec,
+        theme: AvatarVisualTheme = AvatarConfigRegistry.themeFor(spec),
+    ): FullBodyCutoutAssets {
+        val key = "${spec.id}_${theme.glowTop.value}_${theme.glowBottom.value}"
+        fullBodyCache.get(key)?.let { return it }
         val bmp = processChromaCutout(context, spec.fullBodyRes, maxPx = MAX_TALL_FULL_BODY_PX)
-        return bmp.asImageBitmap().also { fullBodyCache.put(spec.id, it) }
+        val glowBmp = createGradedSilhouetteGlow(
+            cutout = bmp,
+            topColorArgb = colorToArgb(theme.glowTop),
+            bottomColorArgb = colorToArgb(theme.glowBottom),
+            accentColorArgb = colorToArgb(theme.accentAura),
+        )
+        return FullBodyCutoutAssets(
+            cutout = bmp.asImageBitmap(),
+            glowAura = glowBmp.asImageBitmap(),
+        ).also { fullBodyCache.put(key, it) }
     }
 
     fun getOrProcess(
@@ -447,6 +470,148 @@ internal object AnimeCutoutProcessor {
         }
         return Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888).apply {
             setPixels(pixels, 0, cw, 0, 0, cw, ch)
+        }
+    }
+
+    /** Pure JVM helper converting Compose [androidx.compose.ui.graphics.Color] into packed ARGB int. */
+    private fun colorToArgb(color: androidx.compose.ui.graphics.Color): Int {
+        val a = (color.alpha * 255f).roundToInt().coerceIn(0, 255)
+        val r = (color.red * 255f).roundToInt().coerceIn(0, 255)
+        val g = (color.green * 255f).roundToInt().coerceIn(0, 255)
+        val b = (color.blue * 255f).roundToInt().coerceIn(0, 255)
+        return (a shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    /** Pure JVM 3-stop diagonal grading color blend for silhouette cutout glow halos. */
+    internal fun gradedGlowRgb(
+        xNorm: Float,
+        yNorm: Float,
+        topArgb: Int,
+        bottomArgb: Int,
+        accentArgb: Int,
+    ): Int {
+        val t = (yNorm * 0.78f + xNorm * 0.22f).coerceIn(0f, 1f)
+        val c0: Int
+        val c1: Int
+        val localT: Float
+        if (t < 0.52f) {
+            c0 = topArgb
+            c1 = accentArgb
+            localT = (t / 0.52f).coerceIn(0f, 1f)
+        } else {
+            c0 = accentArgb
+            c1 = bottomArgb
+            localT = ((t - 0.52f) / 0.48f).coerceIn(0f, 1f)
+        }
+        val r = (((c0 ushr 16) and 0xFF) + (((c1 ushr 16) and 0xFF) - ((c0 ushr 16) and 0xFF)) * localT).roundToInt().coerceIn(0, 255)
+        val g = (((c0 ushr 8) and 0xFF) + (((c1 ushr 8) and 0xFF) - ((c0 ushr 8) and 0xFF)) * localT).roundToInt().coerceIn(0, 255)
+        val b = ((c0 and 0xFF) + ((c1 and 0xFF) - (c0 and 0xFF)) * localT).roundToInt().coerceIn(0, 255)
+        return (r shl 16) or (g shl 8) or b
+    }
+
+    /**
+     * Generates a cached, soft, silhouette-hugging dual-tone graded glow halo directly from the
+     * cutout alpha channel. Rendered at `1/4` resolution with separable blur + slight dilation so
+     * hair strands, outfits, and ribbons glow smoothly with zero per-frame blur cost.
+     */
+    private fun createGradedSilhouetteGlow(
+        cutout: Bitmap,
+        topColorArgb: Int,
+        bottomColorArgb: Int,
+        accentColorArgb: Int,
+    ): Bitmap {
+        val w = (cutout.width / 4).coerceIn(64, 240)
+        val h = (cutout.height / 4).coerceIn(96, 360)
+        val small = Bitmap.createScaledBitmap(cutout, w, h, true)
+        val px = IntArray(w * h)
+        small.getPixels(px, 0, w, 0, 0, w, h)
+        if (small !== cutout) small.recycle()
+
+        // Extract alpha mask (0..255) and lightly dilate silhouette outward.
+        val alphaA = FloatArray(w * h) { i -> ((px[i] ushr 24) and 0xFF) / 255f }
+        val dilated = FloatArray(w * h)
+        val dilateR = 3
+        for (y in 0 until h) {
+            val y0 = (y - dilateR).coerceAtLeast(0)
+            val y1 = (y + dilateR).coerceAtMost(h - 1)
+            val rowOff = y * w
+            for (x in 0 until w) {
+                val x0 = (x - dilateR).coerceAtLeast(0)
+                val x1 = (x + dilateR).coerceAtMost(w - 1)
+                var m = alphaA[rowOff + x]
+                for (yy in y0..y1) {
+                    val ro = yy * w
+                    for (xx in x0..x1) {
+                        val a = alphaA[ro + xx]
+                        if (a > m) m = a
+                    }
+                }
+                dilated[rowOff + x] = m
+            }
+        }
+
+        // Two separable box-blur passes produce a silky Gaussian-like graded halo falloff.
+        val buf = FloatArray(w * h)
+        repeat(2) {
+            blurHorizontal(dilated, buf, w, h, radius = 6)
+            blurVertical(buf, dilated, w, h, radius = 6)
+        }
+
+        val invW = 1f / (w - 1).coerceAtLeast(1)
+        val invH = 1f / (h - 1).coerceAtLeast(1)
+        for (y in 0 until h) {
+            val yNorm = y * invH
+            val rowOff = y * w
+            for (x in 0 until w) {
+                val idx = rowOff + x
+                val soft = (dilated[idx] * 1.45f).coerceIn(0f, 1f)
+                // Boost crispness right along silhouette rim while tapering gently into background.
+                val shaped = soft * (0.72f + 0.28f * soft)
+                val outA = (shaped * 238f).roundToInt().coerceIn(0, 255)
+                if (outA <= 2) {
+                    px[idx] = 0
+                } else {
+                    val rgb = gradedGlowRgb(x * invW, yNorm, topColorArgb, bottomColorArgb, accentColorArgb)
+                    px[idx] = (outA shl 24) or rgb
+                }
+            }
+        }
+
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            setPixels(px, 0, w, 0, 0, w, h)
+        }
+    }
+
+    private fun blurHorizontal(src: FloatArray, dst: FloatArray, w: Int, h: Int, radius: Int) {
+        val window = radius * 2 + 1
+        for (y in 0 until h) {
+            val rowOff = y * w
+            var sum = 0f
+            for (k in -radius..radius) {
+                sum += src[rowOff + k.coerceIn(0, w - 1)]
+            }
+            for (x in 0 until w) {
+                dst[rowOff + x] = sum / window
+                val removeX = (x - radius).coerceIn(0, w - 1)
+                val addX = (x + radius + 1).coerceIn(0, w - 1)
+                sum += src[rowOff + addX] - src[rowOff + removeX]
+            }
+        }
+    }
+
+    private fun blurVertical(src: FloatArray, dst: FloatArray, w: Int, h: Int, radius: Int) {
+        val window = radius * 2 + 1
+        for (x in 0 until w) {
+            var sum = 0f
+            for (k in -radius..radius) {
+                sum += src[k.coerceIn(0, h - 1) * w + x]
+            }
+            for (y in 0 until h) {
+                dst[y * w + x] = sum / window
+                val removeY = (y - radius).coerceIn(0, h - 1)
+                val addY = (y + radius + 1).coerceIn(0, h - 1)
+                sum += src[addY * w + x] - src[removeY * w + x]
+            }
         }
     }
 }

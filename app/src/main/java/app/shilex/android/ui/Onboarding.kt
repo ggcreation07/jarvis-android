@@ -235,8 +235,15 @@ private fun OverlayStep(next: () -> Unit) {
 private fun DefaultAssistantStep(next: () -> Unit) {
     val context = LocalContext.current
     var isDefault by remember { mutableStateOf(PermissionManager.isDefaultAssistant(context)) }
-    val askDefault = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        isDefault = PermissionManager.isDefaultAssistant(context)
+    var roleLaunchAtMs by remember { mutableStateOf(0L) }
+    val askDefault = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val nowDefault = PermissionManager.isDefaultAssistant(context)
+        val elapsed = if (roleLaunchAtMs > 0L) android.os.SystemClock.elapsedRealtime() - roleLaunchAtMs else Long.MAX_VALUE
+        roleLaunchAtMs = 0L
+        isDefault = nowDefault
+        if (PermissionManager.shouldFallbackAfterRoleResult(nowDefault, result.resultCode, elapsed)) {
+            PermissionManager.openDefaultAssistantFallback(context, showGuidanceToast = true)
+        }
     }
     LifecycleResumeEffect(Unit) {
         isDefault = PermissionManager.isDefaultAssistant(context)
@@ -254,11 +261,16 @@ private fun DefaultAssistantStep(next: () -> Unit) {
             Primary(
                 "Set as default",
                 {
-                    val requested = PermissionManager.createDefaultAssistantIntent(context)
-                        ?.let { intent -> runCatching { askDefault.launch(intent) }.isSuccess }
-                        ?: false
+                    val intent = PermissionManager.createDefaultAssistantIntent(context)
+                    val requested = if (intent != null) {
+                        roleLaunchAtMs = android.os.SystemClock.elapsedRealtime()
+                        runCatching { askDefault.launch(intent) }.isSuccess
+                    } else {
+                        false
+                    }
                     if (!requested) {
-                        PermissionManager.openDefaultAssistantFallback(context)
+                        roleLaunchAtMs = 0L
+                        PermissionManager.openDefaultAssistantFallback(context, showGuidanceToast = true)
                     }
                 },
                 tag = "onboarding_default_assistant_set",

@@ -315,12 +315,43 @@ object PermissionManager {
         }.getOrDefault(false)
     }
 
-    fun createDefaultAssistantIntent(context: Context): Intent? =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            RoleApi29.createAssistantRoleIntent(context)
-        } else {
-            null
+    /** Safely unwraps [android.content.ContextWrapper] layers to locate the hosting [Activity]. */
+    fun findActivity(context: Context): Activity? {
+        var current: Context? = context
+        while (current is android.content.ContextWrapper) {
+            if (current is Activity) return current
+            current = current.baseContext
         }
+        return null
+    }
+
+    /**
+     * Builds the system RoleManager consent intent on Android 10+ when available and resolvable.
+     * Note: Some OEM ROMs (MIUI/HyperOS, ColorOS, Realme, Vivo) expose `ROLE_ASSISTANT` as available
+     * yet immediately auto-cancel the dialog, so callers should also check [shouldFallbackAfterRoleResult].
+     */
+    fun createDefaultAssistantIntent(context: Context): Intent? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val intent = RoleApi29.createAssistantRoleIntent(context) ?: return null
+        return intent.takeIf { it.resolveActivity(context.packageManager) != null }
+    }
+
+    /**
+     * Returns true when a RoleManager launch returned immediately without actually setting Jarvis
+     * as default (typical of OEMs that silently cancel or swallow the `ROLE_ASSISTANT` dialog).
+     */
+    internal fun shouldFallbackAfterRoleResult(
+        isDefaultNow: Boolean,
+        resultCode: Int,
+        elapsedMs: Long,
+    ): Boolean = !isDefaultNow && resultCode == Activity.RESULT_CANCELED && elapsedMs in 0L..900L
+
+    /** Ordered list of Android Settings intents for choosing the Default Digital Assistant across OEMs. */
+    internal fun defaultAssistantFallbackActions(): List<String> = listOf(
+        Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS,
+        Settings.ACTION_VOICE_INPUT_SETTINGS,
+        Settings.ACTION_SETTINGS,
+    )
 
     internal fun parseAssistantPackage(componentOrPkg: String?): String {
         val raw = componentOrPkg?.trim().orEmpty()
@@ -387,11 +418,36 @@ object PermissionManager {
         }
     }
 
-    fun openDefaultAssistantFallback(context: Context) {
-        val voiceInput = Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val defaultApps = Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        startSafely(context, voiceInput) {
-            startSafely(context, defaultApps) { openAppInfo(context) }
+    /**
+     * Reliably opens Android's Default Digital Assistant / Default Apps settings across stock Android,
+     * Samsung OneUI, Xiaomi MIUI/HyperOS, Oppo/Realme ColorOS, Vivo FuntouchOS, and OnePlus OxygenOS.
+     */
+    fun openDefaultAssistantFallback(context: Context, showGuidanceToast: Boolean = true) {
+        val host = findActivity(context) ?: context
+        val isActivity = host is Activity
+        val actions = defaultAssistantFallbackActions()
+        var opened = false
+        for (action in actions) {
+            val intent = Intent(action).apply {
+                if (!isActivity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { host.startActivity(intent) }.isSuccess) {
+                opened = true
+                break
+            }
+        }
+        if (!opened) {
+            openAppInfo(host)
+        }
+        if (showGuidanceToast) {
+            val appName = app.shilex.android.Branding.ASSISTANT_NAME
+            runCatching {
+                android.widget.Toast.makeText(
+                    context.applicationContext,
+                    "Default digital assistant app me $appName select karo",
+                    android.widget.Toast.LENGTH_LONG,
+                ).show()
+            }
         }
     }
 

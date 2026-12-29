@@ -73,6 +73,8 @@ internal object AnimeFullBodyRig {
         val phraseMix: Float,
         val hairPhysicsScale: Float,
         val clothPhysicsScale: Float,
+        val shoulderBreathLift: Float,
+        val jawDropY: Float,
     )
 
     private fun computeBiomechFrame(
@@ -87,6 +89,7 @@ internal object AnimeFullBodyRig {
         actionPhase: Float,
         actionIntensity: Float,
         jumpArcNorm: Float,
+        mouthOpen: Float = 0f,
     ): BiomechFrame {
         val rig = spec.fullBodyRig
         val p = AnimePersonalityProfile.forSpec(spec)
@@ -147,14 +150,14 @@ internal object AnimeFullBodyRig {
             StageMotionStyle.Groove -> dstW * (0.024f + 0.010f * phraseAlt) * active * shExp
             StageMotionStyle.Walk -> dstW * 0.022f * active * shExp
             StageMotionStyle.Hop -> dstW * 0.018f * active * shExp
-            StageMotionStyle.Poise -> dstW * 0.010f * max(active, 0.25f) * shExp
+            StageMotionStyle.Poise -> dstW * 0.012f * max(active, 0.25f) * shExp
             StageMotionStyle.Calm -> 0f
         }
         val armDropSwingAmp = when (motionStyle) {
             StageMotionStyle.Groove -> dstH * (0.015f + 0.006f * phraseSlow) * active * shExp
             StageMotionStyle.Walk -> dstH * 0.010f * active * shExp
             StageMotionStyle.Hop -> dstH * 0.012f * active * shExp
-            StageMotionStyle.Poise -> dstH * 0.0055f * max(active, 0.25f) * shExp
+            StageMotionStyle.Poise -> dstH * 0.0065f * max(active, 0.25f) * shExp
             StageMotionStyle.Calm -> 0f
         }
 
@@ -166,11 +169,11 @@ internal object AnimeFullBodyRig {
             else -> 0f
         }
 
-        // Expressive natural head tilt & beat follow-through (no stacked floating tilt during Calm!).
+        // Expressive natural head tilt & beat follow-through (gentle breathing nod during Calm!).
         val grooveHeadTilt = when (motionStyle) {
             StageMotionStyle.Groove -> 4.2f * active * sin(actionPhase * 0.55f + 0.35f) * p.headTiltScale
             StageMotionStyle.Walk -> 2.0f * active * sinG * p.headTiltScale
-            StageMotionStyle.Poise -> 2.0f * max(active, 0.25f) * slowShift * p.headTiltScale
+            StageMotionStyle.Poise -> 2.2f * max(active, 0.25f) * slowShift * p.headTiltScale
             StageMotionStyle.Calm -> 0f
             StageMotionStyle.Hop -> 2.8f * active * sin(actionPhase * 0.7f) * p.headTiltScale
         }
@@ -180,10 +183,15 @@ internal object AnimeFullBodyRig {
         val cosH = cos(headRad).toFloat()
         val sinH = sin(headRad).toFloat()
         val headShiftX = pose.headShiftX * (if (motionStyle == StageMotionStyle.Calm) 0.12f else 0.45f) * density
-        val headNodY = pose.headNodY * (if (motionStyle == StageMotionStyle.Calm) 0.28f else 0.48f) * density
+        // Coupled speaking rhythm: subtle chin/head micro-nod follows mouth opening smoothly.
+        val jawMicroNod = mouthOpen.coerceIn(0f, 1f) * dstH * 0.0022f
+        val headNodY = pose.headNodY * (if (motionStyle == StageMotionStyle.Calm) 0.28f else 0.48f) * density + jawMicroNod
 
         val breathScale = (pose.torsoBreathScale * 0.996f + 0.004f).coerceIn(0.985f, 1.032f)
         val breathShiftY = pose.torsoShiftY * (if (motionStyle == StageMotionStyle.Calm) 0.32f else 0.48f) * density
+        // Coupled hierarchy: inhaling chest expansion gently lifts shoulders & upper sleeves together.
+        val shoulderBreathLift = -((breathScale - 1f).coerceAtLeast(0f)) * dstH * 0.18f
+        val jawDropY = mouthOpen.coerceIn(0f, 1f) * dstH * 0.0040f
 
         return BiomechFrame(
             centerX = centerX,
@@ -211,6 +219,8 @@ internal object AnimeFullBodyRig {
             phraseMix = phraseSlow,
             hairPhysicsScale = p.hairPhysicsScale,
             clothPhysicsScale = p.clothPhysicsScale,
+            shoulderBreathLift = shoulderBreathLift,
+            jawDropY = jawDropY,
         )
     }
 
@@ -230,12 +240,13 @@ internal object AnimeFullBodyRig {
         actionPhase: Float,
         actionIntensity: Float,
         jumpArcNorm: Float = 0f,
+        mouthOpen: Float = 0f,
     ): HeadFrameTransform {
         val f = computeBiomechFrame(
-            dstLeft, dstTop, dstW, dstH, density, spec, pose, motionStyle, actionPhase, actionIntensity, jumpArcNorm,
+            dstLeft, dstTop, dstW, dstH, density, spec, pose, motionStyle, actionPhase, actionIntensity, jumpArcNorm, mouthOpen,
         )
         val bodyHeadOffsetX = f.torsoCounterX * 0.72f + f.upperBodyTiltOffsetX * 0.95f
-        val bodyHeadOffsetY = f.kneeFlexDip * 0.92f
+        val bodyHeadOffsetY = f.kneeFlexDip * 0.92f + f.shoulderBreathLift * 0.35f
         return HeadFrameTransform(
             offsetX = bodyHeadOffsetX + f.headShiftX,
             offsetY = bodyHeadOffsetY + f.headNodY,
@@ -300,14 +311,15 @@ internal object AnimeFullBodyRig {
         actionPhase: Float,
         actionIntensity: Float,
         jumpArcNorm: Float = 0f,
+        mouthOpen: Float = 0f,
     ) {
         val rig = spec.fullBodyRig
         val active = actionIntensity.coerceIn(0f, 1f)
         val f = computeBiomechFrame(
-            dstLeft, dstTop, dstW, dstH, density, spec, pose, motionStyle, actionPhase, actionIntensity, jumpArcNorm,
+            dstLeft, dstTop, dstW, dstH, density, spec, pose, motionStyle, actionPhase, actionIntensity, jumpArcNorm, mouthOpen,
         )
         val headBodyX = f.torsoCounterX * 0.72f + f.upperBodyTiltOffsetX * 0.95f
-        val headBodyY = f.kneeFlexDip * 0.92f
+        val headBodyY = f.kneeFlexDip * 0.92f + f.shoulderBreathLift * 0.35f
         val headPivotY = f.neckPivotY + headBodyY
         val headPivotX = f.centerX + headBodyX
 
@@ -338,31 +350,33 @@ internal object AnimeFullBodyRig {
 
                 // 1. Gentle chest breathing & grounded knee-flex dip (zero upward levitation!).
                 var tx = f.centerX + (baseX - f.centerX) * (1f + (f.breathScale - 1f) * wUpperTorso)
-                var ty = baseY + f.breathShiftY * wUpperTorso + f.kneeFlexDip * bodyDropFactor
+                var ty = baseY + (f.breathShiftY + f.shoulderBreathLift) * wUpperTorso + f.kneeFlexDip * bodyDropFactor
 
                 // 2. Natural gentle weight transfer (ZERO diagonal parallelogram shearing!).
                 tx += f.hipSwayX * wHip * aboveFeet + f.torsoCounterX * wUpperTorso + f.upperBodyTiltOffsetX * wSpineTilt
 
-                // 3. Asymmetric rolling shoulders out-of-phase (natural idol groove & breathing).
+                // 3. Asymmetric rolling shoulders coupled to breathing lift (natural human rhythm).
                 val leftOuter = if (u < 0.42f) smoothstep(((0.42f - u) / 0.26f).coerceIn(0f, 1f)) else 0f
                 val rightOuter = if (u > 0.58f) smoothstep(((u - 0.58f) / 0.26f).coerceIn(0f, 1f)) else 0f
-                ty += (pose.leftShoulderShiftY * leftOuter * 0.45f * density + f.shoulderRollLeft * leftOuter) * wUpperTorso
-                ty += (pose.rightShoulderShiftY * rightOuter * 0.45f * density + f.shoulderRollRight * rightOuter) * wUpperTorso
+                val sleeveLift = f.shoulderBreathLift * 0.55f
+                ty += (pose.leftShoulderShiftY * leftOuter * 0.45f * density + f.shoulderRollLeft * leftOuter + sleeveLift * leftOuter) * wUpperTorso
+                ty += (pose.rightShoulderShiftY * rightOuter * 0.45f * density + f.shoulderRollRight * rightOuter + sleeveLift * rightOuter) * wUpperTorso
 
-                // 4. Confined outer-sleeve & hand emphasis strictly outside central torso (`u < 0.34 || u > 0.66`).
+                // 4. Confined outer-sleeve & hand emphasis strictly outside central torso (`u < 0.34 || u > 0.66`),
+                //    lagging slightly behind shoulder rolls for realistic connected-joint inertia.
                 val sleeveLeft = if (u < 0.34f) smoothstep(((0.34f - u) / 0.22f).coerceIn(0f, 1f)) else 0f
                 val sleeveRight = if (u > 0.66f) smoothstep(((u - 0.66f) / 0.22f).coerceIn(0f, 1f)) else 0f
                 if (armPendulum > 0.01f && (sleeveLeft > 0f || sleeveRight > 0f) && f.armSwingAmp > 0.01f) {
-                    val leftSwing = sin(f.stepPhase + 0.35f) * f.phraseMix + sin(f.stepPhase * 0.5f + 0.2f) * (1f - f.phraseMix)
-                    val rightSwing = -leftSwing * 0.85f + cos(f.stepPhase * 0.72f) * 0.22f
+                    val leftSwing = sin(f.stepPhase + 0.15f) * f.phraseMix + sin(f.stepPhase * 0.5f + 0.1f) * (1f - f.phraseMix)
+                    val rightSwing = -leftSwing * 0.85f + cos(f.stepPhase * 0.72f - 0.18f) * 0.22f
                     val armSideOffset = sleeveLeft * leftSwing + sleeveRight * rightSwing
                     val elbowLag = smoothstep(((v - 0.36f) / 0.16f).coerceIn(0f, 1f))
-                    val wristLift = (sin(f.stepPhase * 1.15f - 0.7f) * sleeveLeft - cos(f.stepPhase * 1.15f - 0.7f) * sleeveRight) * elbowLag
+                    val wristLift = (sin(f.stepPhase * 1.15f - 0.82f) * sleeveLeft - cos(f.stepPhase * 1.15f - 0.82f) * sleeveRight) * elbowLag
                     tx += armSideOffset * armPendulum * f.armSwingAmp
                     ty -= (armSideOffset * 0.46f + wristLift * 0.54f) * armPendulum * f.armDropSwingAmp * (if (u < 0.5f) 1f else -1f)
                 }
 
-                // 4b. Secondary cloth/hem/ribbon flutter ONLY during active full-body motion (zero waving when calm!).
+                // 4b. Secondary cloth/hem/ribbon flutter synced to torso weight shift (zero waving when calm!).
                 val wHem = smoothBell(v, center = 0.58f, halfSpan = 0.15f)
                 if (wHem > 0.01f && active > 0.14f && motionStyle != StageMotionStyle.Calm) {
                     val outerEdge = ((abs(u - 0.5f) - 0.12f) / 0.34f).coerceIn(0f, 1f)
@@ -370,7 +384,7 @@ internal object AnimeFullBodyRig {
                         val hemLag = sin(f.stepPhase - 0.9f) * (if (motionStyle == StageMotionStyle.Groove) 1.0f else 0.50f)
                         val flutter = cos(f.stepPhase * 1.75f + u * 6.5f) * 0.24f
                         val hemAmp = dstW * (0.012f * active) * f.clothPhysicsScale
-                        tx += (hemLag + flutter) * hemAmp * wHem * outerEdge
+                        tx += (hemLag + flutter) * hemAmp * wHem * outerEdge + f.hipSwayX * 0.22f * wHem * outerEdge
                         ty += abs(hemLag) * dstH * 0.0020f * active * wHem * outerEdge * f.clothPhysicsScale
                     }
                 }

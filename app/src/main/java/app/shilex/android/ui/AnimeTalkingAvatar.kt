@@ -264,18 +264,21 @@ fun AnimeTalkingAvatar(
     val spec = remember(category, characterId) {
         AnimeCharacterCatalog.resolve(category, characterId)
     }
-    val personality = remember(spec.id) {
-        AnimePersonalityProfile.forSpec(spec)
+    val avatarConfig = remember(spec.id) {
+        AvatarConfigRegistry.forCharacter(spec)
     }
+    val personality = avatarConfig.personality
+    val visualTheme = avatarConfig.visualTheme
 
     var assets by remember(spec.id, showFullBody) { mutableStateOf<AnimeCutoutAssets?>(null) }
-    var fullBodyArt by remember(spec.id, showFullBody) { mutableStateOf<ImageBitmap?>(null) }
+    var fullBodyAssets by remember(spec.id, showFullBody) { mutableStateOf<FullBodyCutoutAssets?>(null) }
     LaunchedEffect(spec.id, showFullBody) {
         if (showFullBody) {
-            fullBodyArt = withContext(Dispatchers.Default) {
-                AnimeCutoutProcessor.getOrProcessFullBody(
+            fullBodyAssets = withContext(Dispatchers.Default) {
+                AnimeCutoutProcessor.getOrProcessFullBodyAssets(
                     context = context.applicationContext,
                     spec = spec,
+                    theme = visualTheme,
                 )
             }
         } else {
@@ -399,7 +402,7 @@ fun AnimeTalkingAvatar(
     }
 
     val loaded = assets
-    val loadedFullBody = fullBodyArt
+    val loadedFullBody = fullBodyAssets
     val mouthFrame = remember(phase, mouthOpen, mouthWidth, mouthJawDrop, activeViseme) {
         if (phase != Phase.Speaking || mouthOpen <= 0.04f) {
             AnimeMouthSync.MouthFrame(0f, 0f, 1f, activeViseme)
@@ -420,38 +423,47 @@ fun AnimeTalkingAvatar(
         contentAlignment = Alignment.Center,
     ) {
         val primaryColor = glowPalette.primary
-        val meshPaint = remember {
+        val meshPaint = remember(spec.id, visualTheme) {
             android.graphics.Paint(
                 android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG,
             ).apply {
-                colorFilter = AnimeHdAtmosphere.createHdAndroidColorFilter()
+                colorFilter = AnimeHdAtmosphere.createHdAndroidColorFilter(
+                    contrast = visualTheme.gradeContrast,
+                    saturation = visualTheme.gradeSaturation,
+                    brightness = visualTheme.gradeBrightness,
+                )
             }
+        }
+        val glowPaint = remember {
+            android.graphics.Paint(
+                android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG,
+            )
         }
 
         if (showFullBody) {
             if (loadedFullBody == null) return@Box
             val fbVerts = remember { FloatArray(AnimeFullBodyRig.FLOAT_ARRAY_SIZE) }
-            val fbAndroidBitmap = remember(loadedFullBody) { loadedFullBody.asAndroidBitmap() }
-            val fbRig = spec.fullBodyRig
+            val fbAndroidBitmap = remember(loadedFullBody.cutout) { loadedFullBody.cutout.asAndroidBitmap() }
+            val glowAndroidBitmap = remember(loadedFullBody.glowAura) { loadedFullBody.glowAura.asAndroidBitmap() }
 
             Canvas(Modifier.fillMaxSize()) {
                 val drawW = size.width
                 val drawH = size.height
 
-                // Soft luminous rim glow behind character hair & shoulders for seamless HD depth.
+                // Soft atmospheric rim bloom echoing the character's unique palette behind hair & shoulders.
                 with(AnimeHdAtmosphere) {
                     drawCharacterRimLight(
-                        center = Offset(drawW * 0.5f, drawH * 0.24f),
-                        radius = drawW * 0.58f,
-                        primary = primaryColor,
-                        secondary = glowPalette.secondary,
+                        center = Offset(drawW * 0.5f, drawH * 0.28f),
+                        radius = drawW * 0.62f,
+                        primary = visualTheme.glowTop,
+                        secondary = visualTheme.glowBottom,
                         clock = clock,
                         voice = voice,
-                        strength = 0.85f,
+                        strength = 0.72f * visualTheme.rimGlowStrength,
                     )
                 }
 
-                // Single seamless full-body anime character mesh (grounded feet, human contrapposto, ZERO stick legs!).
+                // Single seamless full-body anime character mesh (grounded feet, human kinematics, jaw-locked speech).
                 AnimeFullBodyRig.computeMeshVertices(
                     outVerts = fbVerts,
                     dstLeft = 0f,
@@ -465,7 +477,28 @@ fun AnimeTalkingAvatar(
                     actionPhase = stageWalkPhase,
                     actionIntensity = stageActionIntensity,
                     jumpArcNorm = stageJumpArcNorm,
+                    mouthOpen = mouthFrame.open,
                 )
+
+                // Silhouette-hugging dual-tone graded glow halo moving 1:1 with the EXACT same mesh vertices!
+                val glowBreath = 0.78f + 0.14f * sin(clock * 1.45f) + (if (avatarConfig.voiceHooks.glowReactsToVoice) voice * 0.24f else 0f)
+                glowPaint.alpha = (glowBreath * visualTheme.rimGlowStrength * 225f).roundToInt().coerceIn(115, 250)
+                val glowScale = 1.022f + voice * 0.012f
+                scale(scaleX = glowScale, scaleY = glowScale, pivot = Offset(drawW * 0.5f, drawH * 0.52f)) {
+                    drawIntoCanvas { canvas ->
+                        canvas.nativeCanvas.drawBitmapMesh(
+                            glowAndroidBitmap,
+                            AnimeFullBodyRig.MESH_COLS,
+                            AnimeFullBodyRig.MESH_ROWS,
+                            fbVerts,
+                            0,
+                            null,
+                            0,
+                            glowPaint,
+                        )
+                    }
+                }
+
                 drawIntoCanvas { canvas ->
                     canvas.nativeCanvas.drawBitmapMesh(
                         fbAndroidBitmap,
@@ -492,6 +525,7 @@ fun AnimeTalkingAvatar(
                     actionPhase = stageWalkPhase,
                     actionIntensity = stageActionIntensity,
                     jumpArcNorm = stageJumpArcNorm,
+                    mouthOpen = mouthFrame.open,
                 )
                 translate(left = headTx.offsetX, top = headTx.offsetY) {
                     rotate(

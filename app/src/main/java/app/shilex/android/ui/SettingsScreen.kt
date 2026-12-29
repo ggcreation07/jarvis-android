@@ -203,15 +203,27 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
         runCatching { context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             .onFailure { PermissionManager.openAppInfo(context) }
     }
-    val askDefaultAssistant = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        isDefaultAssistant = PermissionManager.isDefaultAssistant(context)
+    var defaultRoleLaunchAtMs by remember { mutableStateOf(0L) }
+    val askDefaultAssistant = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val nowDefault = PermissionManager.isDefaultAssistant(context)
+        val elapsed = if (defaultRoleLaunchAtMs > 0L) android.os.SystemClock.elapsedRealtime() - defaultRoleLaunchAtMs else Long.MAX_VALUE
+        defaultRoleLaunchAtMs = 0L
+        isDefaultAssistant = nowDefault
+        if (PermissionManager.shouldFallbackAfterRoleResult(nowDefault, result.resultCode, elapsed)) {
+            PermissionManager.openDefaultAssistantFallback(context, showGuidanceToast = true)
+        }
     }
     val launchDefaultAssistantPicker = {
-        val requested = PermissionManager.createDefaultAssistantIntent(context)
-            ?.let { intent -> runCatching { askDefaultAssistant.launch(intent) }.isSuccess }
-            ?: false
+        val intent = PermissionManager.createDefaultAssistantIntent(context)
+        val requested = if (intent != null) {
+            defaultRoleLaunchAtMs = android.os.SystemClock.elapsedRealtime()
+            runCatching { askDefaultAssistant.launch(intent) }.isSuccess
+        } else {
+            false
+        }
         if (!requested) {
-            PermissionManager.openDefaultAssistantFallback(context)
+            defaultRoleLaunchAtMs = 0L
+            PermissionManager.openDefaultAssistantFallback(context, showGuidanceToast = true)
         }
     }
     val micHardware = remember {
@@ -815,7 +827,9 @@ private fun VoiceControlContent(
         },
     ) {
         TextButton(
-            modifier = Modifier.testTag("default_assistant_button"),
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("default_assistant_button"),
             onClick = onSetDefaultAssistant,
         ) { Text(if (isDefaultAssistant) "Change" else "Set default") }
     }
