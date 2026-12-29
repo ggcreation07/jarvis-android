@@ -42,6 +42,7 @@ import app.shilex.android.local.ActivityLog
 import app.shilex.android.local.LocalPhase
 import app.shilex.android.notify.BusyCallState
 import app.shilex.android.task.Task
+import app.shilex.android.tools.JarvisSettingsNavigator
 import app.shilex.android.update.UpdateCoordinator
 
 /** Pure tab-history stack so Back returns one step at a time back to Home before leaving the app. */
@@ -101,6 +102,15 @@ fun ShilexApp(assistant: AssistantViewModel) {
     var tabStackRaw by rememberSaveable { mutableStateOf(AppBackStack.encode(listOf(AppBackStack.ROOT_TAB))) }
     val tabStack = AppBackStack.decode(tabStackRaw, Tab.entries.lastIndex)
     val tab = AppBackStack.current(tabStack)
+    val openSettingsSeq by JarvisSettingsNavigator.openRequests.collectAsStateWithLifecycle()
+    var lastHandledSettingsSeq by remember { mutableStateOf(openSettingsSeq) }
+    LaunchedEffect(openSettingsSeq) {
+        if (openSettingsSeq != lastHandledSettingsSeq) {
+            lastHandledSettingsSeq = openSettingsSeq
+            onboarded = true
+            tabStackRaw = AppBackStack.encode(AppBackStack.push(tabStack, Tab.Settings.ordinal))
+        }
+    }
 
     ShilexTheme {
         Surface(color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {

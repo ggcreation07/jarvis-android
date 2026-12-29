@@ -9,6 +9,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -23,8 +24,13 @@ import app.shilex.android.local.ListenWindow
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ListenTimeRow() {
-    val settings = Settings(LocalContext.current)
+    val context = LocalContext.current
+    val settings = remember(context) { Settings(context) }
     var seconds by remember { mutableIntStateOf(settings.listenSeconds) }
+    DisposableEffect(settings) {
+        val listener = settings.watch { seconds = settings.listenSeconds }
+        onDispose { settings.unwatch(listener) }
+    }
     Column(Modifier.padding(vertical = 8.dp)) {
         Text("How long should JARVIS wait for my next command?", style = MaterialTheme.typography.bodyLarge)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

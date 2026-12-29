@@ -689,6 +689,18 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         }
     }
 
+    /** Updates an already-running Gemini session immediately when reply language is changed by voice or in Settings. */
+    fun notifyLanguageChanged(language: String) {
+        if (!wanted || !socketReady) return
+        val normalized = Languages.normalize(language)
+        client.send(
+            LiveProtocol.appNoteMessage(
+                "The user updated your reply language setting to ${Languages.label(normalized)}. " +
+                    Languages.replyInstruction(normalized),
+            ),
+        )
+    }
+
     /** Appends a complete chat message (typed user input or local reply) to the visible conversation. */
     fun recordChatLine(fromUser: Boolean, text: String) {
         val clean = text.trim()

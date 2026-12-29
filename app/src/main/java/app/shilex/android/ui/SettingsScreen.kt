@@ -49,6 +49,7 @@ import androidx.compose.material3.TextButton
 import app.shilex.android.assistant.LatencyTracker
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -174,12 +175,25 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
             OnboardingPermissions.grantedPermissions(context),
         )
         isDefaultAssistant = PermissionManager.isDefaultAssistant(context)
+        selectedLang = assistant.replyLanguage
+        talkOn = assistant.talkOver
+        waveOn = assistant.waveToStop
+        noiseCancelOn = assistant.noiseCancellation
+        localOn = assistant.localCommands
+        networkOn = assistant.networkSpeech
+        learnOn = assistant.learning
+        learned = assistant.learnedSummary()
         briefingOn = settings.briefingOn
         briefingAppsCount = settings.briefingApps.size
         lockScreenUse = settings.lockScreenUse
         notes = memory.notes().size
         calls = memory.busyCalls().size
         chats = memory.chatHighlights().size
+    }
+
+    DisposableEffect(settings) {
+        val listener = settings.watch { refreshLiveStates() }
+        onDispose { settings.unwatch(listener) }
     }
 
     LifecycleResumeEffect(Unit) {

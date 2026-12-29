@@ -22,6 +22,7 @@ enum class StageMotionStyle {
     BendBow,
     Sit,
     HipHop,
+    TurnAround,
     Groove,
     Hop,
 }
@@ -109,6 +110,11 @@ internal object StageActionContext {
         "sar hila ke ha", "gardan hila", "sar hila", "of course", "theek hai",
         "thik hai", "sahi hai", "pakka", "zaroor", "jarur", "bilkul",
     )
+    private val TURN_PHRASES = listOf(
+        "turn around", "show back", "peeche ghumo", "piche ghumo", "peeche se dikhao",
+        "piche se dikhao", "back dikhao", "back side", "ghum jao", "ghoom jao",
+        "360", "spin around", "front back", "poora ghumo",
+    )
 
     private val CATWALK_WORDS = setOf("catwalk", "runway", "rampwalk")
     private val HIP_HOP_WORDS = setOf("hiphop", "dance", "dancing", "naach", "nacho", "naacho", "nach", "groove", "kamar", "thumka", "bhangra")
@@ -118,6 +124,7 @@ internal object StageActionContext {
     private val WALK_WORDS = setOf("walk", "walking", "stroll", "chal", "chalo", "tahal")
     private val NO_WORDS = setOf("no", "nope", "nahi", "nai", "never", "galat", "wrong", "disagree")
     private val YES_WORDS = setOf("yes", "yeah", "yup", "haan", "han", "ha", "sure", "ok", "okay", "nod", "agree", "bilkul", "zaroor", "jarur")
+    private val TURN_WORDS = setOf("spin", "twirl", "ghumo", "ghoom", "360")
 
     /**
      * Enforces strict gender separation: female-exclusive actions (such as [StageMotionStyle.Catwalk])
@@ -154,6 +161,9 @@ internal object StageActionContext {
         if (CATWALK_PHRASES.any { it in text } || tokens.any { it in CATWALK_WORDS }) {
             return if (category == AssistantCategory.Female) StageMotionStyle.Catwalk else StageMotionStyle.Walk
         }
+        if (TURN_PHRASES.any { it in text } || tokens.any { it in TURN_WORDS }) {
+            return StageMotionStyle.TurnAround
+        }
         if (HIP_HOP_PHRASES.any { it in text } || tokens.any { it in HIP_HOP_WORDS }) {
             return StageMotionStyle.HipHop
         }
@@ -180,6 +190,7 @@ internal object StageActionContext {
 
     /** Natural organic hold duration in seconds before crossfading back to alive idle/poise. */
     fun durationFor(style: StageMotionStyle): Float = when (style) {
+        StageMotionStyle.TurnAround -> 4.8f
         StageMotionStyle.Catwalk -> 5.0f
         StageMotionStyle.Walk -> 4.4f
         StageMotionStyle.HipHop -> 5.2f

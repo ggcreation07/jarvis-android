@@ -95,6 +95,8 @@ object Capabilities {
         Capability("bed_generate_lesson", "Generate B.Ed. lesson plan", Risk.Low),
         Capability("bed_edit_lesson", "Edit active B.Ed. lesson plan", Risk.Low),
         Capability("bed_lesson_summary", "Summarize saved B.Ed. lesson plans", Risk.Low),
+        Capability("jarvis_settings_get", "Read Jarvis settings", Risk.Low),
+        Capability("jarvis_settings_set", "Change Jarvis settings", Risk.Low),
     ).associateBy { it.tool }
 
     fun of(tool: String): Capability? = all[tool]

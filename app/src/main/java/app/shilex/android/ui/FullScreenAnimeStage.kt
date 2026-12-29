@@ -1,18 +1,15 @@
 package app.shilex.android.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,11 +17,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.FilledIconButton
@@ -33,6 +28,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,12 +40,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -66,15 +58,16 @@ import app.shilex.android.R
 import app.shilex.android.assistant.Phase
 import app.shilex.android.audio.SpeechExpressionBus
 import app.shilex.android.data.AssistantCategory
+import app.shilex.android.ui.avatar3d.Anime3DStageView
 
 /**
- * Full-screen immersive anime companion stage launched from the Home-button Assist overlay.
+ * Full-screen immersive **3D articulated anime companion stage** (front, side, back, 360°!).
  *
- * - Renders a 100% opaque character-matched scenic anime background with atmospheric particles
- *   and synchronized 3D camera dolly parallax.
- * - Default framing shows the character from the stomach/waist up when calm/listening.
- * - All movements and cinematic camera zoom-out happen dynamically from live voice chat energy,
- *   pitch, cadence, pauses, and interruptions — zero hardcoded commands or preset buttons.
+ * - True OpenGL ES 3D skeletal hierarchy — zero flat-image stretching during Walk, female Catwalk,
+ *   TurnAround, NodYes, ShakeNo, Wave, BendBow, Sit, or HipHop groove!
+ * - Smooth drag-to-orbit 360° rotation + quick Front / Back / 360° controls so users can inspect
+ *   every side of their anime character seamlessly over a character-matched studio gradient.
+ * - Voice-only stage (no keyboard chat bar).
  */
 @Composable
 fun FullScreenAnimeStage(
@@ -140,7 +133,8 @@ fun FullScreenAnimeStage(
 
     val choreographer = remember { DynamicStageChoreographer() }
     var camState by remember { mutableStateOf(StageCameraState()) }
-    var particleClock by remember { mutableFloatStateOf(0f) }
+    var targetYawDeg by remember { mutableFloatStateOf(0f) }
+    var autoSpinActive by remember { mutableStateOf(false) }
 
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -153,7 +147,6 @@ fun FullScreenAnimeStage(
                 }
                 val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
                 lastNs = frameNs
-                particleClock = (particleClock + dt) % 10_000f
                 camState = choreographer.step(
                     dtSeconds = dt,
                     phase = latestPhase,
@@ -183,218 +176,59 @@ fun FullScreenAnimeStage(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = visualTheme.backdropStops,
-                ),
-            )
             .testTag("fullscreen_anime_stage"),
     ) {
-        // 1. Unique per-character animated studio gradient backdrop (no nature/photo background).
-        Canvas(Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val driftX = kotlin.math.sin(particleClock * 0.28f) * w * 0.06f
-            val driftY = kotlin.math.cos(particleClock * 0.22f) * h * 0.04f
-
-            // Primary diagonal gradient wash giving every character its own atmospheric world.
-            drawRect(
-                brush = Brush.linearGradient(
-                    colorStops = arrayOf(
-                        0.0f to visualTheme.gradientTop,
-                        0.48f to visualTheme.gradientMid,
-                        1.0f to visualTheme.gradientBottom,
-                    ),
-                    start = Offset(0f, 0f),
-                    end = Offset(w, h),
-                ),
-            )
-
-            // Soft upper corner glow pool tinted by the character's top aura color.
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.0f to visualTheme.glowTop.copy(alpha = 0.26f),
-                        0.55f to visualTheme.accentAura.copy(alpha = 0.10f),
-                        1.0f to Color.Transparent,
-                    ),
-                    center = Offset(w * 0.78f + driftX, h * 0.20f + driftY),
-                    radius = maxOf(w, h) * 0.56f,
-                ),
-                radius = maxOf(w, h) * 0.56f,
-                center = Offset(w * 0.78f + driftX, h * 0.20f + driftY),
-            )
-
-            // Soft lower opposite glow pool for balanced dual-tone grading depth.
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.0f to visualTheme.glowBottom.copy(alpha = 0.24f),
-                        0.55f to visualTheme.gradientMid.copy(alpha = 0.08f),
-                        1.0f to Color.Transparent,
-                    ),
-                    center = Offset(w * 0.22f - driftX * 0.8f, h * 0.76f - driftY * 0.7f),
-                    radius = maxOf(w, h) * 0.54f,
-                ),
-                radius = maxOf(w, h) * 0.54f,
-                center = Offset(w * 0.22f - driftX * 0.8f, h * 0.76f - driftY * 0.7f),
-            )
-
-            // Subtle luminous floor gradient reflection grounding the full-body anime silhouette.
-            drawOval(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        visualTheme.glowBottom.copy(alpha = 0.22f),
-                        visualTheme.glowTop.copy(alpha = 0.06f),
-                        Color.Transparent,
-                    ),
-                    center = Offset(w * 0.5f, h * 0.79f),
-                    radius = w * 0.44f,
-                ),
-                topLeft = Offset(w * 0.06f, h * 0.74f),
-                size = Size(w * 0.88f, h * 0.10f),
-            )
-
-            with(AnimeHdAtmosphere) {
-                drawVolumetricGodRays(
-                    theme = spec.backdropTheme,
-                    primary = visualTheme.glowTop,
-                    secondary = visualTheme.glowBottom,
-                    clock = particleClock,
-                    parallaxX = camState.bgParallaxXNorm,
-                    intensity = 0.65f,
-                )
-                drawDepthBokehLayer(
-                    theme = spec.backdropTheme,
-                    primary = visualTheme.glowTop,
-                    secondary = visualTheme.glowBottom,
-                    clock = particleClock,
-                    foreground = false,
-                )
-            }
-        }
-
-        // Subtle dark top/bottom scrims for crisp readability of controls without dimming the character.
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(140.dp)
-                .align(Alignment.TopCenter)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Black.copy(alpha = 0.36f), Color.Transparent),
-                    ),
-                ),
-        )
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(220.dp)
-                .align(Alignment.BottomCenter)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.54f)),
-                    ),
-                ),
-        )
-
-        // 2. Full-body character viewport: ALWAYS full head-to-toe anime (zero zoom in / zoom out!).
-        BoxWithConstraints(
+        // 1. Full-screen real-time OpenGL ES 3D anime character + animated studio gradient backdrop.
+        Anime3DStageView(
+            category = category,
+            characterId = characterId,
+            phase = phase,
+            level = level,
+            latestReply = latestAssistantReply,
+            latestUserMessage = latestUserMessage,
+            motionStyle = camState.motionStyle,
+            actionPhase = camState.actionPhase,
+            actionIntensity = camState.actionIntensity,
+            targetYawDeg = targetYawDeg,
+            autoSpinActive = autoSpinActive,
+            onYawDrag = { delta ->
+                autoSpinActive = false
+                targetYawDeg = (targetYawDeg + delta) % 360f
+            },
+            isPortrait = false,
+            contentDescription = "${spec.name} 3D: $statusText",
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(top = 56.dp, bottom = 104.dp)
-                .clipToBounds()
                 .clickable(remember { MutableInteractionSource() }, indication = null) {
                     onAvatarTap()
                 },
-            contentAlignment = Alignment.BottomCenter,
-        ) {
-            val fullHeight = minOf(maxHeight * 0.96f, maxWidth * 1.72f)
-            val fullWidth = fullHeight / AnimeFullBodyRig.FULL_BODY_HEIGHT_RATIO
-            val footGapBottom = fullHeight * (1f - spec.fullBodyRig.footBottomY)
-            val shadowBaseBottom = (2.dp + footGapBottom).coerceAtLeast(0.dp)
+        )
 
-            // Ground contact oval shadow resting squarely beneath both shoes at all times.
-            Canvas(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = shadowBaseBottom)
-                    .size(width = fullWidth * 0.72f, height = 24.dp)
-                    .graphicsLayer {
-                        translationX = fullWidth.toPx() * camState.panXNorm
-                    },
-            ) {
-                val sw = size.width * camState.shadowScale
-                val sh = size.height * camState.shadowScale
-                drawOval(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color.Black.copy(alpha = 0.50f * camState.shadowAlpha),
-                            Color.Black.copy(alpha = 0.18f * camState.shadowAlpha),
-                            Color.Transparent,
-                        ),
-                        center = Offset(size.width * 0.5f, size.height * 0.5f),
-                        radius = sw * 0.54f,
+        // Subtle dark top/bottom scrims for crisp readability of controls without dimming the 3D character.
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(128.dp)
+                .align(Alignment.TopCenter)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Black.copy(alpha = 0.40f), Color.Transparent),
                     ),
-                    topLeft = Offset((size.width - sw) * 0.5f, (size.height - sh) * 0.5f),
-                    size = Size(sw, sh),
-                )
-            }
+                ),
+        )
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(200.dp)
+                .align(Alignment.BottomCenter)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.56f)),
+                    ),
+                ),
+        )
 
-            // Full head-to-toe anime character at constant 1.0x scale with silhouette-hugging graded glow aura.
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 14.dp)
-                    .width(fullWidth)
-                    .height(fullHeight)
-                    .graphicsLayer {
-                        scaleX = 1.0f
-                        scaleY = 1.0f
-                        translationX = size.width * camState.panXNorm
-                        translationY = size.height * camState.characterBobYNorm
-                        rotationZ = 0f
-                        transformOrigin = TransformOrigin(0.5f, spec.fullBodyRig.footBottomY)
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                AnimeTalkingAvatar(
-                    category = category,
-                    characterId = characterId,
-                    phase = phase,
-                    level = level,
-                    latestReply = latestAssistantReply,
-                    latestUserMessage = latestUserMessage,
-                    preserveBottom = true,
-                    showFullBody = true,
-                    showAmbientMist = false,
-                    showStatusAccents = true,
-                    stageWalkPhase = camState.actionPhase,
-                    stageActionIntensity = camState.actionIntensity,
-                    stageMotionStyle = camState.motionStyle,
-                    stageJumpArcNorm = camState.jumpArcNorm,
-                    contentDescription = "${spec.name}: $statusText",
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-        }
-
-        // Subtle foreground bokeh sparkles drifting softly in front of the character for depth.
-        Canvas(Modifier.fillMaxSize()) {
-            with(AnimeHdAtmosphere) {
-                drawDepthBokehLayer(
-                    theme = spec.backdropTheme,
-                    primary = visualTheme.glowTop,
-                    secondary = visualTheme.glowBottom,
-                    clock = particleClock + 1.7f,
-                    foreground = true,
-                )
-            }
-        }
-
-        // 3. Top header bar: character badge & Exit Full Screen button.
+        // 2. Top header bar: character badge & Exit Full Screen button.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -406,8 +240,8 @@ fun FullScreenAnimeStage(
         ) {
             M3Surface(
                 shape = RoundedCornerShape(999.dp),
-                color = Color.Black.copy(alpha = 0.44f),
-                modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(999.dp)),
+                color = Color.Black.copy(alpha = 0.46f),
+                modifier = Modifier.border(1.dp, visualTheme.glowTop.copy(alpha = 0.34f), RoundedCornerShape(999.dp)),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -423,7 +257,7 @@ fun FullScreenAnimeStage(
                             ),
                     )
                     Text(
-                        text = "${spec.name} · $livePhaseLabel",
+                        text = "${spec.name} 3D · $livePhaseLabel",
                         color = Color.White,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
@@ -450,7 +284,7 @@ fun FullScreenAnimeStage(
             }
         }
 
-        // 4. Bottom live caption card (voice-only stage — no keyboard chat bar).
+        // 3. Bottom controls: compact 360° camera angle pills (Front / Spin / Back) + live caption card.
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -462,9 +296,42 @@ fun FullScreenAnimeStage(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AngleChip(
+                    label = "Front",
+                    selected = !autoSpinActive && kotlin.math.abs(((targetYawDeg + 540f) % 360f) - 180f) < 40f,
+                    accent = visualTheme.glowTop,
+                    tag = "avatar3d_front_button",
+                    onClick = {
+                        autoSpinActive = false
+                        targetYawDeg = 0f
+                    },
+                )
+                AngleChip(
+                    label = if (autoSpinActive) "Stop 360°" else "360° Spin",
+                    selected = autoSpinActive,
+                    accent = visualTheme.glowTop,
+                    tag = "avatar3d_spin_button",
+                    onClick = { autoSpinActive = !autoSpinActive },
+                )
+                AngleChip(
+                    label = "Back",
+                    selected = !autoSpinActive && kotlin.math.abs((((targetYawDeg % 360f) + 360f) % 360f) - 180f) < 40f,
+                    accent = visualTheme.glowBottom,
+                    tag = "avatar3d_back_button",
+                    onClick = {
+                        autoSpinActive = false
+                        targetYawDeg = 180f
+                    },
+                )
+            }
+
+            Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.50f), RoundedCornerShape(22.dp))
+                    .background(Color.Black.copy(alpha = 0.54f), RoundedCornerShape(22.dp))
                     .border(1.dp, visualTheme.glowTop.copy(alpha = 0.28f), RoundedCornerShape(22.dp))
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -502,5 +369,40 @@ fun FullScreenAnimeStage(
             }
             Spacer(Modifier.height(2.dp))
         }
+    }
+}
+
+@Composable
+private fun AngleChip(
+    label: String,
+    selected: Boolean,
+    accent: Color,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(999.dp)
+    Box(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .background(
+                if (selected) accent.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.44f),
+                shape,
+            )
+            .border(
+                1.dp,
+                if (selected) accent else Color.White.copy(alpha = 0.22f),
+                shape,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .testTag(tag),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = Color.White,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+        )
     }
 }
