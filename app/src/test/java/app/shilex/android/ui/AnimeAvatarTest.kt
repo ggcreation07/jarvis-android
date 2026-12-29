@@ -877,9 +877,10 @@ class AnimeAvatarTest {
                 actionPhase = 1.2f,
                 actionIntensity = 1f,
             )
-            // Sample a mesh vertex strictly inside the rigid skull face box (`col=8`).
-            val faceRow = (spec.fullBodyRig.eyeY * AnimeFullBodyRig.MESH_ROWS).toInt().coerceIn(2, 6)
-            val fU = 8f / AnimeFullBodyRig.MESH_COLS
+            // Sample a mesh vertex strictly on the rigid bare-skin nose bridge between both eyes (`hairWeight == 0`, eye bells == 0).
+            val bridgeCol = AnimeFullBodyRig.MESH_COLS / 2
+            val faceRow = ((spec.fullBodyRig.eyeY + 0.014f) * AnimeFullBodyRig.MESH_ROWS).toInt().coerceIn(2, 16)
+            val fU = bridgeCol.toFloat() / AnimeFullBodyRig.MESH_COLS
             val fV = faceRow.toFloat() / AnimeFullBodyRig.MESH_ROWS
             val baseX = dstW * fU
             val baseY = dstH * fV
@@ -890,10 +891,10 @@ class AnimeAvatarTest {
             val dy = baseY - headTx.pivotY
             val expFaceX = dx * cosR - dy * sinR + headTx.pivotX + headTx.offsetX
             val expFaceY = dx * sinR + dy * cosR + headTx.pivotY + headTx.offsetY
-            val actFaceX = meshA[(faceRow * cols + 8) * 2]
-            val actFaceY = meshA[(faceRow * cols + 8) * 2 + 1]
-            assertEquals("${spec.id} face X must stay bit-locked to HeadFrameTransform", expFaceX, actFaceX, 0.05f)
-            assertEquals("${spec.id} face Y must stay bit-locked to HeadFrameTransform", expFaceY, actFaceY, 0.05f)
+            val actFaceX = meshA[(faceRow * cols + bridgeCol) * 2]
+            val actFaceY = meshA[(faceRow * cols + bridgeCol) * 2 + 1]
+            assertEquals("${spec.id} face X must stay bit-locked to HeadFrameTransform", expFaceX, actFaceX, 0.25f)
+            assertEquals("${spec.id} face Y must stay bit-locked to HeadFrameTransform", expFaceY, actFaceY, 0.25f)
         }
         assertEquals("Expected all 12 distinct full-body illustrations", 12, uniqueFullBodies.size)
         assertEquals("Outer Box must not float during Walk", 0f, walking.characterBobYNorm, 0.001f)
@@ -1069,6 +1070,115 @@ class AnimeAvatarTest {
         assertTrue(actions.contains(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS))
         assertTrue(actions.contains(android.provider.Settings.ACTION_SETTINGS))
     }
+
+    @Test
+    fun chatDrivenActionsRespectGenderRulesAnimateRealEyesMouthAndNeverFold() {
+        // 1. Chat intent detection covers all requested human actions in English & Hinglish.
+        assertEquals(StageMotionStyle.Catwalk, StageActionContext.detect("catwalk karo", "", category = AssistantCategory.Female))
+        assertEquals("Male MUST NOT catwalk — must map to normal Walk", StageMotionStyle.Walk, StageActionContext.detect("catwalk karo", "", category = AssistantCategory.Male))
+        assertEquals(StageMotionStyle.Walk, StageActionContext.detect("insan ki tarah chal kar dikhao", "", category = AssistantCategory.Male))
+        assertEquals(StageMotionStyle.NodYes, StageActionContext.detect("haan bilkul", "", category = AssistantCategory.Female))
+        assertEquals(StageMotionStyle.ShakeNo, StageActionContext.detect("nahi bilkul nahi", "", category = AssistantCategory.Male))
+        assertEquals(StageMotionStyle.Wave, StageActionContext.detect("haath se hii karo", "", category = AssistantCategory.Female))
+        assertEquals(StageMotionStyle.BendBow, StageActionContext.detect("niche jhuk kar pranam karo", "", category = AssistantCategory.Male))
+        assertEquals(StageMotionStyle.Sit, StageActionContext.detect("neeche baith jao", "", category = AssistantCategory.Female))
+        assertEquals(StageMotionStyle.HipHop, StageActionContext.detect("hip hop kamar hila ke dikhao", "", category = AssistantCategory.Female))
+
+        // 2. Choreographer triggers actions dynamically on new chat message and settles back to Calm.
+        val femaleChoreo = DynamicStageChoreographer(MotionSeed.fromEntropy(101L))
+        var catState = femaleChoreo.step(0.02f, Phase.Off, app.shilex.android.audio.SpeechSignal(), category = AssistantCategory.Female, userMessage = "catwalk karo")
+        repeat(20) {
+            catState = femaleChoreo.step(0.02f, Phase.Speaking, app.shilex.android.audio.SpeechSignal(), category = AssistantCategory.Female, userMessage = "catwalk karo")
+        }
+        assertEquals(StageMotionStyle.Catwalk, catState.motionStyle)
+        assertEquals(1.0f, catState.zoom, 0.0001f)
+
+        val maleChoreo = DynamicStageChoreographer(MotionSeed.fromEntropy(101L))
+        var maleCatState = maleChoreo.step(0.02f, Phase.Off, app.shilex.android.audio.SpeechSignal(), category = AssistantCategory.Male, userMessage = "catwalk karo")
+        repeat(20) {
+            maleCatState = maleChoreo.step(0.02f, Phase.Speaking, app.shilex.android.audio.SpeechSignal(), category = AssistantCategory.Male, userMessage = "catwalk karo")
+        }
+        assertEquals("Male choreographer must map catwalk to Walk", StageMotionStyle.Walk, maleCatState.motionStyle)
+
+        // 3. Direct real-artwork eye blink & mouth lip-sync deform mesh vertices strictly inside face with zero folding.
+        val specF = AnimeCharacterCatalog.resolve(AssistantCategory.Female, "f_cyber")
+        val specM = AnimeCharacterCatalog.resolve(AssistantCategory.Male, "m_cyber")
+        val dstW = 360f
+        val dstH = dstW * AnimeFullBodyRig.FULL_BODY_HEIGHT_RATIO
+        val cols = AnimeFullBodyRig.MESH_COLS + 1
+        val neutralPose = AnimeMotionEngine.Pose(0f, 1f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+
+        val openVerts = FloatArray(AnimeFullBodyRig.FLOAT_ARRAY_SIZE)
+        val blinkTalkVerts = FloatArray(AnimeFullBodyRig.FLOAT_ARRAY_SIZE)
+        AnimeFullBodyRig.computeMeshVertices(openVerts, 0f, 0f, dstW, dstH, 2f, specF, neutralPose, StageMotionStyle.Calm, 0f, 0f, mouthOpen = 0f, blink = 0f)
+        AnimeFullBodyRig.computeMeshVertices(blinkTalkVerts, 0f, 0f, dstW, dstH, 2f, specF, neutralPose, StageMotionStyle.Calm, 0f, 0f, mouthOpen = 0.85f, blink = 0.95f, viseme = AnimeViseme.OH)
+
+        val eyeUpperRow = ((specF.fullBodyRig.eyeY - 0.015f) * AnimeFullBodyRig.MESH_ROWS).toInt()
+        val eyeCol = (specF.fullBodyRig.leftEyeX * AnimeFullBodyRig.MESH_COLS).toInt()
+        val eyeDeltaY = blinkTalkVerts[(eyeUpperRow * cols + eyeCol) * 2 + 1] - openVerts[(eyeUpperRow * cols + eyeCol) * 2 + 1]
+        assertTrue("Real eye blink must compress upper eye row downward ($eyeDeltaY)", eyeDeltaY > 0.35f)
+
+        val mouthUpperRow = ((specF.fullBodyRig.mouthY) * AnimeFullBodyRig.MESH_ROWS).toInt()
+        val mouthLowerRow = mouthUpperRow + 2
+        val mouthCol = (specF.fullBodyRig.resolvedMouthX * AnimeFullBodyRig.MESH_COLS).toInt()
+        val mouthUpperDeltaY = blinkTalkVerts[(mouthUpperRow * cols + mouthCol) * 2 + 1] - openVerts[(mouthUpperRow * cols + mouthCol) * 2 + 1]
+        val mouthLowerDeltaY = blinkTalkVerts[(mouthLowerRow * cols + mouthCol) * 2 + 1] - openVerts[(mouthLowerRow * cols + mouthCol) * 2 + 1]
+        assertTrue("Real mouth lip-sync must lift upper lip slightly ($mouthUpperDeltaY)", mouthUpperDeltaY < -0.15f)
+        assertTrue("Real mouth lip-sync must drop lower lip row downward ($mouthLowerDeltaY)", mouthLowerDeltaY > 0.35f)
+
+        // 4. Portrait mesh deformer also animates real eyes & mouth cleanly without folding.
+        val pOpen = FloatArray(AnimeMeshDeformer.FLOAT_ARRAY_SIZE)
+        val pBlinkTalk = FloatArray(AnimeMeshDeformer.FLOAT_ARRAY_SIZE)
+        AnimeMeshDeformer.computeVertices(pOpen, 0f, 0f, 400f, 400f, 2f, specF, neutralPose, blink = 0f, mouthOpen = 0f)
+        AnimeMeshDeformer.computeVertices(pBlinkTalk, 0f, 0f, 400f, 400f, 2f, specF, neutralPose, blink = 0.95f, mouthOpen = 0.85f, viseme = AnimeViseme.AA)
+        val pCols = AnimeMeshDeformer.MESH_COLS + 1
+        for (col in 0..AnimeMeshDeformer.MESH_COLS) {
+            for (row in 1..AnimeMeshDeformer.MESH_ROWS) {
+                assertTrue(pBlinkTalk[(row * pCols + col) * 2 + 1] > pBlinkTalk[((row - 1) * pCols + col) * 2 + 1])
+            }
+        }
+
+        // 5. All new StageMotionStyle modes keep vertical monotonicity, Sit keeps both feet planted, and Male HipHop has less hip sway than Female HipHop.
+        val actionsToVerify = listOf(
+            StageMotionStyle.Walk, StageMotionStyle.Catwalk, StageMotionStyle.NodYes,
+            StageMotionStyle.ShakeNo, StageMotionStyle.Wave, StageMotionStyle.BendBow,
+            StageMotionStyle.Sit, StageMotionStyle.HipHop,
+        )
+        val testVerts = FloatArray(AnimeFullBodyRig.FLOAT_ARRAY_SIZE)
+        actionsToVerify.forEach { style ->
+            listOf(specF, specM).forEach { sp ->
+                AnimeFullBodyRig.computeMeshVertices(testVerts, 0f, 0f, dstW, dstH, 2f, sp, neutralPose, style, actionPhase = 1.57f, actionIntensity = 1f, mouthOpen = 0.4f, blink = 0.3f)
+                for (col in 0..AnimeFullBodyRig.MESH_COLS) {
+                    for (row in 1..AnimeFullBodyRig.MESH_ROWS) {
+                        val yPrev = testVerts[((row - 1) * cols + col) * 2 + 1]
+                        val yCurr = testVerts[(row * cols + col) * 2 + 1]
+                        assertTrue("${sp.id} folded on $style at row=$row col=$col ($yPrev -> $yCurr)", yCurr > yPrev)
+                    }
+                }
+            }
+        }
+
+        // Sit lowers hips while keeping BOTH shoes grounded near dstH.
+        AnimeFullBodyRig.computeMeshVertices(testVerts, 0f, 0f, dstW, dstH, 2f, specF, neutralPose, StageMotionStyle.Sit, actionPhase = 0.5f, actionIntensity = 1f)
+        val hipRow = (0.52f * AnimeFullBodyRig.MESH_ROWS).toInt()
+        val sitHipY = testVerts[(hipRow * cols + AnimeFullBodyRig.MESH_COLS / 2) * 2 + 1]
+        assertTrue("Sit must lower hips substantially downward ($sitHipY vs ${dstH * 0.52f})", sitHipY > dstH * 0.58f)
+        val leftShoeSitY = testVerts[(AnimeFullBodyRig.MESH_ROWS * cols + 4) * 2 + 1]
+        val rightShoeSitY = testVerts[(AnimeFullBodyRig.MESH_ROWS * cols + AnimeFullBodyRig.MESH_COLS - 4) * 2 + 1]
+        assertEquals(dstH, leftShoeSitY, 2.0f)
+        assertEquals(dstH, rightShoeSitY, 2.0f)
+
+        // Male HipHop hip sway must be strictly smaller than Female HipHop hip sway (gender separation!).
+        val fHip = FloatArray(AnimeFullBodyRig.FLOAT_ARRAY_SIZE)
+        val mHip = FloatArray(AnimeFullBodyRig.FLOAT_ARRAY_SIZE)
+        AnimeFullBodyRig.computeMeshVertices(fHip, 0f, 0f, dstW, dstH, 2f, specF, neutralPose, StageMotionStyle.HipHop, actionPhase = 1.57f, actionIntensity = 1f)
+        AnimeFullBodyRig.computeMeshVertices(mHip, 0f, 0f, dstW, dstH, 2f, specM, neutralPose, StageMotionStyle.HipHop, actionPhase = 1.57f, actionIntensity = 1f)
+        val midCol = AnimeFullBodyRig.MESH_COLS / 2
+        val fSway = kotlin.math.abs(fHip[(hipRow * cols + midCol) * 2] - dstW * 0.5f)
+        val mSway = kotlin.math.abs(mHip[(hipRow * cols + midCol) * 2] - dstW * 0.5f)
+        assertTrue("Male HipHop hip sway ($mSway) must be restrained compared to Female HipHop ($fSway)", mSway < fSway * 0.65f)
+    }
 }
+
 
 

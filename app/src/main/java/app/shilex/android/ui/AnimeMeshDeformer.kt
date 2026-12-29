@@ -2,27 +2,27 @@ package app.shilex.android.ui
 
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.sin
 
 /**
  * Pure JVM-testable continuous 2D skeletal mesh deformation math for [android.graphics.Canvas.drawBitmapMesh].
  *
- * Replaces detached hard-sliced head/torso/shoulder bitmaps with a single intact character mesh whose
- * neck zone smoothly interpolates (`C¹` smoothstep) between the rigid head transform and anchored torso.
- * Guarantees zero neck cutout gaps, zero shoulder cracks, zero hair-root seams, and 100% pixel-locked
- * face overlays across every character and pose on Android 9–16.
+ * Deforms the portrait smoothly across neck/shoulders/hair AND directly animates the character's
+ * **REAL painted eyes & mouth** (local blink squish, subtle gaze shift, lip-sync opening & smile)
+ * with zero fake painted overlays anywhere on Floating Orb, Home, Assist Dock, or Character Picker.
  */
 internal object AnimeMeshDeformer {
-    const val MESH_COLS = 14
-    const val MESH_ROWS = 22
+    const val MESH_COLS = 20
+    const val MESH_ROWS = 36
     const val VERTEX_COUNT = (MESH_COLS + 1) * (MESH_ROWS + 1)
     const val FLOAT_ARRAY_SIZE = VERTEX_COUNT * 2
 
     /**
      * Smooth head influence weight in `[0f, 1f]`:
-     * - `1f` strictly across the entire face, eyes, mouth & upper skull so facial proportions never warp.
-     * - Smooth `C¹` falloff across a generous continuous neck-bending zone (`neckJointY - 0.055 .. neckJointY + 0.095`).
+     * - `1f` strictly across the entire face, eyes, mouth & upper skull.
+     * - Smooth `C¹` falloff across the continuous neck-bending zone.
      * - `0f` solidly across the chest & lower body.
      */
     fun headWeight(v: Float, neckJointY: Float, minRigidEnd: Float = 0f): Float {
@@ -38,7 +38,6 @@ internal object AnimeMeshDeformer {
      * original facial features remain untouched and crisp while outer strands sway naturally.
      */
     fun hairWeight(u: Float, v: Float, spec: AnimeCharacterSpec): Float {
-        // Guard core face, eyes, mouth & central neck strictly at 0 weight.
         val faceLeft = (spec.eyesOverlay.left - 0.03f).coerceAtLeast(0.26f)
         val faceRight = (spec.eyesOverlay.right + 0.03f).coerceAtMost(0.74f)
         val faceTop = (spec.eyesOverlay.top - 0.03f).coerceAtLeast(0.18f)
@@ -84,7 +83,8 @@ internal object AnimeMeshDeformer {
 
     /**
      * Populates [outVerts] (`FLOAT_ARRAY_SIZE` floats: `x0, y0, x1, y1, ...`) with continuous deformed
-     * mesh vertex positions mapped onto destination rectangle `(dstLeft, dstTop, dstW, dstH)`.
+     * mesh vertex positions mapped onto destination rectangle `(dstLeft, dstTop, dstW, dstH)`,
+     * directly animating the real painted eyes & mouth when [blink] / [mouthOpen] are supplied.
      */
     fun computeVertices(
         outVerts: FloatArray,
@@ -97,6 +97,11 @@ internal object AnimeMeshDeformer {
         pose: AnimeMotionEngine.Pose,
         stageWalkPhase: Float = 0f,
         stageActionIntensity: Float = 0f,
+        blink: Float = 0f,
+        mouthOpen: Float = 0f,
+        mouthWidth: Float = 1f,
+        viseme: AnimeViseme = AnimeViseme.Rest,
+        emotion: AnimeEmotion = AnimeEmotion.Neutral,
     ) {
         val pivotX = dstLeft + dstW * spec.neckPivotX
         val pivotY = dstTop + dstH * (spec.neckJointY + 0.01f).coerceAtMost(0.75f)
@@ -113,7 +118,6 @@ internal object AnimeMeshDeformer {
         val cosS = cos(shoulderRad).toFloat()
         val sinS = sin(shoulderRad).toFloat()
 
-        // Gentle unified breathing scale anchored low near chest/waist.
         val breathScale = (pose.torsoBreathScale * pose.upperBodyLeanScale).coerceIn(0.97f, 1.05f)
         val breathShiftY = pose.torsoShiftY * density
 
@@ -121,6 +125,41 @@ internal object AnimeMeshDeformer {
         val walkCos = cos(stageWalkPhase)
         val walkSwingAmp = dstW * 0.018f * stageActionIntensity
 
+        // Local real-artwork eye & mouth landmarks in portrait UV coordinates.
+        val eyeSpan = abs(spec.rightEyeX - spec.leftEyeX).coerceAtLeast(0.10f)
+        val eyeHalfX = eyeSpan * 0.44f
+        val eyeHalfY = 0.068f
+        val leftBlink = blink.coerceIn(0f, 1f)
+        val rightBlink = max(blink, pose.winkAmount).coerceIn(0f, 1f)
+        val mouthXNorm = (spec.mouthOverlay.left + spec.mouthOverlay.right) * 0.5f
+        val mouthYNorm = (spec.mouthOverlay.top + spec.mouthOverlay.bottom) * 0.5f
+        val mouthHalfX = (spec.mouthOverlay.right - spec.mouthOverlay.left).coerceAtLeast(0.10f) * 0.55f
+        val mouthHalfY = 0.048f
+        val mOpen = mouthOpen.coerceIn(0f, 1f)
+
+        val visemeWidthDelta = when (viseme) {
+            AnimeViseme.OO -> -0.20f
+            AnimeViseme.OH, AnimeViseme.Surprised -> -0.12f
+            AnimeViseme.EE, AnimeViseme.Laugh -> 0.16f
+            AnimeViseme.MM -> -0.04f
+            else -> 0.02f * (mouthWidth - 1f) * 8f
+        }
+        val visemeOpenMul = when (viseme) {
+            AnimeViseme.OO -> 1.12f
+            AnimeViseme.OH, AnimeViseme.Surprised -> 1.24f
+            AnimeViseme.EE -> 0.78f
+            AnimeViseme.Laugh -> 1.18f
+            AnimeViseme.MM -> 0.25f
+            else -> 1.0f
+        }
+        val smileCornerNorm = when {
+            emotion == AnimeEmotion.Sad || emotion == AnimeEmotion.Crying -> -0.32f
+            emotion == AnimeEmotion.Happy || emotion == AnimeEmotion.Excited || emotion == AnimeEmotion.Funny -> 0.50f
+            emotion == AnimeEmotion.Playful -> 0.35f
+            else -> pose.smileBias.coerceIn(-0.4f, 0.6f) * 0.42f
+        }
+
+        val cols = MESH_COLS + 1
         var idx = 0
         val minRigidEnd = (spec.mouthOverlay.bottom + 0.008f).coerceIn(0.30f, 0.72f)
         for (row in 0..MESH_ROWS) {
@@ -134,11 +173,10 @@ internal object AnimeMeshDeformer {
                 val u = col.toFloat() / MESH_COLS
                 val baseX = dstLeft + dstW * u
 
-                // 1. Torso breathing & continuous shoulder articulation (no vertical cut seams!).
+                // 1. Torso breathing & continuous shoulder articulation.
                 var tx = chestCenterX + (baseX - chestCenterX) * (1f + (breathScale - 1f) * wT)
                 var ty = chestAnchorY + (baseY - chestAnchorY) * (1f + (breathScale - 1f) * wT) + breathShiftY * wT
 
-                // Subtle shoulder roll around torso center.
                 val sdx = tx - chestCenterX
                 val sdy = ty - pivotY
                 val rotSx = sdx * cosS - sdy * sinS + chestCenterX
@@ -147,12 +185,10 @@ internal object AnimeMeshDeformer {
                 tx += (rotSx - tx) * shRollBlend
                 ty += (rotSy - ty) * shRollBlend
 
-                // Left/right independent shoulder breathing smoothly blended across horizontal width.
                 val leftFac = if (u < 0.44f) smoothstep(((0.44f - u) / 0.34f).coerceIn(0f, 1f)) else 0f
                 val rightFac = if (u > 0.56f) smoothstep(((u - 0.56f) / 0.34f).coerceIn(0f, 1f)) else 0f
                 ty += (pose.leftShoulderShiftY * leftFac + pose.rightShoulderShiftY * rightFac) * sBand * density
 
-                // Subtle opposing walk/dance shoulder & arm swing when performing stage movements.
                 if (stageActionIntensity > 0.01f) {
                     val armDepth = smoothstep(((v - (spec.neckJointY + 0.05f)) / 0.35f).coerceIn(0f, 1f))
                     val leftSwing = leftFac * armDepth * walkSin
@@ -161,7 +197,7 @@ internal object AnimeMeshDeformer {
                     tx += walkCos * armDepth * walkSwingAmp * 0.35f
                 }
 
-                // 2. Rigid head rotation & nod around neck pivot, blended seamlessly through neck via `wH`.
+                // 2. Rigid head rotation & nod around neck pivot.
                 val hdx = baseX - pivotX
                 val hdy = baseY - pivotY
                 val hx = hdx * cosH - hdy * sinH + pivotX + headShiftX
@@ -170,7 +206,49 @@ internal object AnimeMeshDeformer {
                 var x = tx + (hx - tx) * wH
                 var y = ty + (hy - ty) * wH
 
-                // 3. Soft outer hair breeze & inertia follow-through (face stays strictly 0f).
+                // 3. Direct REAL painted eye blink/gaze & REAL painted mouth lip-sync/smile on portrait mesh!
+                if (wH > 0.92f) {
+                    val dlx = (u - spec.leftEyeX) / eyeHalfX
+                    val drx = (u - spec.rightEyeX) / eyeHalfX
+                    val dyEye = (v - spec.eyeY) / eyeHalfY
+                    if (abs(dyEye) < 1.35f) {
+                        val lBell = exp(-(dlx * dlx + dyEye * dyEye) * 1.45f)
+                        val rBell = exp(-(drx * drx + dyEye * dyEye) * 1.45f)
+                        val eyePinchY = (spec.eyeY - v) * dstH
+                        if (leftBlink > 0.02f && abs(dlx) < 1.35f) {
+                            y += eyePinchY * leftBlink * 0.68f * lBell
+                        }
+                        if (rightBlink > 0.02f && abs(drx) < 1.35f) {
+                            y += eyePinchY * rightBlink * 0.68f * rBell
+                        }
+                        val gazeBell = max(lBell, rBell)
+                        if (gazeBell > 0.04f) {
+                            x += pose.eyeGazeX * dstW * 0.008f * gazeBell
+                            y += pose.eyeGazeY * dstH * 0.005f * gazeBell
+                        }
+                    }
+
+                    val dmx = (u - mouthXNorm) / mouthHalfX
+                    val dmy = (v - mouthYNorm) / mouthHalfY
+                    if (abs(dmx) < 1.45f && abs(dmy) < 1.75f) {
+                        val mBell = exp(-(dmx * dmx * 1.25f + dmy * dmy * 1.35f))
+                        if (mOpen > 0.02f) {
+                            val verticalSign = when {
+                                v > mouthYNorm + 0.003f -> 1.0f
+                                v < mouthYNorm - 0.003f -> -0.35f
+                                else -> 0.0f
+                            }
+                            y += verticalSign * mOpen * visemeOpenMul * dstH * 0.017f * mBell
+                            x += (u - mouthXNorm) * dstW * visemeWidthDelta * mOpen * mBell * 0.45f
+                        }
+                        if (abs(smileCornerNorm) > 0.05f) {
+                            val cornerWeight = smoothstep((abs(dmx) / 0.95f).coerceIn(0f, 1f)) * mBell
+                            y -= smileCornerNorm * dstH * 0.009f * cornerWeight
+                        }
+                    }
+                }
+
+                // 4. Soft outer hair breeze & inertia follow-through.
                 val wHair = hairWeight(u, v, spec)
                 if (wHair > 0.001f) {
                     val swayDeg = when {
@@ -186,6 +264,18 @@ internal object AnimeMeshDeformer {
 
                 outVerts[idx++] = x
                 outVerts[idx++] = y
+            }
+        }
+
+        // Guarantee strict vertical monotonicity so real-face eye/mouth deformation never folds triangles.
+        val minGapY = max(0.5f, (dstH / MESH_ROWS) * 0.22f)
+        for (col in 0..MESH_COLS) {
+            for (row in 1..MESH_ROWS) {
+                val prevIdx = ((row - 1) * cols + col) * 2 + 1
+                val currIdx = (row * cols + col) * 2 + 1
+                if (outVerts[currIdx] <= outVerts[prevIdx] + minGapY) {
+                    outVerts[currIdx] = outVerts[prevIdx] + minGapY
+                }
             }
         }
     }

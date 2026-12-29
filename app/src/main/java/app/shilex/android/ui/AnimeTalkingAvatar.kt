@@ -479,6 +479,10 @@ fun AnimeTalkingAvatar(
                     actionIntensity = stageActionIntensity,
                     jumpArcNorm = stageJumpArcNorm,
                     mouthOpen = mouthFrame.open,
+                    blink = blink,
+                    mouthWidth = mouthFrame.widthMod,
+                    viseme = mouthFrame.viseme,
+                    emotion = emotion,
                 )
 
                 // Silhouette-hugging dual-tone graded glow halo moving 1:1 with the EXACT same mesh vertices!
@@ -625,6 +629,11 @@ fun AnimeTalkingAvatar(
                 pose = pose,
                 stageWalkPhase = stageWalkPhase,
                 stageActionIntensity = stageActionIntensity,
+                blink = blink,
+                mouthOpen = mouthFrame.open,
+                mouthWidth = mouthFrame.widthMod,
+                viseme = mouthFrame.viseme,
+                emotion = emotion,
             )
 
             // Silhouette-hugging dual-tone graded glow halo moving 1:1 with the EXACT portrait mesh!

@@ -133,6 +133,9 @@ fun FullScreenAnimeStage(
     val latestEmotion by rememberUpdatedState(liveEmotion)
     val latestLevel by rememberUpdatedState(level)
     val latestFullBodyRequested by rememberUpdatedState(fullBodyRequested)
+    val latestUserText by rememberUpdatedState(latestUserMessage)
+    val latestReplyText by rememberUpdatedState(latestAssistantReply)
+    val latestCategory by rememberUpdatedState(category)
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val choreographer = remember { DynamicStageChoreographer() }
@@ -158,6 +161,9 @@ fun FullScreenAnimeStage(
                     emotion = latestEmotion,
                     fallbackLevel = latestLevel,
                     fullBodyRequested = latestFullBodyRequested,
+                    category = latestCategory,
+                    userMessage = latestUserText,
+                    reply = latestReplyText,
                 )
             }
         }
