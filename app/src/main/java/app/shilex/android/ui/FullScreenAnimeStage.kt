@@ -124,10 +124,18 @@ fun FullScreenAnimeStage(
             signal = liveSignal,
         )
     }
+    val fullBodyRequested = remember(latestUserMessage, latestAssistantReply, liveEmotion) {
+        StageZoomContext.requestsFullBody(
+            latestUserMessage = latestUserMessage,
+            latestReply = latestAssistantReply,
+            emotion = liveEmotion,
+        )
+    }
     val latestPhase by rememberUpdatedState(phase)
     val latestSignal by rememberUpdatedState(liveSignal)
     val latestEmotion by rememberUpdatedState(liveEmotion)
     val latestLevel by rememberUpdatedState(level)
+    val latestFullBodyRequested by rememberUpdatedState(fullBodyRequested)
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val choreographer = remember { DynamicStageChoreographer() }
@@ -152,6 +160,7 @@ fun FullScreenAnimeStage(
                     signal = latestSignal,
                     emotion = latestEmotion,
                     fallbackLevel = latestLevel,
+                    fullBodyRequested = latestFullBodyRequested,
                 )
             }
         }
@@ -270,7 +279,7 @@ fun FullScreenAnimeStage(
                         .padding(bottom = shadowBaseBottom)
                         .size(width = fullWidth * 0.72f, height = 24.dp)
                         .graphicsLayer {
-                            translationX = fullWidth.toPx() * camState.panXNorm * 1.45f
+                            translationX = fullWidth.toPx() * camState.panXNorm
                         },
                 ) {
                     val sw = size.width * camState.shadowScale
@@ -305,7 +314,7 @@ fun FullScreenAnimeStage(
                         val originY = spec.fullBodyRig.footBottomY * (1f - zoomFrac) + 0.08f * zoomFrac
                         scaleX = camState.zoom
                         scaleY = camState.zoom
-                        translationX = size.width * camState.panXNorm * 1.45f
+                        translationX = size.width * camState.panXNorm
                         translationY = size.height * camState.characterBobYNorm
                         rotationZ = 0f
                         transformOrigin = TransformOrigin(0.5f, originY)

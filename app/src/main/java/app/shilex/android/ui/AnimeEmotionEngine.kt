@@ -706,12 +706,16 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
         val tiltScale = personality.headTiltScale
         val nodScale = personality.headNodScale
         val shScale = personality.shoulderExpressiveness
-        var targetTilt = (aperiodicSway * 2.2f + sin(idleGesturePhase * PI.toFloat()) * activeIdleGlance * 3.8f) * tiltScale
-        var targetNod = (breathe * 1.25f + sin(idleGesturePhase * PI.toFloat()) * 0.75f) * nodScale
-        var targetShiftX = aperiodicSway * 0.45f * personality.swayWidthScale
-        var targetLeftSh = sin(accBreath + 0.32f) * 0.85f * shScale
-        var targetRightSh = sin(accBreath - 0.32f) * 0.85f * shScale
-        var targetShoulderTilt = aperiodicSway * 0.42f * shScale
+        var targetTilt = if (isSpeaking) {
+            (aperiodicSway * 2.0f + sin(idleGesturePhase * PI.toFloat()) * activeIdleGlance * 3.4f) * tiltScale
+        } else {
+            (aperiodicSway * 0.55f + sin(idleGesturePhase * PI.toFloat()) * activeIdleGlance * 1.4f) * tiltScale
+        }
+        var targetNod = (breathe * (if (isSpeaking) 1.15f else 0.55f) + sin(idleGesturePhase * PI.toFloat()) * 0.45f) * nodScale
+        var targetShiftX = if (isSpeaking) aperiodicSway * 0.35f * personality.swayWidthScale else 0f
+        var targetLeftSh = sin(accBreath + 0.32f) * (if (isSpeaking) 0.75f else 0.32f) * shScale
+        var targetRightSh = sin(accBreath - 0.32f) * (if (isSpeaking) 0.75f else 0.32f) * shScale
+        var targetShoulderTilt = if (isSpeaking) aperiodicSway * 0.38f * shScale else 0f
         var targetGazeX = (sin(accGaze + seed.phaseD) * 0.24f + seed.gazeSideBias * 0.35f +
             sin(idleGesturePhase * PI.toFloat()) * activeIdleGlance * 0.42f) * personality.eyeTrackScale
         var targetGazeY = (cos(accGaze * 1.38f + seed.phaseB) * 0.14f) * personality.eyeTrackScale
@@ -732,11 +736,10 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
                 } else {
                     0.5f + aperiodicSway * 0.55f
                 }
-                targetNod += listenerNod - pitchLiftBias * 0.55f
-                targetShiftX += turnBiasX * (0.35f + 0.45f * activeVoice)
-                targetLeftSh -= 0.45f * activeVoice + 0.25f * pitchLiftBias
-                targetRightSh += 0.25f * activeVoice - 0.25f * pitchLiftBias
-                targetShoulderTilt += turnBiasX * 0.40f
+                targetNod += listenerNod - pitchLiftBias * 0.45f
+                targetLeftSh -= 0.28f * activeVoice + 0.18f * pitchLiftBias
+                targetRightSh += 0.18f * activeVoice - 0.18f * pitchLiftBias
+                targetShoulderTilt += turnBiasX * 0.16f
                 val listenBrow = 0.28f + activeVoice * 0.35f + max(0f, pitchLiftBias) * 0.18f
                 targetLeftBrow += listenBrow
                 targetRightBrow += listenBrow
@@ -975,11 +978,12 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
         blinkValue = stepOrganicBlink(dt, category, emotion, mouthOpen, personality.blinkRateScale)
 
         val windStrength = personality.hairPhysicsScale
+        val baseBreeze = if (isSpeaking) 0.72f else 0.24f
         val breezeAmp = personality.hairPhysicsScale *
-            (0.85f + activeVoice * 0.72f + 0.16f * activeRate)
-        val leftHairDeg = (sin(accHair) * 1.45f + sin(accHair * 1.618f + seed.phaseB) * 0.72f) * breezeAmp + hairLag * 0.65f
-        val rightHairDeg = (sin(accHair + 0.68f) * 1.45f + sin(accHair * 1.618f + seed.phaseC) * 0.72f) * breezeAmp + hairLag * 0.65f
-        val topHairDp = (sin(accHair * 1.15f + seed.phaseA) * 0.85f) * breezeAmp + hairLag * 0.18f
+            (baseBreeze + activeVoice * 0.65f + 0.12f * activeRate)
+        val leftHairDeg = (sin(accHair) * 1.30f + sin(accHair * 1.618f + seed.phaseB) * 0.65f) * breezeAmp + hairLag * 0.58f
+        val rightHairDeg = (sin(accHair + 0.68f) * 1.30f + sin(accHair * 1.618f + seed.phaseC) * 0.65f) * breezeAmp + hairLag * 0.58f
+        val topHairDp = (sin(accHair * 1.15f + seed.phaseA) * 0.75f) * breezeAmp + hairLag * 0.16f
 
         val torsoShiftY = breathe * (if (category == AssistantCategory.Female) 0.50f else 0.36f)
         val torsoBreathScale = 1f + (breathe * 0.5f + 0.5f) * (0.011f + activeVoice * 0.004f)

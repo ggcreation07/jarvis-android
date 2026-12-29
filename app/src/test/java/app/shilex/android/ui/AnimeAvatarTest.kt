@@ -620,61 +620,88 @@ class AnimeAvatarTest {
     }
 
     @Test
-    fun dynamicChoreographerZoomsOutOnLiveVoiceEnergyAndReturnsWhenCalm() {
+    fun dynamicChoreographerStaysWaistUpForNormalSpeechAndZoomsOutOnlyWhenNeeded() {
         val choreographer = DynamicStageChoreographer(MotionSeed.fromEntropy(4242L))
         val calm = choreographer.step(0.016f, Phase.Off, app.shilex.android.audio.SpeechSignal())
-        assertTrue("Calm default framing should be waist-up close-up (${calm.zoom})", calm.zoom > 1.35f)
+        assertTrue("Calm default framing should be waist-up close-up (${calm.zoom})", calm.zoom > 1.55f)
         assertTrue("Close-up should hide ground floor shadow", calm.shadowAlpha < 0.05f)
+        assertEquals("Calm idle must have zero horizontal drift", 0f, calm.panXNorm, 0.0001f)
+        assertEquals("Calm idle must have zero wavy action intensity", 0f, calm.actionIntensity, 0.0001f)
 
-        val energeticVoice = app.shilex.android.audio.SpeechSignal(
+        // Normal lively conversation WITHOUT full-body context MUST stay waist-up (no auto zoom-out every response!).
+        val energeticNormalVoice = app.shilex.android.audio.SpeechSignal(
             hasLiveAudio = true,
-            speakingEnvelope = 0.85f,
+            speakingEnvelope = 0.88f,
             speakingPitch = 0.80f,
             speakingRate = 1.45f,
             syllablePulse = 0.82f,
+            userEmotionHintText = "Aaj mausam kaisa hai?",
+            spokenEmotionHintText = "Aaj bahut achha mausam hai boss!",
             turnSerial = 1,
         )
-        var speakingState = calm
+        var normalSpeaking = calm
         repeat(120) {
-            speakingState = choreographer.step(0.02f, Phase.Speaking, energeticVoice)
+            normalSpeaking = choreographer.step(0.02f, Phase.Speaking, energeticNormalVoice, fullBodyRequested = false)
         }
-        assertTrue("Live energetic speech should zoom camera out (${speakingState.zoom})", speakingState.zoom <= 1.04f)
-        assertTrue("Background should dolly out with camera (${speakingState.bgScale})", speakingState.bgScale < calm.bgScale)
-        assertTrue("Zoomed-out dynamic motion should reveal floor shadow (${speakingState.shadowAlpha})", speakingState.shadowAlpha > 0.55f)
-        assertTrue("Dynamic motion should activate connected mesh swing", speakingState.actionIntensity > 0.55f)
+        assertTrue("Normal speech must NOT zoom out to full body (${normalSpeaking.zoom})", normalSpeaking.zoom > 1.65f)
+        assertEquals("Normal waist-up speech must stay horizontally grounded", 0f, normalSpeaking.panXNorm, 0.0001f)
+        assertEquals("Normal waist-up speech stays Calm on body rig", StageMotionStyle.Calm, normalSpeaking.motionStyle)
+        assertTrue("Normal waist-up speech hides floor shadow", normalSpeaking.shadowAlpha < 0.05f)
 
-        // Non-repeating trajectories across distinct conversation turn seeds.
-        val other = DynamicStageChoreographer(MotionSeed.fromEntropy(99999L))
-        var otherState = other.step(0.016f, Phase.Off, app.shilex.android.audio.SpeechSignal())
-        repeat(120) {
-            otherState = other.step(0.02f, Phase.Speaking, energeticVoice.copy(turnSerial = 2))
+        // Listening state MUST also stay grounded with zero floating/drifting!
+        var listening = calm
+        repeat(80) {
+            listening = choreographer.step(
+                dtSeconds = 0.02f,
+                phase = Phase.Listening,
+                signal = app.shilex.android.audio.SpeechSignal(listeningEnvelope = 0.72f),
+                emotion = AnimeEmotion.Listening,
+                fullBodyRequested = false,
+            )
         }
-        assertTrue(
-            "Different turns should produce distinct sway trajectories (${speakingState.panXNorm} vs ${otherState.panXNorm})",
-            kotlin.math.abs(speakingState.panXNorm - otherState.panXNorm) > 0.002f ||
-                kotlin.math.abs(speakingState.characterLeanDeg - otherState.characterLeanDeg) > 0.05f,
-        )
+        assertEquals("Listening must have zero horizontal drift", 0f, listening.panXNorm, 0.0001f)
+        assertEquals("Listening must stay Calm with zero floating sway", 0f, listening.actionIntensity, 0.0001f)
+        assertEquals("Listening must have zero vertical bob", 0f, listening.characterBobYNorm, 0.0001f)
 
-        // Returning to idle glides smoothly back to default waist-up close-up.
-        var settled = speakingState
-        repeat(200) {
-            settled = choreographer.step(0.02f, Phase.Off, app.shilex.android.audio.SpeechSignal())
+        // Genuine full-body intent zooms out smoothly head-to-toe and reveals contact shadow.
+        assertTrue(StageZoomContext.requestsFullBody("poora dikhao", ""))
+        assertTrue(StageZoomContext.requestsFullBody("dance karo", ""))
+        assertTrue(StageZoomContext.requestsFullBody("show your outfit", ""))
+        assertTrue(StageZoomContext.requestsFullBody("jump!", ""))
+        assertTrue(!StageZoomContext.requestsFullBody("battery kitni hai?", "75 percent hai."))
+
+        var speakingFullBody = calm
+        repeat(130) {
+            speakingFullBody = choreographer.step(0.02f, Phase.Speaking, energeticNormalVoice, fullBodyRequested = true)
         }
-        assertTrue("Calm idle should smoothly settle back waist-up (${settled.zoom})", settled.zoom > 1.38f)
+        assertTrue("Full-body request should zoom camera out (${speakingFullBody.zoom})", speakingFullBody.zoom <= 1.04f)
+        assertTrue("Background should dolly out with camera (${speakingFullBody.bgScale})", speakingFullBody.bgScale < calm.bgScale)
+        assertTrue("Zoomed-out dynamic motion should reveal floor shadow (${speakingFullBody.shadowAlpha})", speakingFullBody.shadowAlpha > 0.55f)
+        assertTrue("Dynamic motion should activate connected mesh swing", speakingFullBody.actionIntensity > 0.55f)
+
+        // Returning to idle after hold expires glides smoothly back to default waist-up close-up.
+        var settled = speakingFullBody
+        repeat(420) {
+            settled = choreographer.step(0.02f, Phase.Off, app.shilex.android.audio.SpeechSignal(), fullBodyRequested = false)
+        }
+        assertTrue("Calm idle should smoothly settle back waist-up (${settled.zoom})", settled.zoom > 1.55f)
+        assertEquals("Settled idle must stop horizontal drift", 0f, settled.panXNorm, 0.001f)
     }
 
     @Test
-    fun calmIdleAndCommandPhrasesStayWaistUpWithoutHardcodedTriggers() {
+    fun calmIdleAndNonFullBodyQuestionsStayGroundedAndWaistUp() {
         val choreographer = DynamicStageChoreographer(MotionSeed.fromEntropy(777L))
-        // Even if the user types or says command-like text, silent/listening phase stays stomach/waist-up.
         val calmState = choreographer.step(
             dtSeconds = 0.016f,
             phase = Phase.Listening,
-            signal = app.shilex.android.audio.SpeechSignal(userEmotionHintText = "chal kar dikhao"),
+            signal = app.shilex.android.audio.SpeechSignal(userEmotionHintText = "kal ka weather batao"),
             emotion = AnimeEmotion.Listening,
+            fullBodyRequested = false,
         )
         assertTrue("Default full screen must frame stomach/waist-up (${calmState.zoom})", calmState.zoom > 1.55f)
         assertEquals(StageMotionStyle.Calm, calmState.motionStyle)
+        assertEquals(0f, calmState.panXNorm, 0.0001f)
+        assertEquals(0f, calmState.actionIntensity, 0.0001f)
         assertTrue("Close-up should hide ground floor shadow", calmState.shadowAlpha < 0.05f)
     }
 
@@ -689,29 +716,35 @@ class AnimeAvatarTest {
             turnSerial = 1,
         )
 
-        // Confident neutral energetic speaking -> Walk stride + head-to-feet zoom-out + shadow.
+        // Energetic speaking WITH full-body context -> Walk stride + head-to-feet zoom-out + shadow.
         val walkChoreographer = DynamicStageChoreographer(MotionSeed.fromEntropy(777L))
         var walking = walkChoreographer.step(0.016f, Phase.Off, app.shilex.android.audio.SpeechSignal())
         val xSamples = mutableListOf<Float>()
-        repeat(95) {
-            walking = walkChoreographer.step(0.02f, Phase.Speaking, energetic, emotion = AnimeEmotion.Neutral)
+        repeat(120) {
+            walking = walkChoreographer.step(
+                0.02f,
+                Phase.Speaking,
+                energetic,
+                emotion = AnimeEmotion.Neutral,
+                fullBodyRequested = true,
+            )
             xSamples += walking.panXNorm
         }
-        assertTrue("Energetic conversation must zoom camera out head-to-feet (${walking.zoom})", walking.zoom <= 1.04f)
+        assertTrue("Full-body conversation must zoom camera out head-to-feet (${walking.zoom})", walking.zoom <= 1.04f)
         assertEquals(StageMotionStyle.Walk, walking.motionStyle)
         assertTrue("Zoomed-out motion must show floor contact shadow (${walking.shadowAlpha})", walking.shadowAlpha > 0.70f)
-        assertTrue("Dynamic walk must travel smoothly across stage (${xSamples.max() - xSamples.min()})", (xSamples.max() - xSamples.min()) > 0.05f)
+        assertTrue("Dynamic walk must travel smoothly across stage (${xSamples.max() - xSamples.min()})", (xSamples.max() - xSamples.min()) > 0.04f)
 
         // Funny / upbeat Happy -> Groove.
-        val grooveState = walkChoreographer.step(0.02f, Phase.Speaking, energetic, emotion = AnimeEmotion.Funny)
+        val grooveState = walkChoreographer.step(0.02f, Phase.Speaking, energetic, emotion = AnimeEmotion.Funny, fullBodyRequested = true)
         assertEquals(StageMotionStyle.Groove, grooveState.motionStyle)
 
         // Surprised with sharp vocal spike -> Hop.
-        val hopState = walkChoreographer.step(0.02f, Phase.Speaking, energetic.copy(syllablePulse = 0.90f), emotion = AnimeEmotion.Surprised)
+        val hopState = walkChoreographer.step(0.02f, Phase.Speaking, energetic.copy(syllablePulse = 0.90f), emotion = AnimeEmotion.Surprised, fullBodyRequested = true)
         assertEquals(StageMotionStyle.Hop, hopState.motionStyle)
 
         // Thinking / Curiosity -> Poise.
-        val poiseState = walkChoreographer.step(0.02f, Phase.Speaking, energetic.copy(speakingEnvelope = 0.45f), emotion = AnimeEmotion.Thinking)
+        val poiseState = walkChoreographer.step(0.02f, Phase.Speaking, energetic.copy(speakingEnvelope = 0.45f), emotion = AnimeEmotion.Thinking, fullBodyRequested = true)
         assertEquals(StageMotionStyle.Poise, poiseState.motionStyle)
 
         // Verify all 12 seamless full-body anime characters have unique drawables, valid rig specs,
@@ -865,10 +898,10 @@ class AnimeAvatarTest {
             systemPrompt.contains("NEVER REFUSE") && systemPrompt.contains("full-body animated anime companion"),
         )
 
-        // Returning to idle glides smoothly back to stomach-up close-up.
+        // Returning to idle glides smoothly back to stomach-up close-up once the hold timer settles.
         var settled = walking
-        repeat(180) {
-            settled = walkChoreographer.step(0.02f, Phase.Off, app.shilex.android.audio.SpeechSignal())
+        repeat(420) {
+            settled = walkChoreographer.step(0.02f, Phase.Off, app.shilex.android.audio.SpeechSignal(), fullBodyRequested = false)
         }
         assertTrue("Camera should return smoothly to stomach-up close-up (${settled.zoom})", settled.zoom > 1.55f)
         assertEquals(StageMotionStyle.Calm, settled.motionStyle)

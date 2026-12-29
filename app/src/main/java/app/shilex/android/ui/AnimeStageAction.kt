@@ -55,14 +55,57 @@ internal data class StageCameraState(
     }
 }
 
+/** Pure JVM-testable context detector deciding when the camera should genuinely zoom out head-to-toe. */
+internal object StageZoomContext {
+    private val FULL_BODY_PHRASES = listOf(
+        "full body", "full-body", "fullbody", "head to toe", "head-to-toe",
+        "poora dikhao", "pura dikhao", "poori dikhao", "puri dikhao",
+        "poora dekhna", "pura dekhna", "poora body", "pura body",
+        "sar se pair", "sir se pair", "show outfit", "my outfit", "your outfit",
+        "show dress", "your dress", "show shoes", "your shoes", "fit check",
+        "outfit check", "dress dikhao", "shoes dikhao", "boots dikhao",
+        "kapde dikhao", "stand up", "khade ho", "khadi ho", "step back",
+        "peeche ho", "piche hato", "zoom out", "camera peeche", "show yourself",
+        "chal kar dikhao", "chalkar dikhao", "dance", "naach", "naacho",
+        "nacho", "nach ", "nachke", "nach kar", "walk", "chalo ", "chalte",
+        "jump", "kood", "koodo", "spin", "ghoom", "ghumo", "twirl",
+        "turn around", "catwalk", "pose", "stretch", "exercise", "workout",
+        "bhaag", "bhago", "bow",
+    )
+
+    private val FULL_BODY_WORDS = setOf(
+        "dance", "dancing", "dancer", "walk", "walking", "jump", "jumping",
+        "hop", "spin", "twirl", "bow", "pose", "run", "running", "outfit",
+        "shoes", "boots", "sneakers", "dress", "nach", "naach", "nacho",
+        "kood", "koodo", "ghoom", "ghumo", "joota", "jootey", "kapde",
+        "catwalk", "workout", "stretch", "squat", "exercise",
+    )
+
+    fun requestsFullBody(
+        latestUserMessage: String,
+        latestReply: String = "",
+        emotion: AnimeEmotion = AnimeEmotion.Neutral,
+    ): Boolean {
+        if (latestUserMessage.isBlank() && latestReply.isBlank()) return false
+        val combined = "${latestUserMessage.trim()} ${latestReply.trim()}".lowercase()
+        if (FULL_BODY_PHRASES.any { it in combined }) return true
+        val tokens = combined.split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
+        if (tokens.any { it in FULL_BODY_WORDS }) return true
+        // Explicit joyful surprise only zooms if chat text already hints at playful movement.
+        return emotion == AnimeEmotion.Excited && ("!" in latestReply && "let's" in combined && "move" in combined)
+    }
+}
+
 /**
  * Dynamic full-screen stage choreographer & camera dolly controller.
  *
- * - Calm / default framing shows the character from the **stomach/waist up** (`zoom = 1.76f`).
- * - During lively conversation, the camera smoothly pulls back (`zoom -> 0.94f`, background `1.22f -> 1.00f`)
- *   to reveal the entire character **from head crown down to shoes**, selecting stride/walk, playful groove,
- *   buoyant hop, or poised sway strictly from live voice energy, pitch, cadence, pauses, interruptions,
- *   and detected [AnimeEmotion] — zero hardcoded commands or keyword triggers.
+ * - Default framing keeps the character **steadily waist-up / portrait** (`zoom = 1.70f`) during
+ *   ALL normal conversations, listening, and idle — never zooming out randomly on every reply.
+ * - Smoothly dollies out to **head-to-toe full body** (`zoom -> 1.0f`) ONLY when the chat context
+ *   actually warrants full-body display or movement (e.g., dance, walk, jump, pose, outfit/shoes,
+ *   "poora dikhao" / "full body"), holding briefly before gliding back to waist-up.
+ * - When quiet, listening, or calm, the character stays **firmly grounded with zero horizontal drift**
+ *   (no floating/waving in air).
  */
 internal class DynamicStageChoreographer(
     initialSeed: MotionSeed = MotionSeed.fromEntropy(System.nanoTime()),
@@ -78,6 +121,7 @@ internal class DynamicStageChoreographer(
     private var accLean = initialSeed.phaseD
 
     private var momentum = 0f
+    private var fullBodyHoldSeconds = 0f
     private var zoom = StageCameraState.DEFAULT_CLOSE_UP_ZOOM
     private var panY = StageCameraState.DEFAULT_CLOSE_UP_PAN_Y
     private var panX = 0f
@@ -87,9 +131,7 @@ internal class DynamicStageChoreographer(
     private var intensity = 0f
     private var interruptPulse = 0f
     private var jumpArc = 0f
-    private var smoothBobAmp = 0.0025f
-    private var smoothLeanAmp = 0.9f
-    private var smoothTravelAmp = 0.012f
+    private var smoothTravelAmp = 0f
 
     fun step(
         dtSeconds: Float,
@@ -97,6 +139,7 @@ internal class DynamicStageChoreographer(
         signal: SpeechSignal,
         emotion: AnimeEmotion = AnimeEmotion.Neutral,
         fallbackLevel: Float = 0f,
+        fullBodyRequested: Boolean = false,
     ): StageCameraState {
         val dt = dtSeconds.coerceIn(0.001f, 0.05f)
 
@@ -147,33 +190,42 @@ internal class DynamicStageChoreographer(
             0f
         }
 
-        // Build continuous conversational energy/momentum purely from live voice acoustics.
-        val voiceMomentum = when {
-            isSpeaking && !signal.speakingPaused -> {
-                val energy = voiceLevel * 0.62f +
-                    ((activeRate - 0.75f) / 1.1f).coerceIn(0f, 1f) * 0.24f +
-                    abs(activePitch - 0.5f) * 2f * 0.18f +
-                    pulse * 0.22f
-                energy.coerceIn(0.18f, 1f)
+        // Full-body camera zoom-out ONLY happens when conversation context genuinely asks for it!
+        val effectiveFullBody = fullBodyRequested ||
+            (isSpeaking && StageZoomContext.requestsFullBody(signal.userEmotionHintText, signal.spokenEmotionHintText, emotion))
+        if (effectiveFullBody) {
+            fullBodyHoldSeconds = 5.5f
+        } else if (!isSpeaking) {
+            fullBodyHoldSeconds = (fullBodyHoldSeconds - dt).coerceAtLeast(0f)
+        } else {
+            // While speaking on a follow-up unrelated turn, gently retire hold so we don't stay zoomed out forever.
+            fullBodyHoldSeconds = (fullBodyHoldSeconds - dt * 1.4f).coerceAtLeast(0f)
+        }
+
+        val targetMomentum = when {
+            effectiveFullBody && isSpeaking -> {
+                val energy = 0.72f + voiceLevel * 0.28f + pulse * 0.14f
+                energy.coerceIn(0.68f, 1f)
             }
-            isSpeaking && signal.speakingPaused -> (momentum * 0.86f).coerceIn(0.08f, 0.55f)
-            isListening -> (voiceLevel * 0.28f).coerceIn(0f, 0.24f)
+            effectiveFullBody -> 0.85f
+            fullBodyHoldSeconds > 0.2f -> (fullBodyHoldSeconds / 5.5f).coerceIn(0f, 0.85f)
             else -> 0f
         }
-        val momRate = if (voiceMomentum > momentum) 3.0f else 0.92f
-        momentum += (voiceMomentum - momentum) * (1f - exp(-momRate * dt))
+        val momRate = if (targetMomentum > momentum) 2.8f else 1.4f
+        momentum += (targetMomentum - momentum) * (1f - exp(-momRate * dt))
 
-        // Smooth camera dolly factor: 0 = default stomach/waist-up close-up, 1 = zoomed-out full body.
-        val voiceDolly = ((momentum - 0.20f) / 0.62f).coerceIn(0f, 1f)
+        // Smooth camera dolly factor: 0 = steady waist-up portrait (default), 1 = full-body head-to-toe.
         val dollySuppress = 1f - interruptPulse * 0.7f
-        val dollyOut = (voiceDolly * voiceDolly * (3f - 2f * voiceDolly) * dollySuppress).coerceIn(0f, 1f)
+        val dollyOut = (momentum * momentum * (3f - 2f * momentum) * dollySuppress).coerceIn(0f, 1f)
 
-        // Pick expressive full-body style purely from live conversation mood, voice energy, and pitch/cadence.
+        // Pick expressive full-body style ONLY when full-body framing is active; otherwise stay calmly grounded!
         val motionStyle = when {
-            !isSpeaking || dollyOut < 0.14f -> StageMotionStyle.Calm
+            dollyOut < 0.18f -> StageMotionStyle.Calm
+            !isSpeaking && effectiveFullBody -> StageMotionStyle.Poise
+            !isSpeaking -> StageMotionStyle.Calm
             emotion == AnimeEmotion.Funny || emotion == AnimeEmotion.Excited ||
                 ((emotion == AnimeEmotion.Happy || emotion == AnimeEmotion.Playful) &&
-                    (voiceLevel > 0.35f || activeRate > 1.15f || activePitch > 0.62f)) ->
+                    (voiceLevel > 0.32f || activeRate > 1.12f || activePitch > 0.60f)) ->
                 StageMotionStyle.Groove
             emotion == AnimeEmotion.Surprised && pulse > 0.45f ->
                 StageMotionStyle.Hop
@@ -183,9 +235,9 @@ internal class DynamicStageChoreographer(
                 emotion == AnimeEmotion.Serious ||
                 emotion == AnimeEmotion.Sad ||
                 emotion == AnimeEmotion.Crying ||
-                (voiceLevel < 0.35f && pulse < 0.42f) ->
+                (voiceLevel < 0.32f && pulse < 0.38f) ->
                 StageMotionStyle.Poise
-            dollyOut > 0.50f ->
+            dollyOut > 0.48f ->
                 StageMotionStyle.Walk
             else ->
                 StageMotionStyle.Poise
@@ -196,54 +248,57 @@ internal class DynamicStageChoreographer(
             StageMotionStyle.Groove -> 5.45f * (0.85f + activeRate * 0.20f)
             StageMotionStyle.Walk -> 4.35f * (0.85f + activeRate * 0.18f)
             StageMotionStyle.Hop -> 4.85f
-            StageMotionStyle.Poise -> 2.15f * paceBoost
-            StageMotionStyle.Calm -> 2.10f
+            StageMotionStyle.Poise -> 1.85f * paceBoost
+            StageMotionStyle.Calm -> 1.15f
         }
         val driftRate = when (motionStyle) {
-            StageMotionStyle.Groove -> 1.48f
-            StageMotionStyle.Walk -> 1.08f
-            StageMotionStyle.Hop -> 0.62f
-            StageMotionStyle.Poise -> 0.62f * paceBoost
-            StageMotionStyle.Calm -> 0.483f
+            StageMotionStyle.Groove -> 1.42f
+            StageMotionStyle.Walk -> 1.05f
+            StageMotionStyle.Hop -> 0.58f
+            StageMotionStyle.Poise -> 0.48f * paceBoost
+            StageMotionStyle.Calm -> 0f
         }
-        accBreath = (accBreath + dt * (1.35f + voiceLevel * 0.35f)) % 628.318f
-        accDrift = (accDrift + dt * driftRate) % 628.318f
+        accBreath = (accBreath + dt * (1.28f + voiceLevel * 0.28f)) % 628.318f
+        if (driftRate > 0f) {
+            accDrift = (accDrift + dt * driftRate) % 628.318f
+        }
         accGait = (accGait + dt * gaitRate) % 628.318f
-        accLean = (accLean + dt * (0.873f + dollyOut * 0.75f)) % 628.318f
+        accLean = (accLean + dt * (0.82f + dollyOut * 0.65f)) % 628.318f
 
-        val closeZoomBias = if (isListening) 0.04f * voiceLevel else 0f
-        val targetZoom = (StageCameraState.DEFAULT_CLOSE_UP_ZOOM + closeZoomBias -
+        val targetZoom = (StageCameraState.DEFAULT_CLOSE_UP_ZOOM -
             (StageCameraState.DEFAULT_CLOSE_UP_ZOOM - StageCameraState.MAX_ZOOM_OUT) * dollyOut)
-            .coerceIn(StageCameraState.MAX_ZOOM_OUT, 1.84f)
+            .coerceIn(StageCameraState.MAX_ZOOM_OUT, StageCameraState.DEFAULT_CLOSE_UP_ZOOM)
 
         val targetPanY = StageCameraState.DEFAULT_CLOSE_UP_PAN_Y
         val targetBgScale = StageCameraState.DEFAULT_BG_CLOSE_SCALE -
             (StageCameraState.DEFAULT_BG_CLOSE_SCALE - StageCameraState.BG_ZOOM_OUT_SCALE) * dollyOut
 
         val swayWave = sin(accDrift) * 0.62f + sin(accDrift * 1.618f + seed.phaseC) * 0.28f + cos(accDrift * 2.732f + seed.phaseB) * 0.10f
-        val leanWave = sin(accLean) * 0.56f + cos(accLean * 1.414f + seed.phaseA) * 0.44f
 
+        // Zero horizontal drift during Calm / Listening / waist-up normal speech!
         val targetTravelAmp = when (motionStyle) {
-            StageMotionStyle.Walk -> 0.012f + 0.095f * dollyOut
-            StageMotionStyle.Groove -> 0.008f + 0.036f * dollyOut
-            StageMotionStyle.Hop -> 0.006f + 0.020f * dollyOut
-            StageMotionStyle.Poise -> 0.005f + 0.018f * dollyOut
-            StageMotionStyle.Calm -> 0.003f
+            StageMotionStyle.Walk -> 0.014f + 0.085f * dollyOut
+            StageMotionStyle.Groove -> 0.008f + 0.032f * dollyOut
+            StageMotionStyle.Hop -> 0.006f + 0.018f * dollyOut
+            StageMotionStyle.Poise -> 0.004f + 0.012f * dollyOut
+            StageMotionStyle.Calm -> 0f
         }
-        val styleBlend = 1f - exp(-3.6f * dt)
+        val styleBlend = 1f - exp(-3.8f * dt)
         smoothTravelAmp += (targetTravelAmp - smoothTravelAmp) * styleBlend
 
-        val targetPanX = if (motionStyle == StageMotionStyle.Walk) {
-            directionSign * (sin(accDrift) * 0.72f + swayWave * 0.28f) * smoothTravelAmp
-        } else {
-            directionSign * swayWave * smoothTravelAmp
+        val rawTargetPanX = when {
+            motionStyle == StageMotionStyle.Calm || dollyOut < 0.18f -> 0f
+            motionStyle == StageMotionStyle.Walk -> directionSign * (sin(accDrift) * 0.72f + swayWave * 0.28f) * smoothTravelAmp
+            else -> directionSign * swayWave * smoothTravelAmp
         }
 
         val targetShadowAlpha = (dollyOut * 0.90f).coerceIn(0f, 0.90f)
-        // Always maintain subtle living idle/listening energy (0.24..0.38) so the character never looks frozen!
-        val idleAliveBase = if (isListening) 0.34f + voiceLevel * 0.22f else 0.24f
-        val baseActionIntensity = max(idleAliveBase, 0.12f * voiceLevel + 0.88f * dollyOut * max(voiceLevel, 0.34f))
-            .coerceIn(0f, 1f)
+        // Grounded calm stillness when idle/listening (NO wavy 0.24..0.56 energy loop!).
+        val baseActionIntensity = when {
+            motionStyle == StageMotionStyle.Calm -> 0f
+            !isSpeaking -> (0.28f * dollyOut).coerceIn(0f, 0.45f)
+            else -> (0.18f * voiceLevel + 0.82f * dollyOut * max(voiceLevel, 0.36f)).coerceIn(0f, 1f)
+        }
 
         val targetJump = if (motionStyle == StageMotionStyle.Hop) {
             max(0f, sin(accGait)) * (0.045f + 0.045f * pulse) * dollyOut
@@ -252,26 +307,22 @@ internal class DynamicStageChoreographer(
         }
         jumpArc += (targetJump - jumpArc) * (1f - exp(-10f * dt))
 
-        // Shoes stay firmly planted on the floor shadow during Calm/Poise/Walk/Groove; ONLY Hop lifts off!
-        val targetBobAmp = 0f
-        val targetLeanAmp = 0f
-        smoothBobAmp += (targetBobAmp - smoothBobAmp) * styleBlend
-        smoothLeanAmp += (targetLeanAmp - smoothLeanAmp) * styleBlend
-
         val bobY = -jumpArc * 0.32f
-        val leanDeg = 0f
         val shadowScale = ((0.96f + 0.08f * abs(sin(accGait)) * dollyOut) * (1f - jumpArc * 2.2f))
             .coerceIn(0.62f, 1.08f)
 
         val camBlend = 1f - exp(-3.4f * dt)
-        val driftBlend = 1f - exp(-5.0f * dt)
+        val driftBlend = 1f - exp(-5.2f * dt)
         zoom += (targetZoom - zoom) * camBlend
         panY += (targetPanY - panY) * camBlend
-        panX += (targetPanX - panX) * driftBlend
+        panX += (rawTargetPanX - panX) * driftBlend
+        if (rawTargetPanX == 0f && abs(panX) < 0.0005f) panX = 0f
         bgScale += (targetBgScale - bgScale) * camBlend
-        bgParallaxX += (-targetPanX * 0.42f - bgParallaxX) * camBlend
+        bgParallaxX += (-rawTargetPanX * 0.36f - bgParallaxX) * camBlend
+        if (rawTargetPanX == 0f && abs(bgParallaxX) < 0.0005f) bgParallaxX = 0f
         shadowAlpha += (targetShadowAlpha - shadowAlpha) * camBlend
         intensity += (baseActionIntensity - intensity) * driftBlend
+        if (baseActionIntensity == 0f && intensity < 0.002f) intensity = 0f
 
         return StageCameraState(
             zoom = zoom,
@@ -280,7 +331,7 @@ internal class DynamicStageChoreographer(
             bgScale = bgScale,
             bgParallaxXNorm = bgParallaxX,
             characterBobYNorm = bobY,
-            characterLeanDeg = leanDeg,
+            characterLeanDeg = 0f,
             actionPhase = accGait,
             actionIntensity = intensity,
             motionStyle = motionStyle,
