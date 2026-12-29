@@ -319,8 +319,26 @@ private fun AssistBottomDock(
                 ) {
                     val orbSize = minOf(maxWidth, if (avatarStyle == app.shilex.android.data.AvatarStyle.Anime) 280.dp else 240.dp)
                     if (avatarStyle == app.shilex.android.data.AvatarStyle.Anime) {
+                        val activeSpec = remember(assistantCategory, avatarCharacterId) {
+                            app.shilex.android.ui.AnimeCharacterCatalog.resolve(assistantCategory, avatarCharacterId)
+                        }
+                        val visualTheme = remember(activeSpec.id) {
+                            app.shilex.android.ui.AvatarConfigRegistry.themeFor(activeSpec)
+                        }
                         Box(
-                            modifier = Modifier.size(orbSize).aspectRatio(1f),
+                            modifier = Modifier
+                                .size(orbSize)
+                                .aspectRatio(1f)
+                                .background(
+                                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                                        colors = listOf(
+                                            visualTheme.glowTop.copy(alpha = if (phase != Phase.Off) 0.24f else 0.14f),
+                                            visualTheme.glowBottom.copy(alpha = 0.08f),
+                                            androidx.compose.ui.graphics.Color.Transparent,
+                                        ),
+                                    ),
+                                    shape = androidx.compose.foundation.shape.CircleShape,
+                                ),
                             contentAlignment = Alignment.Center,
                         ) {
                             app.shilex.android.ui.AnimeTalkingAvatar(

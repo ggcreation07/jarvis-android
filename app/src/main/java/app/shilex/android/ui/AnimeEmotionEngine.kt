@@ -713,22 +713,27 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
         accHair = (accHair + dt * hairRate) % 628.318f
         accGaze = (accGaze + dt * gazeRate) % 628.318f
 
-        // Occasional unscripted micro-glance / head-tilt beat while idle or listening so the character feels alive.
+        // Unscripted dynamic micro-behaviors while idle or listening (glances, soft tilts, shoulder shift, double-blinks).
         idleGestureTimer -= dt
         if (idleGestureTimer <= 0f) {
             blinkCounter++
             val h = ((blinkCounter * 0.61803399f + seed.phaseC) % 1f)
-            idleGestureTimer = 3.4f + h * 4.2f
+            val h2 = ((blinkCounter * 0.38196601f + seed.phaseB) % 1f)
+            idleGestureTimer = 2.1f + h * 2.9f
             idleGesturePhase = 1.0f
-            activeIdleGlance = (h - 0.5f) * 1.4f
-            if (h > 0.72f && emotion == AnimeEmotion.Playful) {
+            activeIdleGlance = (h - 0.5f) * 2.0f
+            if (h2 > 0.68f && wSpeaking < 0.1f) {
+                doubleBlinkQueued = true
+            }
+            if (h > 0.78f && emotion == AnimeEmotion.Playful) {
                 winkValue = 1.0f
             }
         }
-        idleGesturePhase = (idleGesturePhase - dt * 0.62f).coerceAtLeast(0f)
+        idleGesturePhase = (idleGesturePhase - dt * 0.50f).coerceAtLeast(0f)
+        val idleArc = sin(idleGesturePhase * PI.toFloat()).coerceIn(0f, 1f)
 
         val breathe = sin(accBreath)
-        val aperiodicSway = sin(accSway) * 0.64f + sin(accSway * 1.732f + seed.phaseC) * 0.36f
+        val aperiodicSway = sin(accSway) * 0.60f + sin(accSway * 1.732f + seed.phaseC) * 0.28f + cos(accSway * 2.236f + seed.phaseD) * 0.12f
         val aperiodicGesture = sin(accGesture) * 0.58f + cos(accGesture * 1.414f + seed.phaseB) * 0.42f
 
         val pitchLiftBias = (activePitch - 0.5f) * 2f // -1 (low voice) .. +1 (bright high voice)
@@ -738,22 +743,28 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
         val nodScale = personality.headNodScale
         val shScale = personality.shoulderExpressiveness
         val speakMix = wSpeaking
-        var targetTilt = ((aperiodicSway * (0.55f + 1.45f * speakMix)) +
-            sin(idleGesturePhase * PI.toFloat()) * activeIdleGlance * (1.4f + 2.0f * speakMix)) * tiltScale
-        var targetNod = (breathe * (0.55f + 0.60f * speakMix) + sin(idleGesturePhase * PI.toFloat()) * 0.45f) * nodScale
-        var targetShiftX = aperiodicSway * 0.35f * personality.swayWidthScale * speakMix
-        var targetLeftSh = sin(accBreath + 0.32f) * (0.32f + 0.43f * speakMix) * shScale
-        var targetRightSh = sin(accBreath - 0.32f) * (0.32f + 0.43f * speakMix) * shScale
-        var targetShoulderTilt = aperiodicSway * 0.38f * shScale * speakMix
-        var targetGazeX = (sin(accGaze + seed.phaseD) * 0.24f + seed.gazeSideBias * 0.35f +
-            sin(idleGesturePhase * PI.toFloat()) * activeIdleGlance * 0.42f) * personality.eyeTrackScale
-        var targetGazeY = (cos(accGaze * 1.38f + seed.phaseB) * 0.14f) * personality.eyeTrackScale
-        var targetLeftBrow = 0f
-        var targetRightBrow = 0f
+        val idleMix = wIdle + wListening * 0.4f
+        var targetTilt = ((aperiodicSway * (1.25f + 1.05f * speakMix)) +
+            idleArc * activeIdleGlance * (2.6f * idleMix + 1.4f * speakMix)) * tiltScale
+        var targetNod = (breathe * (0.72f + 0.50f * speakMix) +
+            idleArc * (0.85f * abs(activeIdleGlance) - 0.25f) * idleMix) * nodScale
+        var targetShiftX = aperiodicSway * (0.28f * idleMix + 0.34f * speakMix) * personality.swayWidthScale
+        var targetLeftSh = (sin(accBreath + 0.32f) * (0.48f + 0.36f * speakMix) +
+            idleArc * activeIdleGlance * 0.38f * idleMix) * shScale
+        var targetRightSh = (sin(accBreath - 0.32f) * (0.48f + 0.36f * speakMix) -
+            idleArc * activeIdleGlance * 0.34f * idleMix) * shScale
+        var targetShoulderTilt = (aperiodicSway * (0.26f * idleMix + 0.34f * speakMix) +
+            idleArc * activeIdleGlance * 0.24f * idleMix) * shScale
+        var targetGazeX = (sin(accGaze + seed.phaseD) * 0.34f + seed.gazeSideBias * 0.42f +
+            idleArc * activeIdleGlance * 0.62f) * personality.eyeTrackScale
+        var targetGazeY = (cos(accGaze * 1.38f + seed.phaseB) * 0.20f +
+            idleArc * sin(accSway * 1.9f) * 0.16f * idleMix) * personality.eyeTrackScale
+        var targetLeftBrow = idleArc * max(0f, activeIdleGlance) * 0.18f * idleMix
+        var targetRightBrow = idleArc * max(0f, -activeIdleGlance) * 0.16f * idleMix
         var browAsym = 0f
         var blushAlpha = if (category == AssistantCategory.Female) 0.06f else 0.02f
         var eyeSquint = 0f
-        var targetSmile = personality.smileBias
+        var targetSmile = personality.smileBias + idleArc * 0.10f * idleMix
         var targetWink = 0f
 
         if (wListening > 0.005f) {

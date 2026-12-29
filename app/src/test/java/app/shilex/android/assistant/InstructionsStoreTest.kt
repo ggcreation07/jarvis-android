@@ -56,10 +56,11 @@ class InstructionsStoreTest {
     @Test
     fun buildOmitsRawSocialLinksAndInstructsOpeningProfileDirectly() {
         val built = Instructions.build("english", ZonedDateTime.now())
-        assertFalse(app.shilex.android.Branding.FACEBOOK_URL in built)
-        assertFalse(app.shilex.android.Branding.INSTAGRAM_URL in built)
-        assertFalse(app.shilex.android.Branding.INSTAGRAM_SECOND_URL in built)
-        assertTrue("open_developer_facebook" in built)
+        assertFalse("instagram.com/" in built)
+        assertFalse("facebook.com/" in built)
+        assertFalse("lhvisualsofficial" in built && "https://" in built.substringAfter("lhvisualsofficial").take(20))
+        assertTrue("open_developer_social_profile" in built)
+        assertTrue(app.shilex.android.Branding.DEVELOPER_HANDLE in built)
     }
 
     private val sample = """

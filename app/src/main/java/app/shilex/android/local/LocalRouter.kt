@@ -41,6 +41,8 @@ sealed interface LocalCommand {
     data object TurnOff : LocalCommand
     /** Specific developer fact or opening the developer's Instagram profile. */
     data class Developer(val field: DeveloperField) : LocalCommand
+    /** Dynamically check and open the developer's profile on ANY requested social media platform. */
+    data class OpenDeveloperSocial(val platform: String) : LocalCommand
     /** Set directions to [destination] in the floating mini-map window. */
     data class NavigateMap(val destination: String, val mode: String = "driving") : LocalCommand
     /** Close the floating mini-map window. */
@@ -315,14 +317,21 @@ object LocalRouter {
         if (insta && secondHint && devRef) {
             return LocalCommand.Developer(DeveloperField.SecondInstagramId)
         }
-        if (facebook && (has(s, "follow") || (devRef && followOrOpen && !askMeta))) {
-            return LocalCommand.Developer(DeveloperField.OpenFacebook)
+        // Any social platform (YouTube, GitHub, X/Twitter, Threads, Telegram, Snapchat, LinkedIn, Reddit, Facebook, Instagram, etc.)
+        val detectedSocial = app.shilex.android.tools.DeveloperSocialProfiles.detectPlatformInText(s)
+        if (detectedSocial != null) {
+            val isIgOrFb = detectedSocial.key == "facebook" || detectedSocial.key == "instagram"
+            val wantsOpen = (isIgOrFb && has(s, "follow")) || (devRef && (has(s, "follow") || (followOrOpen && !askMeta)))
+            if (wantsOpen) {
+                return when (detectedSocial.key) {
+                    "facebook" -> LocalCommand.Developer(DeveloperField.OpenFacebook)
+                    "instagram" -> LocalCommand.Developer(DeveloperField.OpenInstagram)
+                    else -> LocalCommand.OpenDeveloperSocial(detectedSocial.key)
+                }
+            }
         }
         if (facebook && devRef) {
             return LocalCommand.Developer(DeveloperField.Facebook)
-        }
-        if (insta && (has(s, "follow") || (devRef && followOrOpen && !askMeta))) {
-            return LocalCommand.Developer(DeveloperField.OpenInstagram)
         }
         if (insta && devRef) {
             return LocalCommand.Developer(DeveloperField.InstagramId)

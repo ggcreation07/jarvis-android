@@ -200,6 +200,7 @@ internal fun AvatarStylePicker(
             ) {
                 items(characters, key = { it.id }) { spec ->
                     val chosen = spec.id == activeSpec.id
+                    val visualTheme = remember(spec.id) { AvatarConfigRegistry.themeFor(spec) }
                     val tileShape = RoundedCornerShape(14.dp)
                     Column(
                         modifier = Modifier
@@ -207,12 +208,24 @@ internal fun AvatarStylePicker(
                             .heightIn(min = 132.dp)
                             .clip(tileShape)
                             .background(
-                                if (chosen) spec.glowPrimary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
-                                tileShape,
+                                brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                                    colors = if (chosen) {
+                                        listOf(
+                                            visualTheme.glowTop.copy(alpha = 0.24f),
+                                            visualTheme.glowBottom.copy(alpha = 0.14f),
+                                        )
+                                    } else {
+                                        listOf(
+                                            visualTheme.glowTop.copy(alpha = 0.09f),
+                                            MaterialTheme.colorScheme.surface,
+                                        )
+                                    },
+                                ),
+                                shape = tileShape,
                             )
                             .border(
                                 width = if (chosen) 2.dp else 1.dp,
-                                color = if (chosen) spec.glowPrimary else MaterialTheme.colorScheme.outlineVariant,
+                                color = if (chosen) visualTheme.glowTop else MaterialTheme.colorScheme.outlineVariant,
                                 shape = tileShape,
                             )
                             .testTag("anime_char_${spec.id}")

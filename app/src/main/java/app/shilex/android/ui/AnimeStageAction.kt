@@ -121,13 +121,20 @@ internal class DynamicStageChoreographer(
     private var accDrift = initialSeed.phaseB
     private var accGait = initialSeed.phaseC
     private var accLean = initialSeed.phaseD
+    private var accIdle = initialSeed.phaseB * 0.73f + 1.1f
+
+    // Unscripted idle micro-shift beats so the character never stands frozen straight while waiting.
+    private var idleBeatTimer = 2.0f + (initialSeed.blinkBias - 0.85f) * 3.5f
+    private var idleBeatCounter = 0
+    private var idleBeatPulse = 0f
+    private var idleWeightDir = initialSeed.tiltSideBias
+    private var idleEnergyBoost = 0f
 
     private var momentum = 0f
     private var panX = 0f
     private var bgParallaxX = 0f
     private var intensity = 0f
     private var interruptPulse = 0f
-    private var jumpArc = 0f
     private var smoothTravelAmp = 0f
 
     fun step(
@@ -155,7 +162,7 @@ internal class DynamicStageChoreographer(
         if (signal.interruptionSerial != lastInterruptionSerial) {
             if (lastInterruptionSerial >= 0) {
                 interruptPulse = 1.0f
-                momentum *= 0.35f
+                momentum *= 0.45f
             }
             lastInterruptionSerial = signal.interruptionSerial
         }
@@ -171,128 +178,97 @@ internal class DynamicStageChoreographer(
             else -> 0f
         }.coerceIn(0f, 1f)
 
-        val activePitch = when {
-            isSpeaking && signal.hasLiveAudio -> signal.speakingPitch
-            isListening -> signal.listeningPitch
-            else -> 0.5f
-        }
         val activeRate = when {
             isSpeaking && signal.hasLiveAudio -> signal.speakingRate
             isListening -> signal.listeningRate
             else -> 1.0f
         }
         val pulse = if (isSpeaking && !signal.speakingPaused) {
-            max(signal.syllablePulse, voiceLevel * 0.6f)
+            max(signal.syllablePulse, voiceLevel * 0.55f)
         } else {
             0f
         }
 
-        val activeMovementIntent = fullBodyRequested ||
-            (isSpeaking && StageZoomContext.requestsFullBody(signal.userEmotionHintText, signal.spokenEmotionHintText, emotion))
+        // Occasional unscripted grounded micro-shift beat while idle/listening (never looping or rigid!).
+        idleBeatTimer -= dt
+        if (idleBeatTimer <= 0f) {
+            idleBeatCounter++
+            val h = ((idleBeatCounter * 0.61803399f + seed.phaseC) % 1f)
+            val h2 = ((idleBeatCounter * 0.38196601f + seed.phaseD) % 1f)
+            idleBeatTimer = 2.6f + h * 3.8f
+            idleBeatPulse = 1.0f
+            idleWeightDir = if (h2 > 0.5f) 1f else -1f
+            idleEnergyBoost = 0.32f + h2 * 0.34f
+        }
+        idleBeatPulse = (idleBeatPulse - dt * 0.42f).coerceAtLeast(0f)
+        val idleWave = sin(idleBeatPulse * kotlin.math.PI.toFloat()).coerceIn(0f, 1f)
 
         val targetMomentum = when {
             isSpeaking && !signal.speakingPaused -> {
-                val base = if (activeMovementIntent) 0.85f else 0.42f
-                (base + voiceLevel * 0.25f + pulse * 0.12f).coerceIn(0.32f, 1f)
+                (0.46f + voiceLevel * 0.28f + pulse * 0.14f).coerceIn(0.36f, 0.88f)
             }
-            activeMovementIntent -> 0.58f
-            else -> 0f
+            isListening -> (0.20f + voiceLevel * 0.18f + idleWave * 0.16f).coerceIn(0.18f, 0.52f)
+            else -> (0.14f + idleWave * idleEnergyBoost).coerceIn(0.12f, 0.46f)
         }
-        val momRate = if (targetMomentum > momentum) 3.0f else 1.8f
+        val momRate = if (targetMomentum > momentum) 2.8f else 1.6f
         momentum += (targetMomentum - momentum) * (1f - exp(-momRate * dt))
 
-        val motionSuppress = 1f - interruptPulse * 0.7f
+        val motionSuppress = 1f - interruptPulse * 0.55f
         val energyMix = (momentum * motionSuppress).coerceIn(0f, 1f)
 
-        // Pick expressive full-body style during active speech; stay firmly grounded & calm when idle/listening.
-        val motionStyle = when {
-            !isSpeaking && !activeMovementIntent -> StageMotionStyle.Calm
-            !isSpeaking && activeMovementIntent -> StageMotionStyle.Poise
-            energyMix < 0.14f -> StageMotionStyle.Calm
-            emotion == AnimeEmotion.Funny || emotion == AnimeEmotion.Excited ||
-                ((emotion == AnimeEmotion.Happy || emotion == AnimeEmotion.Playful) &&
-                    (voiceLevel > 0.32f || activeRate > 1.12f || activePitch > 0.60f)) ->
-                StageMotionStyle.Groove
-            emotion == AnimeEmotion.Surprised && pulse > 0.45f ->
-                StageMotionStyle.Hop
-            emotion == AnimeEmotion.Thinking ||
-                emotion == AnimeEmotion.Curiosity ||
-                emotion == AnimeEmotion.Confusion ||
-                emotion == AnimeEmotion.Serious ||
-                emotion == AnimeEmotion.Sad ||
-                emotion == AnimeEmotion.Crying ->
-                StageMotionStyle.Poise
-            activeMovementIntent ->
-                StageMotionStyle.Walk
-            else ->
-                StageMotionStyle.Poise
+        // Strictly NO dance / groove / hop / pacing loops during conversation or responses!
+        // Use grounded calm idle micro-behaviors when waiting, and composed Poise while speaking.
+        val motionStyle = if (isSpeaking && energyMix >= 0.14f) {
+            StageMotionStyle.Poise
+        } else {
+            StageMotionStyle.Calm
         }
 
-        val paceBoost = 0.78f + activeRate * 0.42f + voiceLevel * 0.35f
+        val paceBoost = 0.72f + activeRate * 0.28f + voiceLevel * 0.22f
         val gaitRate = when (motionStyle) {
-            StageMotionStyle.Groove -> 5.45f * (0.85f + activeRate * 0.20f)
-            StageMotionStyle.Walk -> 4.35f * (0.85f + activeRate * 0.18f)
-            StageMotionStyle.Hop -> 4.85f
-            StageMotionStyle.Poise -> 1.85f * paceBoost
-            StageMotionStyle.Calm -> 1.15f
+            StageMotionStyle.Poise -> 1.55f * paceBoost
+            else -> 0.88f + idleWave * 0.35f
         }
         val driftRate = when (motionStyle) {
-            StageMotionStyle.Groove -> 1.42f
-            StageMotionStyle.Walk -> 1.05f
-            StageMotionStyle.Hop -> 0.58f
-            StageMotionStyle.Poise -> 0.48f * paceBoost
-            StageMotionStyle.Calm -> 0f
+            StageMotionStyle.Poise -> 0.36f * paceBoost
+            else -> 0.22f
         }
-        accBreath = (accBreath + dt * (1.28f + voiceLevel * 0.28f)) % 628.318f
-        if (driftRate > 0f) {
-            accDrift = (accDrift + dt * driftRate) % 628.318f
-        }
+        accBreath = (accBreath + dt * (1.26f + voiceLevel * 0.22f)) % 628.318f
+        accDrift = (accDrift + dt * driftRate) % 628.318f
         accGait = (accGait + dt * gaitRate) % 628.318f
-        accLean = (accLean + dt * (0.82f + energyMix * 0.65f)) % 628.318f
+        accLean = (accLean + dt * (0.72f + energyMix * 0.40f)) % 628.318f
+        accIdle = (accIdle + dt * (0.53f + 0.17f * sin(accDrift * 0.618f))) % 628.318f
 
-        val swayWave = sin(accDrift) * 0.62f + sin(accDrift * 1.618f + seed.phaseC) * 0.28f + cos(accDrift * 2.732f + seed.phaseB) * 0.10f
+        val swayWave = sin(accDrift) * 0.58f + sin(accDrift * 1.618f + seed.phaseC) * 0.28f + cos(accDrift * 2.732f + seed.phaseB) * 0.14f
 
-        // Zero horizontal drift during Calm / Listening!
-        val targetTravelAmp = when (motionStyle) {
-            StageMotionStyle.Walk -> 0.014f + 0.068f * energyMix
-            StageMotionStyle.Groove -> 0.008f + 0.026f * energyMix
-            StageMotionStyle.Hop -> 0.005f + 0.014f * energyMix
-            StageMotionStyle.Poise -> 0.003f + 0.009f * energyMix
-            StageMotionStyle.Calm -> 0f
+        // Very gentle grounded weight shift only (no bouncing or pacing across the screen).
+        val targetTravelAmp = if (motionStyle == StageMotionStyle.Poise) {
+            0.002f + 0.006f * energyMix
+        } else {
+            0.002f * idleWave
         }
-        val styleBlend = 1f - exp(-3.8f * dt)
+        val styleBlend = 1f - exp(-3.4f * dt)
         smoothTravelAmp += (targetTravelAmp - smoothTravelAmp) * styleBlend
 
-        val rawTargetPanX = when {
-            motionStyle == StageMotionStyle.Calm -> 0f
-            motionStyle == StageMotionStyle.Walk -> directionSign * (sin(accDrift) * 0.72f + swayWave * 0.28f) * smoothTravelAmp
-            else -> directionSign * swayWave * smoothTravelAmp
-        }
-
-        val baseActionIntensity = when {
-            motionStyle == StageMotionStyle.Calm -> 0f
-            !isSpeaking -> (0.28f * energyMix).coerceIn(0f, 0.42f)
-            else -> (0.20f * voiceLevel + 0.80f * energyMix * max(voiceLevel, 0.34f)).coerceIn(0f, 1f)
-        }
-
-        val targetJump = if (motionStyle == StageMotionStyle.Hop) {
-            max(0f, sin(accGait)) * (0.040f + 0.040f * pulse) * energyMix
+        val rawTargetPanX = if (motionStyle == StageMotionStyle.Poise) {
+            directionSign * swayWave * smoothTravelAmp
         } else {
-            0f
+            idleWeightDir * sin(accIdle) * smoothTravelAmp
         }
-        jumpArc += (targetJump - jumpArc) * (1f - exp(-10f * dt))
 
-        val bobY = -jumpArc * 0.32f
-        val shadowScale = ((0.97f + 0.06f * abs(sin(accGait)) * energyMix) * (1f - jumpArc * 2.2f))
-            .coerceIn(0.68f, 1.06f)
+        // Keep Calm non-zero with soft breathing/weight shifts so character stays dynamically alive, never frozen!
+        val baseActionIntensity = if (motionStyle == StageMotionStyle.Poise) {
+            (0.24f * voiceLevel + 0.56f * energyMix * max(voiceLevel, 0.36f)).coerceIn(0.22f, 0.72f)
+        } else {
+            (0.12f + 0.26f * idleWave * (0.5f + 0.5f * abs(sin(accIdle * 1.31f)))).coerceIn(0.10f, 0.38f)
+        }
 
-        val driftBlend = 1f - exp(-5.2f * dt)
+        val shadowScale = (0.985f + 0.025f * abs(sin(accGait)) * energyMix).coerceIn(0.95f, 1.03f)
+
+        val driftBlend = 1f - exp(-4.8f * dt)
         panX += (rawTargetPanX - panX) * driftBlend
-        if (rawTargetPanX == 0f && abs(panX) < 0.0005f) panX = 0f
-        bgParallaxX += (-rawTargetPanX * 0.36f - bgParallaxX) * (1f - exp(-3.4f * dt))
-        if (rawTargetPanX == 0f && abs(bgParallaxX) < 0.0005f) bgParallaxX = 0f
+        bgParallaxX += (-rawTargetPanX * 0.32f - bgParallaxX) * (1f - exp(-3.0f * dt))
         intensity += (baseActionIntensity - intensity) * driftBlend
-        if (baseActionIntensity == 0f && intensity < 0.002f) intensity = 0f
 
         return StageCameraState(
             zoom = StageCameraState.FULL_BODY_ZOOM,
@@ -300,12 +276,12 @@ internal class DynamicStageChoreographer(
             panXNorm = panX,
             bgScale = 1.0f,
             bgParallaxXNorm = bgParallaxX,
-            characterBobYNorm = bobY,
+            characterBobYNorm = 0f,
             characterLeanDeg = 0f,
             actionPhase = accGait,
             actionIntensity = intensity,
             motionStyle = motionStyle,
-            jumpArcNorm = jumpArc,
+            jumpArcNorm = 0f,
             shadowAlpha = StageCameraState.FULL_BODY_SHADOW_ALPHA,
             shadowScale = shadowScale,
         )

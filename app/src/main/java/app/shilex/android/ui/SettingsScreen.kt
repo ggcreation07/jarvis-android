@@ -949,15 +949,29 @@ private fun AboutContent(context: Context, assistantName: String) {
     ) {
         TextButton(
             modifier = Modifier.heightIn(min = 48.dp).testTag("about_instagram_primary"),
-            onClick = { openUrl(Branding.INSTAGRAM_URL) },
-        ) { Text("@${Branding.INSTAGRAM_HANDLE}") }
+            onClick = {
+                app.shilex.android.tools.DeveloperSocialProfiles.openIntent(context, "instagram")?.let {
+                    runCatching { context.startActivity(it) }
+                }
+            },
+        ) { Text("@${Branding.DEVELOPER_HANDLE}") }
         TextButton(
             modifier = Modifier.heightIn(min = 48.dp).testTag("about_instagram_secondary"),
-            onClick = { openUrl(Branding.INSTAGRAM_SECOND_URL) },
+            onClick = {
+                app.shilex.android.tools.DeveloperSocialProfiles.openIntent(
+                    context,
+                    "instagram",
+                    handleOverride = Branding.INSTAGRAM_SECOND_HANDLE,
+                )?.let { runCatching { context.startActivity(it) } }
+            },
         ) { Text("@${Branding.INSTAGRAM_SECOND_HANDLE}") }
         TextButton(
             modifier = Modifier.heightIn(min = 48.dp).testTag("about_facebook_link"),
-            onClick = { openUrl(Branding.FACEBOOK_URL) },
+            onClick = {
+                app.shilex.android.tools.DeveloperSocialProfiles.openIntent(context, "facebook")?.let {
+                    runCatching { context.startActivity(it) }
+                }
+            },
         ) { Text("Facebook") }
     }
 }

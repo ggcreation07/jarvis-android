@@ -172,6 +172,30 @@ class LocalRouterTest {
             "developer kya karta hai",
             "love hacker bio batao",
         )
+        check(
+            LocalCommand.OpenDeveloperSocial("youtube"),
+            "open developer youtube",
+            "developer ka youtube channel kholo",
+        )
+        check(
+            LocalCommand.OpenDeveloperSocial("github"),
+            "open developer github profile",
+            "developer ko github par follow karo",
+        )
+        check(
+            LocalCommand.OpenDeveloperSocial("x"),
+            "open developer twitter profile",
+            "love hacker x profile open karo",
+        )
+        check(
+            LocalCommand.OpenDeveloperSocial("threads"),
+            "open developer threads",
+        )
+        check(
+            LocalCommand.OpenDeveloperSocial("snapchat"),
+            "developer ka snapchat profile dikhao",
+        )
+        assertEquals(null, LocalRouter.match("follow youtube"))
         check(OpenApp("instagram"), "open instagram", "instagram kholo")
     }
 

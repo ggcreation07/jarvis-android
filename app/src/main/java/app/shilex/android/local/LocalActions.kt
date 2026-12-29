@@ -75,6 +75,7 @@ class LocalActions(private val context: Context) {
         is LocalCommand.TapLabel, LocalCommand.Help, LocalCommand.StopListening, LocalCommand.TurnOff,
         -> nav.run(command, heardFrom)
         is LocalCommand.Developer -> developerInfo(command.field)
+        is LocalCommand.OpenDeveloperSocial -> LocalResult("", handOff = true)
         is LocalCommand.NavigateMap -> openGoogleMapsPip(command.destination, command.mode)
         LocalCommand.CloseMap -> closeGoogleMaps()
         is LocalCommand.CallControl -> handleCallControl(command.accept)
@@ -342,7 +343,7 @@ class LocalActions(private val context: Context) {
         DeveloperField.Name -> LocalResult("The developer is ${Branding.SOCIAL_NAME}.")
         DeveloperField.Nickname -> LocalResult("The developer's nickname is ${Branding.DEVELOPER_NICKNAME}.")
         DeveloperField.SocialName -> LocalResult("The developer's social media name is ${Branding.SOCIAL_NAME}.")
-        DeveloperField.InstagramId -> LocalResult("The developer's Instagram is @${Branding.INSTAGRAM_HANDLE}.")
+        DeveloperField.InstagramId -> LocalResult("The developer's Instagram is @${Branding.DEVELOPER_HANDLE}.")
         DeveloperField.OpenInstagram -> {
             val intent = InfoTools.developerInstagramIntent(context)
             if (start(intent)) LocalResult("Opening ${Branding.SOCIAL_NAME} on Instagram.") else LocalResult("", handOff = true)
@@ -353,10 +354,7 @@ class LocalActions(private val context: Context) {
             if (start(intent)) LocalResult("Opening @${Branding.INSTAGRAM_SECOND_HANDLE} on Instagram.") else LocalResult("", handOff = true)
         }
         DeveloperField.Facebook -> LocalResult("Haan, ${Branding.SOCIAL_NAME} Facebook par hain. Boliye to unka Facebook profile open kar doon?")
-        DeveloperField.OpenFacebook -> {
-            val intent = InfoTools.developerFacebookIntent(context)
-            if (start(intent)) LocalResult("Opening ${Branding.SOCIAL_NAME}'s Facebook profile.") else LocalResult("", handOff = true)
-        }
+        DeveloperField.OpenFacebook -> LocalResult("", handOff = true)
         DeveloperField.Editing -> LocalResult("${Branding.SOCIAL_NAME} is ${Branding.DEVELOPER_VIDEO_BIO.replaceFirstChar { it.lowercase() }}")
         DeveloperField.Skills -> LocalResult("${Branding.DEVELOPER_VIDEO_BIO} ${Branding.DEVELOPER_SECURITY_BIO}")
     }

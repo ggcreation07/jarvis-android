@@ -104,91 +104,90 @@ internal object AnimeFullBodyRig {
         val phraseAlt = cos(actionPhase * 0.19f + 0.9f) * 0.5f + 0.5f
         val slowShift = sin(actionPhase * 0.37f) * 0.62f + cos(actionPhase * 0.23f) * 0.38f
 
-        // Gentle, natural human weight shift (ZERO sway in Calm so the body stays firmly grounded!).
+        // Gentle, natural human weight shift (subtle organic balance even in Calm, zero dance bounce!).
         val swayScale = p.swayWidthScale
         val hipSwayX = when (motionStyle) {
-            StageMotionStyle.Groove -> dstW * (0.017f + 0.006f * phraseSlow) * active * sinG * swayScale
-            StageMotionStyle.Walk -> dstW * 0.015f * active * sinG * swayScale
-            StageMotionStyle.Hop -> dstW * 0.010f * active * sinG * swayScale
-            StageMotionStyle.Poise -> dstW * 0.010f * max(active, 0.25f) * slowShift * swayScale
-            StageMotionStyle.Calm -> 0f
+            StageMotionStyle.Groove -> dstW * (0.014f + 0.004f * phraseSlow) * active * sinG * swayScale
+            StageMotionStyle.Walk -> dstW * 0.013f * active * sinG * swayScale
+            StageMotionStyle.Hop -> dstW * 0.008f * active * sinG * swayScale
+            StageMotionStyle.Poise -> dstW * 0.009f * max(active, 0.22f) * slowShift * swayScale
+            StageMotionStyle.Calm -> dstW * 0.0065f * active * slowShift * swayScale
         }
         // Subtle aligned counter-balance (never opposing hard enough to skew chest vs waist!).
-        val torsoCounterX = -hipSwayX * 0.32f
+        val torsoCounterX = -hipSwayX * 0.34f
         val upperBodyTiltOffsetX = when (motionStyle) {
-            StageMotionStyle.Groove -> dstW * 0.007f * active * sin(actionPhase + 0.55f) * swayScale
-            StageMotionStyle.Walk -> dstW * 0.0045f * active * cosG * swayScale
-            StageMotionStyle.Poise -> dstW * 0.004f * max(active, 0.22f) * sin(actionPhase * 0.41f) * swayScale
-            StageMotionStyle.Hop -> dstW * 0.003f * active * sin(actionPhase * 0.35f) * swayScale
-            StageMotionStyle.Calm -> 0f
+            StageMotionStyle.Groove -> dstW * 0.005f * active * sin(actionPhase + 0.55f) * swayScale
+            StageMotionStyle.Walk -> dstW * 0.004f * active * cosG * swayScale
+            StageMotionStyle.Poise -> dstW * 0.004f * max(active, 0.20f) * sin(actionPhase * 0.41f) * swayScale
+            StageMotionStyle.Hop -> dstW * 0.0025f * active * sin(actionPhase * 0.35f) * swayScale
+            StageMotionStyle.Calm -> dstW * 0.0032f * active * sin(actionPhase * 0.33f + 0.4f) * swayScale
         }
 
-        // Smooth grounded knee-flex dip & beat bounce (ZERO bob in Calm!).
-        val doubleBeat = 0.5f + 0.5f * cos(actionPhase * 2f)
+        // Subtle knee-relaxation breath dip (grounded, never bouncing!).
         val kneeFlexDip = when (motionStyle) {
-            StageMotionStyle.Groove -> dstH * (0.012f + 0.005f * phraseSlow) * active * doubleBeat
-            StageMotionStyle.Walk -> dstH * 0.009f * active * abs(sinG)
-            StageMotionStyle.Hop -> dstH * 0.014f * active * max(0f, -sinG)
-            StageMotionStyle.Poise -> dstH * 0.004f * max(active, 0.25f) * (0.5f + 0.5f * cosG)
-            StageMotionStyle.Calm -> 0f
+            StageMotionStyle.Groove -> dstH * (0.008f + 0.003f * phraseSlow) * active * (0.5f + 0.5f * cos(actionPhase * 2f))
+            StageMotionStyle.Walk -> dstH * 0.008f * active * abs(sinG)
+            StageMotionStyle.Hop -> dstH * 0.010f * active * max(0f, -sinG)
+            StageMotionStyle.Poise -> dstH * 0.0028f * max(active, 0.20f) * (0.5f + 0.5f * cosG)
+            StageMotionStyle.Calm -> dstH * 0.0018f * active * (0.5f + 0.5f * sin(actionPhase * 0.42f))
         }
 
-        // Expressive opposing shoulder rolls (ZERO roll in Calm — only soft natural chest breathing!).
+        // Expressive relaxed shoulder breathing & micro-rolls (never stiff/frozen!).
         val shExp = p.shoulderExpressiveness
         val rollMag = when (motionStyle) {
-            StageMotionStyle.Groove -> dstH * (0.010f + 0.005f * phraseAlt) * active * shExp
-            StageMotionStyle.Walk -> dstH * 0.0065f * active * shExp
-            StageMotionStyle.Hop -> dstH * 0.0075f * active * shExp
-            StageMotionStyle.Poise -> dstH * 0.0045f * max(active, 0.25f) * shExp
-            StageMotionStyle.Calm -> 0f
+            StageMotionStyle.Groove -> dstH * (0.007f + 0.003f * phraseAlt) * active * shExp
+            StageMotionStyle.Walk -> dstH * 0.0055f * active * shExp
+            StageMotionStyle.Hop -> dstH * 0.006f * active * shExp
+            StageMotionStyle.Poise -> dstH * 0.0042f * max(active, 0.24f) * shExp
+            StageMotionStyle.Calm -> dstH * 0.0028f * active * shExp
         }
         val shoulderRollLeft = rollMag * sin(actionPhase + 0.45f)
         val shoulderRollRight = -rollMag * sin(actionPhase + 0.45f)
 
-        // Subtle fluid outer-sleeve & hand emphasis confined strictly to outer arm zone (ZERO waving in Calm!).
+        // Subtle natural outer-sleeve & hand relaxation/emphasis (zero dance waving!).
         val armSwingAmp = when (motionStyle) {
-            StageMotionStyle.Groove -> dstW * (0.024f + 0.010f * phraseAlt) * active * shExp
-            StageMotionStyle.Walk -> dstW * 0.022f * active * shExp
-            StageMotionStyle.Hop -> dstW * 0.018f * active * shExp
-            StageMotionStyle.Poise -> dstW * 0.012f * max(active, 0.25f) * shExp
-            StageMotionStyle.Calm -> 0f
+            StageMotionStyle.Groove -> dstW * (0.016f + 0.006f * phraseAlt) * active * shExp
+            StageMotionStyle.Walk -> dstW * 0.018f * active * shExp
+            StageMotionStyle.Hop -> dstW * 0.014f * active * shExp
+            StageMotionStyle.Poise -> dstW * 0.012f * max(active, 0.22f) * shExp
+            StageMotionStyle.Calm -> dstW * 0.0075f * active * shExp
         }
         val armDropSwingAmp = when (motionStyle) {
-            StageMotionStyle.Groove -> dstH * (0.015f + 0.006f * phraseSlow) * active * shExp
-            StageMotionStyle.Walk -> dstH * 0.010f * active * shExp
-            StageMotionStyle.Hop -> dstH * 0.012f * active * shExp
-            StageMotionStyle.Poise -> dstH * 0.0065f * max(active, 0.25f) * shExp
-            StageMotionStyle.Calm -> 0f
+            StageMotionStyle.Groove -> dstH * (0.010f + 0.004f * phraseSlow) * active * shExp
+            StageMotionStyle.Walk -> dstH * 0.009f * active * shExp
+            StageMotionStyle.Hop -> dstH * 0.009f * active * shExp
+            StageMotionStyle.Poise -> dstH * 0.0062f * max(active, 0.22f) * shExp
+            StageMotionStyle.Calm -> dstH * 0.0040f * active * shExp
         }
 
-        // Alternating gentle heel/foot lift while the opposite weight-bearing shoe stays flat on the floor.
+        // Planted weight-bearing shoes in Calm & Poise (no hopping/dancing!).
         val footLiftAmp = when (motionStyle) {
             StageMotionStyle.Walk -> dstH * 0.020f * active
-            StageMotionStyle.Groove -> dstH * (0.010f + 0.005f * phraseSlow) * active
-            StageMotionStyle.Hop -> dstH * jumpArcNorm.coerceIn(0f, 0.14f) * 0.28f
+            StageMotionStyle.Groove -> dstH * (0.008f + 0.004f * phraseSlow) * active
+            StageMotionStyle.Hop -> dstH * jumpArcNorm.coerceIn(0f, 0.14f) * 0.22f
             else -> 0f
         }
 
-        // Expressive natural head tilt & beat follow-through (gentle breathing nod during Calm!).
+        // Expressive natural head tilt & subtle organic glances (alive even in Calm!).
         val grooveHeadTilt = when (motionStyle) {
-            StageMotionStyle.Groove -> 4.2f * active * sin(actionPhase * 0.55f + 0.35f) * p.headTiltScale
-            StageMotionStyle.Walk -> 2.0f * active * sinG * p.headTiltScale
-            StageMotionStyle.Poise -> 2.2f * max(active, 0.25f) * slowShift * p.headTiltScale
-            StageMotionStyle.Calm -> 0f
-            StageMotionStyle.Hop -> 2.8f * active * sin(actionPhase * 0.7f) * p.headTiltScale
+            StageMotionStyle.Groove -> 2.8f * active * sin(actionPhase * 0.55f + 0.35f) * p.headTiltScale
+            StageMotionStyle.Walk -> 1.8f * active * sinG * p.headTiltScale
+            StageMotionStyle.Poise -> 2.0f * max(active, 0.22f) * slowShift * p.headTiltScale
+            StageMotionStyle.Calm -> 1.4f * active * slowShift * p.headTiltScale
+            StageMotionStyle.Hop -> 2.0f * active * sin(actionPhase * 0.7f) * p.headTiltScale
         }
-        val headTiltGain = if (motionStyle == StageMotionStyle.Calm) 0.55f else 0.88f
-        val headTiltDeg = (pose.headTiltDegrees * headTiltGain + grooveHeadTilt).coerceIn(-10.5f, 10.5f)
+        val headTiltGain = if (motionStyle == StageMotionStyle.Calm) 0.78f else 0.88f
+        val headTiltDeg = (pose.headTiltDegrees * headTiltGain + grooveHeadTilt).coerceIn(-9.5f, 9.5f)
         val headRad = Math.toRadians(headTiltDeg.toDouble())
         val cosH = cos(headRad).toFloat()
         val sinH = sin(headRad).toFloat()
-        val headShiftX = pose.headShiftX * (if (motionStyle == StageMotionStyle.Calm) 0.12f else 0.45f) * density
+        val headShiftX = pose.headShiftX * (if (motionStyle == StageMotionStyle.Calm) 0.28f else 0.45f) * density
         // Coupled speaking rhythm: subtle chin/head micro-nod follows mouth opening smoothly.
         val jawMicroNod = mouthOpen.coerceIn(0f, 1f) * dstH * 0.0022f
-        val headNodY = pose.headNodY * (if (motionStyle == StageMotionStyle.Calm) 0.28f else 0.48f) * density + jawMicroNod
+        val headNodY = pose.headNodY * (if (motionStyle == StageMotionStyle.Calm) 0.44f else 0.48f) * density + jawMicroNod
 
         val breathScale = (pose.torsoBreathScale * 0.996f + 0.004f).coerceIn(0.985f, 1.032f)
-        val breathShiftY = pose.torsoShiftY * (if (motionStyle == StageMotionStyle.Calm) 0.32f else 0.48f) * density
+        val breathShiftY = pose.torsoShiftY * (if (motionStyle == StageMotionStyle.Calm) 0.42f else 0.48f) * density
         // Coupled hierarchy: inhaling chest expansion gently lifts shoulders & upper sleeves together.
         val shoulderBreathLift = -((breathScale - 1f).coerceAtLeast(0f)) * dstH * 0.18f
         val jawDropY = mouthOpen.coerceIn(0f, 1f) * dstH * 0.0040f
@@ -423,13 +422,13 @@ internal object AnimeFullBodyRig {
                 // 6. Flowing outer hair sway: delicate gentle settle when Calm, lively follow-through when moving!
                 val wHair = hairWeight(u, v, spec)
                 if (wHair > 0.001f) {
-                    val hairScaleCalm = if (motionStyle == StageMotionStyle.Calm) 0.22f else 1f
+                    val hairScaleCalm = if (motionStyle == StageMotionStyle.Calm) 0.52f else 1f
                     val swayDeg = when {
                         spec.hairLayout == HairLayout.UpperHairTufts -> pose.topHairShiftDp * 1.10f
                         u < 0.5f -> pose.leftHairSwayDeg * 1.25f
                         else -> -pose.rightHairSwayDeg * 1.25f
                     } * hairScaleCalm
-                    val tipAmp = if (motionStyle == StageMotionStyle.Calm) 0.16f else (0.75f + 1.8f * active)
+                    val tipAmp = if (motionStyle == StageMotionStyle.Calm) 0.42f else (0.75f + 1.6f * active)
                     val tipFlow = sin(f.stepPhase * 1.15f - v * 5.2f) * tipAmp * f.hairPhysicsScale
                     val swayPx = (swayDeg * 0.78f + pose.hairLagDeg * 0.42f * hairScaleCalm + tipFlow + f.hipSwayX * 0.14f) * density * 0.48f
                     x += swayPx * wHair

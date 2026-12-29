@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -299,8 +298,7 @@ fun FullScreenAnimeStage(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .imePadding()
-                .padding(top = 56.dp, bottom = 144.dp)
+                .padding(top = 56.dp, bottom = 104.dp)
                 .clipToBounds()
                 .clickable(remember { MutableInteractionSource() }, indication = null) {
                     onAvatarTap()
@@ -446,13 +444,12 @@ fun FullScreenAnimeStage(
             }
         }
 
-        // 4. Bottom live caption card & compact input bar (no preset command chips).
+        // 4. Bottom live caption card (voice-only stage — no keyboard chat bar).
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
                 .widthIn(max = 560.dp)
                 .fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -461,9 +458,9 @@ fun FullScreenAnimeStage(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.54f), RoundedCornerShape(22.dp))
-                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(22.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .background(Color.Black.copy(alpha = 0.50f), RoundedCornerShape(22.dp))
+                    .border(1.dp, visualTheme.glowTop.copy(alpha = 0.28f), RoundedCornerShape(22.dp))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -476,7 +473,7 @@ fun FullScreenAnimeStage(
                     )
                     Text(
                         text = latestLine ?: statusText,
-                        color = if (hasProblem && !active) Warning else Color.White.copy(alpha = 0.85f),
+                        color = if (hasProblem && !active) Warning else Color.White.copy(alpha = 0.88f),
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -496,17 +493,6 @@ fun FullScreenAnimeStage(
                         Icon(Icons.Filled.Close, contentDescription = "Stop")
                     }
                 }
-            }
-
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.54f), RoundedCornerShape(22.dp))
-                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(22.dp))
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TypeField(Modifier.weight(1f))
             }
             Spacer(Modifier.height(2.dp))
         }

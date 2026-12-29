@@ -270,7 +270,7 @@ fun AnimeTalkingAvatar(
     val personality = avatarConfig.personality
     val visualTheme = avatarConfig.visualTheme
 
-    var assets by remember(spec.id, showFullBody) { mutableStateOf<AnimeCutoutAssets?>(null) }
+    var portraitAssets by remember(spec.id, showFullBody) { mutableStateOf<FuturisticPortraitAssets?>(null) }
     var fullBodyAssets by remember(spec.id, showFullBody) { mutableStateOf<FullBodyCutoutAssets?>(null) }
     LaunchedEffect(spec.id, showFullBody) {
         if (showFullBody) {
@@ -282,10 +282,11 @@ fun AnimeTalkingAvatar(
                 )
             }
         } else {
-            assets = withContext(Dispatchers.Default) {
-                AnimeCutoutProcessor.getOrProcess(
+            portraitAssets = withContext(Dispatchers.Default) {
+                AnimeCutoutProcessor.getOrProcessFuturisticPortrait(
                     context = context.applicationContext,
                     spec = spec,
+                    theme = visualTheme,
                 )
             }
         }
@@ -401,7 +402,7 @@ fun AnimeTalkingAvatar(
         }
     }
 
-    val loaded = assets
+    val loadedPortrait = portraitAssets
     val loadedFullBody = fullBodyAssets
     val mouthFrame = remember(phase, mouthOpen, mouthWidth, mouthJawDrop, activeViseme) {
         if (phase != Phase.Speaking || mouthOpen <= 0.04f) {
@@ -565,52 +566,54 @@ fun AnimeTalkingAvatar(
             return@Box
         }
 
-        if (loaded == null) return@Box
+        if (loadedPortrait == null) return@Box
         val meshVerts = remember { FloatArray(AnimeMeshDeformer.FLOAT_ARRAY_SIZE) }
-        val baseImage = if (preserveBottom) loaded.fullBody else loaded.idle
-        val baseAndroidBitmap = remember(baseImage) { baseImage.asAndroidBitmap() }
+        val pAndroidBitmap = remember(loadedPortrait.cutout) { loadedPortrait.cutout.asAndroidBitmap() }
+        val pGlowAndroidBitmap = remember(loadedPortrait.glowAura) { loadedPortrait.glowAura.asAndroidBitmap() }
+        val pSpec = loadedPortrait.portraitSpec
+        val pCrop = loadedPortrait.crop
 
         Canvas(Modifier.fillMaxSize()) {
-            val sidePad = if (preserveBottom) 0f else size.width * 0.04f
+            val sidePad = if (preserveBottom) 0f else size.width * 0.03f
             val drawW = size.width - sidePad * 2f
             val drawH = if (preserveBottom) size.height else size.height * 0.96f
             val topY = if (preserveBottom) 0f else (size.height - drawH) * 0.65f
 
             val neckPivot = Offset(
-                x = sidePad + drawW * spec.neckPivotX,
-                y = topY + drawH * (spec.neckJointY + 0.01f).coerceAtMost(0.75f),
+                x = sidePad + drawW * pSpec.neckPivotX,
+                y = topY + drawH * (pSpec.neckJointY + 0.01f).coerceAtMost(0.75f),
             )
 
-            // Soft ambient radial mist behind compact floating avatar (hidden in scenic full-screen stage).
+            // Soft ambient radial mist behind compact floating avatar.
             if (showAmbientMist) {
                 val rimAlpha = when (phase) {
-                    Phase.Listening -> (0.20f + 0.14f * voice).coerceIn(0f, 0.34f)
-                    Phase.Speaking -> (0.18f + 0.14f * voice).coerceIn(0f, 0.34f)
-                    Phase.Connecting -> 0.22f
-                    Phase.Off -> 0.14f
+                    Phase.Listening -> (0.22f + 0.14f * voice).coerceIn(0f, 0.36f)
+                    Phase.Speaking -> (0.20f + 0.14f * voice).coerceIn(0f, 0.36f)
+                    Phase.Connecting -> 0.24f
+                    Phase.Off -> 0.16f
                 }
                 drawLightweightMist(
-                    primary = primaryColor,
-                    secondary = glowPalette.secondary,
+                    primary = visualTheme.glowTop,
+                    secondary = visualTheme.glowBottom,
                     topY = topY,
                     drawH = drawH,
                     alpha = rimAlpha,
                 )
             }
-            // Subtle luminous rim glow behind portrait hair crown & shoulders.
+            // Futuristic dual-tone rim bloom behind portrait hair crown & shoulders.
             with(AnimeHdAtmosphere) {
                 drawCharacterRimLight(
-                    center = Offset(sidePad + drawW * 0.5f, topY + drawH * 0.36f),
-                    radius = drawW * 0.50f,
-                    primary = primaryColor,
-                    secondary = glowPalette.secondary,
+                    center = Offset(sidePad + drawW * 0.5f, topY + drawH * 0.34f),
+                    radius = drawW * 0.54f,
+                    primary = visualTheme.glowTop,
+                    secondary = visualTheme.glowBottom,
                     clock = clock,
                     voice = voice,
-                    strength = 0.72f,
+                    strength = 0.78f * visualTheme.rimGlowStrength,
                 )
             }
 
-            // 1. Single intact character rendered via continuous C¹ drawBitmapMesh — ZERO neck or shoulder cutouts!
+            // 1. Continuous C¹ single-mesh portrait deformation driven strictly by organic idle/voice rig.
             AnimeMeshDeformer.computeVertices(
                 outVerts = meshVerts,
                 dstLeft = sidePad,
@@ -618,14 +621,34 @@ fun AnimeTalkingAvatar(
                 dstW = drawW,
                 dstH = drawH,
                 density = density,
-                spec = spec,
+                spec = pSpec,
                 pose = pose,
                 stageWalkPhase = stageWalkPhase,
                 stageActionIntensity = stageActionIntensity,
             )
+
+            // Silhouette-hugging dual-tone graded glow halo moving 1:1 with the EXACT portrait mesh!
+            val glowBreath = 0.78f + 0.14f * sin(clock * 1.45f) + (if (avatarConfig.voiceHooks.glowReactsToVoice) voice * 0.26f else 0f)
+            glowPaint.alpha = (glowBreath * visualTheme.rimGlowStrength * 225f).roundToInt().coerceIn(115, 250)
+            val glowScale = 1.032f + voice * 0.014f
+            scale(scaleX = glowScale, scaleY = glowScale, pivot = Offset(sidePad + drawW * 0.5f, topY + drawH * 0.45f)) {
+                drawIntoCanvas { canvas ->
+                    canvas.nativeCanvas.drawBitmapMesh(
+                        pGlowAndroidBitmap,
+                        AnimeMeshDeformer.MESH_COLS,
+                        AnimeMeshDeformer.MESH_ROWS,
+                        meshVerts,
+                        0,
+                        null,
+                        0,
+                        glowPaint,
+                    )
+                }
+            }
+
             drawIntoCanvas { canvas ->
                 canvas.nativeCanvas.drawBitmapMesh(
-                    baseAndroidBitmap,
+                    pAndroidBitmap,
                     AnimeMeshDeformer.MESH_COLS,
                     AnimeMeshDeformer.MESH_ROWS,
                     meshVerts,
@@ -636,50 +659,30 @@ fun AnimeTalkingAvatar(
                 )
             }
 
-            // 2. Pixel-locked eye blink, lip-sync mouth & expressions sharing exact rigid head transform (weight == 1.0f).
+            // 2. Exact rigid-locked futuristic expression & multi-viseme mouth overlay mapped 1:1 to crop coordinates.
+            val virtualDstW = drawW / pCrop.width
+            val virtualDstH = drawH / pCrop.height
+            val virtualDstLeft = sidePad - pCrop.left * virtualDstW
+            val virtualDstTop = topY - pCrop.top * virtualDstH
+
             translate(left = pose.headShiftX * density, top = pose.headNodY * density) {
                 rotate(degrees = pose.headTiltDegrees, pivot = neckPivot) {
-                    val softLid = if (pose.eyeSquint > 0.18f) pose.eyeSquint * 0.34f else 0f
-                    val blinkAlpha = max(((blink - 0.08f) / 0.82f).coerceIn(0f, 1f), softLid)
-                    if (blinkAlpha > 0.02f) {
-                        val er = loaded.blinkEyesRect
-                        drawImage(
-                            image = loaded.blinkEyesFeathered,
-                            dstOffset = IntOffset(
-                                (sidePad + drawW * er.left).roundToInt(),
-                                (topY + drawH * er.top).roundToInt(),
-                            ),
-                            dstSize = IntSize(
-                                (drawW * (er.right - er.left)).roundToInt().coerceAtLeast(1),
-                                (drawH * (er.bottom - er.top)).roundToInt().coerceAtLeast(1),
-                            ),
-                            alpha = blinkAlpha * blinkAlpha * (3f - 2f * blinkAlpha),
+                    with(AnimeFullBodyRig) {
+                        drawFullBodyExpressionOverlay(
+                            spec = spec,
+                            pose = pose,
+                            emotion = emotion,
+                            mouthOpen = mouthFrame.open,
+                            mouthWidth = mouthFrame.widthMod,
+                            blink = blink,
+                            dstLeft = virtualDstLeft,
+                            dstTop = virtualDstTop,
+                            dstW = virtualDstW,
+                            dstH = virtualDstH,
+                            clock = clock,
+                            viseme = mouthFrame.viseme,
                         )
                     }
-
-                    if (mouthFrame.open > 0.04f) {
-                        drawCrispLipSyncMouth(
-                            featheredMouth = loaded.talkMouthFeathered,
-                            left = sidePad,
-                            top = topY,
-                            width = drawW,
-                            height = drawH,
-                            rect = loaded.talkMouthRect,
-                            frame = mouthFrame,
-                        )
-                    }
-
-                    drawRealisticExpressionOverlay(
-                        left = sidePad,
-                        top = topY,
-                        width = drawW,
-                        height = drawH,
-                        spec = spec,
-                        pose = pose,
-                        emotion = emotion,
-                        blink = blink,
-                        clock = clock,
-                    )
                 }
             }
 

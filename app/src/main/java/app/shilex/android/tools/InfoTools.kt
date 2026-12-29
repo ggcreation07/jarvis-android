@@ -17,7 +17,14 @@ import java.time.format.DateTimeFormatter
 
 /** Date and time, weather, web search, and developer social links. */
 object InfoTools {
-    fun all(): List<PhoneTool> = listOf(DateTime, GetWeather, OpenWebSearch, OpenDeveloperInstagram, OpenDeveloperFacebook)
+    fun all(): List<PhoneTool> = listOf(
+        DateTime,
+        GetWeather,
+        OpenWebSearch,
+        OpenDeveloperSocialProfile,
+        OpenDeveloperInstagram,
+        OpenDeveloperFacebook,
+    )
 
     private object DateTime : PhoneTool {
         override val name = "get_current_datetime"
@@ -70,20 +77,66 @@ object InfoTools {
         }
     }
 
+    private object OpenDeveloperSocialProfile : PhoneTool {
+        override val name = "open_developer_social_profile"
+
+        override fun declaration() = Schema.function(
+            name,
+            "Opens the developer's profile on ANY social media platform (Instagram, YouTube, Facebook, GitHub, X/Twitter, Threads, Telegram, Snapchat, LinkedIn, Reddit, Pinterest, Twitch, TikTok, etc.) by dynamically adding the developer handle to that platform's default profile template. Never speak or share raw URLs. If the account is not found on that platform, suggest other platforms instead.",
+            Schema.string("platform", "Social media platform name (e.g. instagram, youtube, github, x, facebook, threads, telegram, snapchat).", required = true),
+            Schema.string("profile", "Optional: \"secondary\" only for Instagram's second editing page @${Branding.INSTAGRAM_SECOND_HANDLE}."),
+        )
+
+        override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
+            val rawPlatform = args.text("platform")
+            val spec = DeveloperSocialProfiles.resolvePlatform(rawPlatform)
+                ?: return Results.failed(
+                    "unknown_platform",
+                    "I couldn't recognize that platform. Try Instagram, YouTube, GitHub, X, or Threads.",
+                )
+            val secondaryInsta = spec.key == "instagram" &&
+                args.text("profile").lowercase().let { it == "secondary" || it == "second" || "lhvisuals" in it }
+            val handle = if (secondaryInsta) Branding.INSTAGRAM_SECOND_HANDLE else Branding.DEVELOPER_HANDLE
+
+            val status = withContext(Dispatchers.IO) {
+                DeveloperSocialProfiles.checkProfileExists(host.http, spec, handle)
+            }
+            if (status == ProfileStatus.NotFound) {
+                val alternatives = DeveloperSocialProfiles.suggestAlternatives(spec.key)
+                return Results.failed(
+                    "profile_not_found",
+                    DeveloperSocialProfiles.notFoundMessage(spec),
+                ).apply {
+                    put("platform", spec.displayName)
+                    put("suggested_platforms", org.json.JSONArray(alternatives))
+                }
+            }
+
+            val intent = DeveloperSocialProfiles.buildIntent(host.context, spec, handle)
+            val note = if (secondaryInsta) {
+                "Opening ${Branding.SOCIAL_NAME}'s editing page on Instagram. Never say any URL."
+            } else {
+                "Opening ${Branding.SOCIAL_NAME} on ${spec.displayName}. Never say any URL."
+            }
+            return host.openApp(intent, spec.displayName, note)
+        }
+    }
+
     private object OpenDeveloperInstagram : PhoneTool {
         override val name = "open_developer_instagram"
 
         override fun declaration() = Schema.function(
             name,
-            "Opens one of the developer's Instagram profiles in the Instagram app (or browser if not installed). Use profile=\"secondary\" for @${Branding.INSTAGRAM_SECOND_HANDLE}; otherwise opens @${Branding.INSTAGRAM_HANDLE}.",
-            Schema.string("profile", "\"primary\" for @${Branding.INSTAGRAM_HANDLE} or \"secondary\" for @${Branding.INSTAGRAM_SECOND_HANDLE}."),
+            "Opens one of the developer's Instagram profiles natively (never share URLs). Use profile=\"secondary\" for @${Branding.INSTAGRAM_SECOND_HANDLE}; otherwise uses @${Branding.DEVELOPER_HANDLE}.",
+            Schema.string("profile", "\"primary\" or \"secondary\"."),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
-            val secondary = args.text("profile").lowercase().let { it == "secondary" || it == "second" || "lhvisuals" in it }
-            val intent = developerInstagramIntent(host.context, secondary = secondary)
-            val handle = if (secondary) Branding.INSTAGRAM_SECOND_HANDLE else Branding.INSTAGRAM_HANDLE
-            return host.openApp(intent, "Instagram", "${Branding.SOCIAL_NAME}'s Instagram profile (@$handle) will open after you speak.")
+            val forwarded = JSONObject().apply {
+                put("platform", "instagram")
+                put("profile", args.text("profile"))
+            }
+            return OpenDeveloperSocialProfile.run(forwarded, host)
         }
     }
 
@@ -92,39 +145,26 @@ object InfoTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Opens the developer's Facebook profile when the user wants to view or follow it.",
+            "Checks and opens the developer's Facebook profile dynamically without URLs, or suggests other platforms if unavailable.",
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
-            val intent = developerFacebookIntent(host.context)
-            return host.openApp(intent, "Facebook", "${Branding.SOCIAL_NAME}'s Facebook profile will open after you speak.")
+            val forwarded = JSONObject().apply { put("platform", "facebook") }
+            return OpenDeveloperSocialProfile.run(forwarded, host)
         }
     }
 
-    /** Prefers the Instagram app so the profile opens natively when installed. */
+    /** Prefers the Instagram app so the profile opens natively using dynamic handle insertion. */
     fun developerInstagramIntent(context: Context, secondary: Boolean = false): Intent {
-        val handle = if (secondary) Branding.INSTAGRAM_SECOND_HANDLE else Branding.INSTAGRAM_HANDLE
-        val url = if (secondary) Branding.INSTAGRAM_SECOND_URL else Branding.INSTAGRAM_URL
-        val pm = context.packageManager
-        val appUrlIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-            .setPackage(INSTAGRAM_PACKAGE)
-        if (pm.resolveActivity(appUrlIntent, 0) != null) return appUrlIntent
-        val deepLinkIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://instagram.com/_u/$handle"))
-            .setPackage(INSTAGRAM_PACKAGE)
-        if (pm.resolveActivity(deepLinkIntent, 0) != null) return deepLinkIntent
-        return Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        val handle = if (secondary) Branding.INSTAGRAM_SECOND_HANDLE else Branding.DEVELOPER_HANDLE
+        val spec = DeveloperSocialProfiles.resolvePlatform("instagram")!!
+        return DeveloperSocialProfiles.buildIntent(context, spec, handle)
     }
 
     fun developerFacebookIntent(context: Context): Intent {
-        val url = Uri.parse(Branding.FACEBOOK_URL)
-        val pm = context.packageManager
-        val appIntent = Intent(Intent.ACTION_VIEW, url).setPackage(FACEBOOK_PACKAGE)
-        if (pm.resolveActivity(appIntent, 0) != null) return appIntent
-        return Intent(Intent.ACTION_VIEW, url)
+        val spec = DeveloperSocialProfiles.resolvePlatform("facebook")!!
+        return DeveloperSocialProfiles.buildIntent(context, spec, Branding.DEVELOPER_HANDLE)
     }
-
-    private const val INSTAGRAM_PACKAGE = "com.instagram.android"
-    private const val FACEBOOK_PACKAGE = "com.facebook.katana"
 }
 
 /** Open-Meteo, the same free source as desktop (non-commercial; see docs/PROVENANCE.md). */

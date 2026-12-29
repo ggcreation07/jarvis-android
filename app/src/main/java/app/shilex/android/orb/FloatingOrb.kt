@@ -271,15 +271,38 @@ object FloatingOrb {
                     if (isAnime) {
                         val lastAssistantReply = state.lines.lastOrNull { !it.fromUser }?.text.orEmpty()
                         val lastUserMessage = state.lines.lastOrNull { it.fromUser }?.text.orEmpty()
-                        app.shilex.android.ui.AnimeTalkingAvatar(
-                            category = assistantCategory,
-                            characterId = avatarCharacterId,
-                            phase = phase,
-                            level = level,
-                            latestReply = lastAssistantReply,
-                            latestUserMessage = lastUserMessage,
-                            modifier = Modifier.fillMaxSize(),
-                        )
+                        val activeSpec = remember(assistantCategory, avatarCharacterId) {
+                            app.shilex.android.ui.AnimeCharacterCatalog.resolve(assistantCategory, avatarCharacterId)
+                        }
+                        val visualTheme = remember(activeSpec.id) {
+                            app.shilex.android.ui.AvatarConfigRegistry.themeFor(activeSpec)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                                        colors = listOf(
+                                            visualTheme.glowTop.copy(alpha = if (isActive) 0.24f else 0.14f),
+                                            visualTheme.glowBottom.copy(alpha = if (isActive) 0.12f else 0.06f),
+                                            Color.Transparent,
+                                        ),
+                                    ),
+                                    shape = androidx.compose.foundation.shape.CircleShape,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            app.shilex.android.ui.AnimeTalkingAvatar(
+                                category = assistantCategory,
+                                characterId = avatarCharacterId,
+                                phase = phase,
+                                level = level,
+                                latestReply = lastAssistantReply,
+                                latestUserMessage = lastUserMessage,
+                                showAmbientMist = false,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
 
                         AnimatedVisibility(
                             visible = animeControlsVisible,
@@ -289,8 +312,8 @@ object FloatingOrb {
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .background(Color.Black.copy(alpha = 0.76f), RoundedCornerShape(999.dp))
-                                    .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(999.dp))
+                                    .background(Color(0xFF0A0F1E).copy(alpha = 0.84f), RoundedCornerShape(999.dp))
+                                    .border(1.dp, visualTheme.glowTop.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -430,7 +453,7 @@ object FloatingOrb {
     }
 
     private const val ACTIVE_ORB_DP = 196
-    private const val ACTIVE_ANIME_DP = 224
+    private const val ACTIVE_ANIME_DP = 240
     private const val IDLE_ORB_DP = 88
     private const val BOTTOM_MARGIN_DP = 32f
 }

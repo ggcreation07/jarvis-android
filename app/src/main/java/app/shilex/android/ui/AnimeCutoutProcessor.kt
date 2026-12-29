@@ -31,6 +31,22 @@ internal data class FullBodyCutoutAssets(
     val glowAura: ImageBitmap,
 )
 
+/** Normalized `[0f, 1f]` square head-to-chest crop inside a `9:16` full-body illustration. */
+internal data class PortraitCropRect(
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float,
+)
+
+/** Futuristic upper-body portrait derived from `fullBodyRes` paired with its silhouette graded glow aura. */
+internal data class FuturisticPortraitAssets(
+    val cutout: ImageBitmap,
+    val glowAura: ImageBitmap,
+    val crop: PortraitCropRect,
+    val portraitSpec: AnimeCharacterSpec,
+)
+
 /**
  * Converts solid chroma-green (#00FF00) anime sprite JPGs into crisp, transparent floating
  * cutouts with smooth edge feathering, green-spill removal, soft bottom chest fade for compact
@@ -44,6 +60,81 @@ internal object AnimeCutoutProcessor {
     private const val MAX_TALL_FULL_BODY_PX = 1376
     private val cache = LruCache<String, AnimeCutoutAssets>(4)
     private val fullBodyCache = LruCache<String, FullBodyCutoutAssets>(3)
+    private val portraitCache = LruCache<String, FuturisticPortraitAssets>(8)
+
+    /** Pure JVM-testable square upper-body crop centering each character's head, hair crown, and shoulders. */
+    internal fun portraitCropRect(spec: AnimeCharacterSpec): PortraitCropRect {
+        val rig = spec.fullBodyRig
+        val cropH = 0.39f
+        val cropW = (cropH * AnimeFullBodyRig.FULL_BODY_HEIGHT_RATIO).coerceAtMost(0.92f)
+        val cx = rig.resolvedMouthX
+        val left = (cx - cropW * 0.5f).coerceIn(0f, 1f - cropW)
+        val top = (rig.eyeY - 0.118f).coerceIn(0.01f, 0.12f).coerceAtMost(1f - cropH)
+        return PortraitCropRect(left = left, top = top, width = cropW, height = cropH)
+    }
+
+    /** Returns a cached futuristic upper-body portrait & silhouette graded glow derived from `fullBodyRes`. */
+    fun getOrProcessFuturisticPortrait(
+        context: Context,
+        spec: AnimeCharacterSpec,
+        theme: AvatarVisualTheme = AvatarConfigRegistry.themeFor(spec),
+    ): FuturisticPortraitAssets {
+        val key = "p_${spec.id}_${theme.glowTop.value}_${theme.glowBottom.value}"
+        portraitCache.get(key)?.let { return it }
+
+        val fullBmp = processChromaCutout(context, spec.fullBodyRes, maxPx = MAX_TALL_FULL_BODY_PX)
+        val crop = portraitCropRect(spec)
+        val sx = (fullBmp.width * crop.left).roundToInt().coerceIn(0, fullBmp.width - 1)
+        val sy = (fullBmp.height * crop.top).roundToInt().coerceIn(0, fullBmp.height - 1)
+        val sw = (fullBmp.width * crop.width).roundToInt().coerceIn(1, fullBmp.width - sx)
+        val sh = (fullBmp.height * crop.height).roundToInt().coerceIn(1, fullBmp.height - sy)
+        val cropped = Bitmap.createBitmap(fullBmp, sx, sy, sw, sh)
+        if (cropped !== fullBmp) fullBmp.recycle()
+
+        val faded = createBottomFadedCutout(cropped, maxPx = MAX_CUTOUT_PX, fadeStartCenter = 0.72f)
+        if (faded !== cropped) cropped.recycle()
+
+        val glowBmp = createGradedSilhouetteGlow(
+            cutout = faded,
+            topColorArgb = colorToArgb(theme.glowTop),
+            bottomColorArgb = colorToArgb(theme.glowBottom),
+            accentColorArgb = colorToArgb(theme.accentAura),
+        )
+
+        val rig = spec.fullBodyRig
+        val pEyeY = ((rig.eyeY - crop.top) / crop.height).coerceIn(0.18f, 0.50f)
+        val pLeftEyeX = ((rig.leftEyeX - crop.left) / crop.width).coerceIn(0.28f, 0.52f)
+        val pRightEyeX = ((rig.rightEyeX - crop.left) / crop.width).coerceIn(0.48f, 0.72f)
+        val pMouthY = ((rig.mouthY - crop.top) / crop.height).coerceIn(pEyeY + 0.06f, 0.62f)
+        val pNeckY = ((rig.neckY - crop.top) / crop.height).coerceIn(pMouthY + 0.04f, 0.72f)
+        val pCx = ((rig.resolvedMouthX - crop.left) / crop.width).coerceIn(0.38f, 0.62f)
+        val portraitSpec = spec.copy(
+            eyeY = pEyeY,
+            leftEyeX = pLeftEyeX,
+            rightEyeX = pRightEyeX,
+            neckJointY = pNeckY,
+            neckPivotX = pCx,
+            eyesOverlay = EyesOverlayRect(
+                left = (pLeftEyeX - 0.09f).coerceAtLeast(0.22f),
+                right = (pRightEyeX + 0.09f).coerceAtMost(0.78f),
+                top = (pEyeY - 0.08f).coerceAtLeast(0.14f),
+                bottom = (pEyeY + 0.08f).coerceAtMost(pMouthY - 0.01f),
+            ),
+            mouthOverlay = MouthOverlayRect(
+                left = (pCx - 0.08f).coerceAtLeast(0.28f),
+                right = (pCx + 0.08f).coerceAtMost(0.72f),
+                top = (pMouthY - 0.04f).coerceAtLeast(pEyeY + 0.02f),
+                bottom = (pMouthY + 0.05f).coerceAtMost(pNeckY),
+            ),
+            hairLayout = if (spec.hairLayout == HairLayout.UpperHairTufts) HairLayout.UpperHairTufts else HairLayout.SymmetricLongHair,
+        )
+        return FuturisticPortraitAssets(
+            cutout = faded.asImageBitmap(),
+            glowAura = glowBmp.asImageBitmap(),
+            crop = crop,
+            portraitSpec = portraitSpec,
+        ).also { portraitCache.put(key, it) }
+    }
 
     fun getOrProcessFullBody(
         context: Context,
@@ -148,12 +239,12 @@ internal object AnimeCutoutProcessor {
      * Center chest fades gently near the bottom while left/right outer edges dissolve higher up
      * in a soft organic curve (never a flat straight horizontal line!).
      */
-    internal fun bottomFadeAlpha(xNorm: Float, yNorm: Float): Float {
+    internal fun bottomFadeAlpha(xNorm: Float, yNorm: Float, fadeStartCenter: Float = 0.62f): Float {
         val distFromCenter = abs(xNorm - 0.5f) * 2f // 0 at center, 1 at outer sides
         val organicWave = sin(xNorm * 9.5f) * 0.022f + cos(xNorm * 5.1f) * 0.018f
-        // Fade begins just slightly below the chest (~0.62 center, ~0.42 outer sides) for ALL characters.
-        val fadeStart = (0.62f - distFromCenter * distFromCenter * 0.20f + organicWave).coerceIn(0.38f, 0.68f)
-        val fadeEnd = (fadeStart + 0.22f).coerceAtMost(0.88f)
+        // Fade begins just below the chest while outer sides dissolve gently in an organic curve.
+        val fadeStart = (fadeStartCenter - distFromCenter * distFromCenter * 0.16f + organicWave).coerceIn(0.38f, 0.80f)
+        val fadeEnd = (fadeStart + 0.22f).coerceAtMost(0.98f)
         if (yNorm <= fadeStart) return 1f
         if (yNorm >= fadeEnd) return 0f
         val t = ((yNorm - fadeStart) / (fadeEnd - fadeStart)).coerceIn(0f, 1f)
@@ -364,6 +455,7 @@ internal object AnimeCutoutProcessor {
     private fun createBottomFadedCutout(
         fullBody: Bitmap,
         maxPx: Int,
+        fadeStartCenter: Float = 0.62f,
     ): Bitmap {
         val ratio = if (fullBody.width > maxPx || fullBody.height > maxPx) {
             maxPx.toFloat() / max(fullBody.width, fullBody.height)
@@ -396,7 +488,7 @@ internal object AnimeCutoutProcessor {
             val rowOffset = y * w
             for (x in 0 until w) {
                 val idx = rowOffset + x
-                val fade = bottomFadeAlpha(x * invW, yNorm)
+                val fade = bottomFadeAlpha(x * invW, yNorm, fadeStartCenter = fadeStartCenter)
                 if (fade <= 0.004f) {
                     sharpPixels[idx] = 0
                 } else if (fade < 1f) {

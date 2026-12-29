@@ -264,16 +264,36 @@ fun HomeScreen(
                 if (isAnime) {
                     val lastAssistantReply = state.lines.lastOrNull { !it.fromUser }?.text.orEmpty()
                     val lastUserMessage = state.lines.lastOrNull { it.fromUser }?.text.orEmpty()
-                    AnimeTalkingAvatar(
-                        category = assistantCategory,
-                        characterId = avatarCharacterId,
-                        phase = now.orb,
-                        level = level,
-                        latestReply = lastAssistantReply,
-                        latestUserMessage = lastUserMessage,
-                        contentDescription = "$assistantName: ${now.title}",
-                        modifier = orbModifier,
-                    )
+                    val spec = remember(assistantCategory, avatarCharacterId) {
+                        AnimeCharacterCatalog.resolve(assistantCategory, avatarCharacterId)
+                    }
+                    val visualTheme = remember(spec.id) {
+                        AvatarConfigRegistry.themeFor(spec)
+                    }
+                    Box(
+                        modifier = orbModifier.background(
+                            brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                                colors = listOf(
+                                    visualTheme.glowTop.copy(alpha = if (now.orb != Phase.Off) 0.22f else 0.14f),
+                                    visualTheme.glowBottom.copy(alpha = 0.08f),
+                                    androidx.compose.ui.graphics.Color.Transparent,
+                                ),
+                            ),
+                            shape = androidx.compose.foundation.shape.CircleShape,
+                        ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AnimeTalkingAvatar(
+                            category = assistantCategory,
+                            characterId = avatarCharacterId,
+                            phase = now.orb,
+                            level = level,
+                            latestReply = lastAssistantReply,
+                            latestUserMessage = lastUserMessage,
+                            contentDescription = "$assistantName: ${now.title}",
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 } else {
                     Orb(
                         phase = now.orb,
