@@ -906,8 +906,8 @@ class AnimeAvatarTest {
             now = java.time.ZonedDateTime.now(),
         )
         assertTrue(
-            "System prompt must explicitly tell voice assistant it has a live 3D articulated anime body and never to refuse movement requests",
-            systemPrompt.contains("NEVER REFUSE") && systemPrompt.contains("3D articulated anime companion"),
+            "System prompt must explicitly tell voice assistant it has a live full-body animated anime body and never to refuse movement requests",
+            systemPrompt.contains("NEVER REFUSE") && systemPrompt.contains("full-body animated anime companion"),
         )
 
         // Returning to idle settles smoothly back to Calm grounded full-body framing (zoom == 1.0).
