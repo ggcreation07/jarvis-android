@@ -25,6 +25,29 @@ data class AcousticMetrics(
     val visemeHint: String = "",
 )
 
+/** Single turn inside the rolling conversation memory shared with the anime decision engine. */
+data class ConversationTurn(
+    val fromUser: Boolean,
+    val text: String,
+    val serial: Int,
+)
+
+/**
+ * Optional real-time AI animation cue emitted silently by Gemini Live (`avatar_express` tool)
+ * when the conversation mood, stance, or gesture focus shifts meaningfully.
+ */
+data class AvatarAiIntent(
+    val mood: String = "",
+    val conversationMode: String = "",
+    val stance: String = "",
+    val gestureL: String = "",
+    val gestureR: String = "",
+    val energy: Float = -1f,
+    val hop: Boolean = false,
+    val serial: Int = 0,
+    val issuedAtMs: Long = 0L,
+)
+
 /**
  * Real-time voice & audio expression state shared between audio pipelines ([Speaker],
  * [app.shilex.android.local.ReplyVoice], [app.shilex.android.assistant.VoiceSession]) and
@@ -65,6 +88,10 @@ data class SpeechSignal(
     val highBandNorm: Float = 0.5f,
     /** Optional real-time phonetic viseme cue (`"AA"`, `"EE"`, `"OH"`, `"OO"`, `"MM"`, or `""`). */
     val visemeHint: String = "",
+    /** Rolling recent conversation history (newest last, capped at 8 turns) for context-aware animation decisions. */
+    val conversationHistory: List<ConversationTurn> = emptyList(),
+    /** Optional live AI animation direction supplied by Gemini Live. */
+    val avatarAiIntent: AvatarAiIntent? = null,
 )
 
 /** Fast allocation-free analyzer converting PCM audio chunks into normalized amplitude, pitch, and syllable onset. */
@@ -295,13 +322,38 @@ object SpeechExpressionBus {
         }
     }
 
+    private const val MAX_HISTORY_TURNS = 8
+    @Volatile private var aiIntentSerial = 0
+    @Volatile private var lastTextSpeakerFromUser: Boolean? = null
+
+    private fun appendTurnHistory(
+        current: List<ConversationTurn>,
+        fromUser: Boolean,
+        piece: String,
+        serial: Int,
+    ): List<ConversationTurn> {
+        val last = current.lastOrNull()
+        val sameTurn = last != null && lastTextSpeakerFromUser == fromUser && last.text.length < 220
+        lastTextSpeakerFromUser = fromUser
+        return if (sameTurn) {
+            val sep = if (last.text.endsWith(" ") || piece.startsWith(" ")) "" else " "
+            val merged = (last.text + sep + piece).takeLast(240).trim()
+            current.dropLast(1) + last.copy(text = merged, serial = serial)
+        } else {
+            val added = current + ConversationTurn(fromUser = fromUser, text = piece.take(240), serial = serial)
+            if (added.size > MAX_HISTORY_TURNS) added.takeLast(MAX_HISTORY_TURNS) else added
+        }
+    }
+
     fun onUserText(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
         _signal.update { cur ->
+            val nextSerial = cur.turnSerial + 1
             cur.copy(
                 userEmotionHintText = clean,
-                turnSerial = cur.turnSerial + 1,
+                turnSerial = nextSerial,
+                conversationHistory = appendTurnHistory(cur.conversationHistory, true, clean, nextSerial),
             )
         }
     }
@@ -309,12 +361,43 @@ object SpeechExpressionBus {
     fun onAssistantText(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
-        _signal.update {
-            it.copy(
+        _signal.update { cur ->
+            val nextSerial = cur.turnSerial + 1
+            cur.copy(
                 spokenEmotionHintText = clean,
-                turnSerial = it.turnSerial + 1,
+                turnSerial = nextSerial,
+                conversationHistory = appendTurnHistory(cur.conversationHistory, false, clean, nextSerial),
             )
         }
+    }
+
+    /** Called silently by Gemini Live's `avatar_express` tool to steer live anime expression & pose. */
+    fun onAvatarIntent(
+        mood: String = "",
+        conversationMode: String = "",
+        stance: String = "",
+        gestureL: String = "",
+        gestureR: String = "",
+        energy: Float = -1f,
+        hop: Boolean = false,
+    ) {
+        val serial = ++aiIntentSerial
+        val intent = AvatarAiIntent(
+            mood = mood.trim(),
+            conversationMode = conversationMode.trim(),
+            stance = stance.trim(),
+            gestureL = gestureL.trim(),
+            gestureR = gestureR.trim(),
+            energy = if (energy in 0f..1f) energy else -1f,
+            hop = hop,
+            serial = serial,
+            issuedAtMs = nowMs(),
+        )
+        _signal.update { it.copy(avatarAiIntent = intent) }
+    }
+
+    fun clearAvatarIntent() {
+        _signal.update { it.copy(avatarAiIntent = null) }
     }
 
     /** Android TextToSpeech synthesis format callback (API 26+). */
@@ -462,6 +545,7 @@ object SpeechExpressionBus {
 
     fun onSessionIdle() {
         ttsMeta.clear()
+        lastTextSpeakerFromUser = null
         _signal.update {
             it.copy(
                 hasLiveAudio = false,
@@ -469,6 +553,7 @@ object SpeechExpressionBus {
                 syllablePulse = 0f,
                 speakingPaused = false,
                 listeningEnvelope = 0f,
+                avatarAiIntent = null,
             )
         }
     }
@@ -482,6 +567,8 @@ object SpeechExpressionBus {
         lastMicChunkAtMs = 0L
         lastMicOnsetAtMs = 0L
         estimatedMicRate = 1.0f
+        aiIntentSerial = 0
+        lastTextSpeakerFromUser = null
         _signal.value = SpeechSignal()
     }
 }

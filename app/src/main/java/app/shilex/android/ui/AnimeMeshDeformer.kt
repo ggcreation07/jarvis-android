@@ -102,24 +102,35 @@ internal object AnimeMeshDeformer {
         mouthWidth: Float = 1f,
         viseme: AnimeViseme = AnimeViseme.Rest,
         emotion: AnimeEmotion = AnimeEmotion.Neutral,
+        bodyLeanX: Float = 0f,
+        bodyLeanY: Float = 0f,
+        shoulderPopL: Float = 0f,
+        shoulderPopR: Float = 0f,
+        bodyTurnYaw: Float = 0f,
     ) {
         val pivotX = dstLeft + dstW * spec.neckPivotX
         val pivotY = dstTop + dstH * (spec.neckJointY + 0.01f).coerceAtMost(0.75f)
         val chestCenterX = dstLeft + dstW * 0.5f
         val chestAnchorY = dstTop + dstH * 0.92f
 
-        val headRad = Math.toRadians(pose.headTiltDegrees.toDouble())
+        val leanX = bodyLeanX.coerceIn(-1f, 1f)
+        val leanY = bodyLeanY.coerceIn(-0.5f, 1f)
+        val popL = shoulderPopL.coerceIn(-1f, 1f)
+        val popR = shoulderPopR.coerceIn(-1f, 1f)
+        val yaw = bodyTurnYaw.coerceIn(-1f, 1f)
+
+        val headRad = Math.toRadians((pose.headTiltDegrees + leanX * 2.2f).toDouble())
         val cosH = cos(headRad).toFloat()
         val sinH = sin(headRad).toFloat()
-        val headShiftX = pose.headShiftX * density
-        val headNodY = pose.headNodY * density
+        val headShiftX = pose.headShiftX * density + leanX * dstW * 0.012f
+        val headNodY = pose.headNodY * density + leanY * dstH * 0.014f
 
-        val shoulderRad = Math.toRadians(pose.shoulderTiltDeg.toDouble())
+        val shoulderRad = Math.toRadians((pose.shoulderTiltDeg + leanX * 1.4f).toDouble())
         val cosS = cos(shoulderRad).toFloat()
         val sinS = sin(shoulderRad).toFloat()
 
-        val breathScale = (pose.torsoBreathScale * pose.upperBodyLeanScale).coerceIn(0.97f, 1.05f)
-        val breathShiftY = pose.torsoShiftY * density
+        val breathScale = (pose.torsoBreathScale * pose.upperBodyLeanScale * (1f + leanY * 0.018f)).coerceIn(0.96f, 1.06f)
+        val breathShiftY = pose.torsoShiftY * density + leanY * dstH * 0.008f
 
         val walkSin = sin(stageWalkPhase)
         val walkCos = cos(stageWalkPhase)
@@ -177,8 +188,10 @@ internal object AnimeMeshDeformer {
                 val u = col.toFloat() / MESH_COLS
                 val baseX = dstLeft + dstW * u
 
-                // 1. Torso breathing & continuous shoulder articulation.
-                var tx = chestCenterX + (baseX - chestCenterX) * (1f + (breathScale - 1f) * wT)
+                // 1. Torso breathing, subtle 3/4 yaw perspective & continuous shoulder articulation.
+                val yawCompress = 1f - abs(yaw) * 0.045f * wT
+                var tx = chestCenterX + (baseX - chestCenterX) * (1f + (breathScale - 1f) * wT) * yawCompress +
+                    yaw * dstW * 0.014f * wT * sBand
                 var ty = chestAnchorY + (baseY - chestAnchorY) * (1f + (breathScale - 1f) * wT) + breathShiftY * wT
 
                 val sdx = tx - chestCenterX
@@ -192,6 +205,7 @@ internal object AnimeMeshDeformer {
                 val leftFac = if (u < 0.44f) smoothstep(((0.44f - u) / 0.34f).coerceIn(0f, 1f)) else 0f
                 val rightFac = if (u > 0.56f) smoothstep(((u - 0.56f) / 0.34f).coerceIn(0f, 1f)) else 0f
                 ty += (pose.leftShoulderShiftY * leftFac + pose.rightShoulderShiftY * rightFac) * sBand * density
+                ty -= (popL * leftFac + popR * rightFac) * sBand * dstH * 0.012f
 
                 if (stageActionIntensity > 0.01f) {
                     val armDepth = smoothstep(((v - (spec.neckJointY + 0.05f)) / 0.35f).coerceIn(0f, 1f))

@@ -83,6 +83,14 @@ internal object AnimeFullBodyRig {
         val bounceEnergy: Float,
         val handLiftL: Float,
         val handLiftR: Float,
+        val armInwardL: Float,
+        val armInwardR: Float,
+        val fingerFlutter: Float,
+        val bodyLeanX: Float,
+        val bodyLeanY: Float,
+        val shoulderPopL: Float,
+        val shoulderPopR: Float,
+        val hopOffsetY: Float,
     )
 
     private fun computeBiomechFrame(
@@ -102,6 +110,13 @@ internal object AnimeFullBodyRig {
         bounceEnergy: Float = 0f,
         handLiftL: Float = 0f,
         handLiftR: Float = 0f,
+        armInwardL: Float = 0f,
+        armInwardR: Float = 0f,
+        fingerFlutter: Float = 0f,
+        bodyLeanX: Float = 0f,
+        bodyLeanY: Float = 0f,
+        shoulderPopL: Float = 0f,
+        shoulderPopR: Float = 0f,
     ): BiomechFrame {
         val rig = spec.fullBodyRig
         val p = AnimePersonalityProfile.forSpec(spec)
@@ -113,6 +128,15 @@ internal object AnimeFullBodyRig {
         val bounce = bounceEnergy.coerceIn(0f, 1f)
         val liftL = handLiftL.coerceIn(-0.25f, 1f)
         val liftR = handLiftR.coerceIn(-0.25f, 1f)
+        // Strict gender lock: males never pull cute hands inward near cheeks!
+        val inL = if (isFemale) armInwardL.coerceIn(-0.35f, 1f) else armInwardL.coerceIn(-0.35f, 0.56f)
+        val inR = if (isFemale) armInwardR.coerceIn(-0.35f, 1f) else armInwardR.coerceIn(-0.35f, 0.56f)
+        val flutter = fingerFlutter.coerceIn(0f, 1f)
+        val leanX = bodyLeanX.coerceIn(-1f, 1f)
+        val leanY = bodyLeanY.coerceIn(-0.5f, 1f)
+        val popL = shoulderPopL.coerceIn(-1f, 1f)
+        val popR = shoulderPopR.coerceIn(-1f, 1f)
+        val hopOffsetY = -jumpArcNorm.coerceIn(0f, 0.12f) * dstH
 
         val centerX = dstLeft + dstW * ((rig.leftEyeX + rig.rightEyeX) * 0.5f)
         val neckPivotY = dstTop + dstH * rig.neckY
@@ -230,8 +254,8 @@ internal object AnimeFullBodyRig {
             StageMotionStyle.Calm -> dstH * (0.004f + 0.002f * bounce) * max(active, 0.18f) * shExp
             else -> dstH * 0.004f * active
         }
-        val shoulderRollLeft = rollMag * sin(actionPhase + 0.45f) - liftL * dstH * 0.0065f
-        val shoulderRollRight = -rollMag * sin(actionPhase + 0.45f) - liftR * dstH * 0.0065f
+        val shoulderRollLeft = rollMag * sin(actionPhase + 0.45f) - liftL * dstH * 0.0065f - popL * dstH * 0.008f
+        val shoulderRollRight = -rollMag * sin(actionPhase + 0.45f) - liftR * dstH * 0.0065f - popR * dstH * 0.008f
 
         // Arm swing amplitudes.
         val armSwingAmp = when (effectiveStyle) {
@@ -358,6 +382,14 @@ internal object AnimeFullBodyRig {
             bounceEnergy = bounce,
             handLiftL = liftL,
             handLiftR = liftR,
+            armInwardL = inL,
+            armInwardR = inR,
+            fingerFlutter = flutter,
+            bodyLeanX = leanX,
+            bodyLeanY = leanY,
+            shoulderPopL = popL,
+            shoulderPopR = popR,
+            hopOffsetY = hopOffsetY,
         )
     }
 
@@ -382,19 +414,28 @@ internal object AnimeFullBodyRig {
         bounceEnergy: Float = 0f,
         handLiftL: Float = 0f,
         handLiftR: Float = 0f,
+        armInwardL: Float = 0f,
+        armInwardR: Float = 0f,
+        fingerFlutter: Float = 0f,
+        bodyLeanX: Float = 0f,
+        bodyLeanY: Float = 0f,
+        shoulderPopL: Float = 0f,
+        shoulderPopR: Float = 0f,
     ): HeadFrameTransform {
         val f = computeBiomechFrame(
             dstLeft, dstTop, dstW, dstH, density, spec, pose, motionStyle, actionPhase,
             actionIntensity, jumpArcNorm, mouthOpen, bodyTurnYaw, bounceEnergy, handLiftL, handLiftR,
+            armInwardL, armInwardR, fingerFlutter, bodyLeanX, bodyLeanY, shoulderPopL, shoulderPopR,
         )
-        val bodyHeadOffsetX = f.torsoCounterX * 0.72f + f.upperBodyTiltOffsetX * 0.95f + f.bowForwardX
-        val bodyHeadOffsetY = f.kneeFlexDip * 0.92f + f.shoulderBreathLift * 0.35f + f.sitDepthPx + f.bowDepthPx
+        val bodyHeadOffsetX = f.torsoCounterX * 0.72f + f.upperBodyTiltOffsetX * 0.95f + f.bowForwardX + f.bodyLeanX * dstW * 0.014f
+        val bodyHeadOffsetY = f.kneeFlexDip * 0.92f + f.shoulderBreathLift * 0.35f + f.sitDepthPx + f.bowDepthPx +
+            f.bodyLeanY * dstH * 0.024f + f.hopOffsetY
         return HeadFrameTransform(
             offsetX = bodyHeadOffsetX + f.headShiftX,
             offsetY = bodyHeadOffsetY + f.headNodY,
             pivotX = f.centerX,
             pivotY = f.neckPivotY,
-            tiltDegrees = f.headTiltDeg,
+            tiltDegrees = (f.headTiltDeg + f.bodyLeanX * 2.2f).coerceIn(-15.5f, 15.5f),
         )
     }
 
@@ -466,18 +507,30 @@ internal object AnimeFullBodyRig {
         bounceEnergy: Float = 0f,
         handLiftL: Float = 0f,
         handLiftR: Float = 0f,
+        armInwardL: Float = 0f,
+        armInwardR: Float = 0f,
+        fingerFlutter: Float = 0f,
+        bodyLeanX: Float = 0f,
+        bodyLeanY: Float = 0f,
+        shoulderPopL: Float = 0f,
+        shoulderPopR: Float = 0f,
     ) {
         val rig = spec.fullBodyRig
         val f = computeBiomechFrame(
             dstLeft, dstTop, dstW, dstH, density, spec, pose, motionStyle, actionPhase,
             actionIntensity, jumpArcNorm, mouthOpen, bodyTurnYaw, bounceEnergy, handLiftL, handLiftR,
+            armInwardL, armInwardR, fingerFlutter, bodyLeanX, bodyLeanY, shoulderPopL, shoulderPopR,
         )
         val style = f.effectiveStyle
         val active = f.active
-        val headBodyX = f.torsoCounterX * 0.72f + f.upperBodyTiltOffsetX * 0.95f + f.bowForwardX
-        val headBodyY = f.kneeFlexDip * 0.92f + f.shoulderBreathLift * 0.35f + f.sitDepthPx + f.bowDepthPx
+        val headBodyX = f.torsoCounterX * 0.72f + f.upperBodyTiltOffsetX * 0.95f + f.bowForwardX + f.bodyLeanX * dstW * 0.014f
+        val headBodyY = f.kneeFlexDip * 0.92f + f.shoulderBreathLift * 0.35f + f.sitDepthPx + f.bowDepthPx +
+            f.bodyLeanY * dstH * 0.024f + f.hopOffsetY
         val headPivotY = f.neckPivotY + headBodyY
         val headPivotX = f.centerX + headBodyX
+        val headRadFull = Math.toRadians((f.headTiltDeg + f.bodyLeanX * 2.2f).coerceIn(-15.5f, 15.5f).toDouble())
+        val cosHFull = cos(headRadFull).toFloat()
+        val sinHFull = sin(headRadFull).toFloat()
 
         // Local real-artwork facial deformation parameters.
         val eyeSpanNorm = abs(rig.rightEyeX - rig.leftEyeX).coerceAtLeast(0.06f)
@@ -568,7 +621,9 @@ internal object AnimeFullBodyRig {
                 var ty = baseY + (f.breathShiftY + f.shoulderBreathLift) * wUpperTorso +
                     f.kneeFlexDip * bodyDropFactor +
                     f.sitDepthPx * sitFactor +
-                    f.bowDepthPx * bowFactor
+                    f.bowDepthPx * bowFactor +
+                    f.bodyLeanY * dstH * 0.024f * wSpineTilt +
+                    f.hopOffsetY
 
                 // Subtle 3/4 depth parallax: near shoulder rises slightly while far shoulder tucks smoothly.
                 if (absYaw > 0.02f && wUpperTorso > 0.01f) {
@@ -583,8 +638,9 @@ internal object AnimeFullBodyRig {
                     tx += spreadSign * dstW * 0.048f * (f.sitDepthPx / (dstH * 0.145f).coerceAtLeast(1f)) * wKneeBend * spreadAmt
                 }
 
-                // 2. Natural weight transfer & waist/hip sway (gender-gated in computeBiomechFrame!).
-                tx += f.hipSwayX * wHip * aboveFeet + f.torsoCounterX * wUpperTorso + f.upperBodyTiltOffsetX * wSpineTilt + f.bowForwardX * bowFactor
+                // 2. Natural weight transfer, playful side lean & waist/hip sway (gender-gated in computeBiomechFrame!).
+                tx += f.hipSwayX * wHip * aboveFeet + f.torsoCounterX * wUpperTorso + f.upperBodyTiltOffsetX * wSpineTilt +
+                    f.bowForwardX * bowFactor + f.bodyLeanX * dstW * 0.014f * wSpineTilt
 
                 // 3. Asymmetric rolling shoulders coupled to breathing & hand gesture lift.
                 val leftOuter = if (u < 0.42f) smoothstep(((0.42f - u) / 0.26f).coerceIn(0f, 1f)) else 0f
@@ -606,19 +662,22 @@ internal object AnimeFullBodyRig {
                     ty -= (armSideOffset * 0.46f + wristLift * 0.54f) * armPendulum * f.armDropSwingAmp * (if (u < 0.5f) 1f else -1f)
                 }
 
-                // Dynamic non-preset forearm & wrist lifts (`handLiftL`, `handLiftR`) like lively conversational gestures!
+                // Dynamic full-body forearm & wrist gestures:
+                // - handLiftL/R raises arms high or lowers smoothly
+                // - armInwardL/R pulls hands inward near cheeks/face/hoodie (+) OR spreads wide open (-)
+                // - fingerFlutter adds delicate wrist/finger cuff micro-articulation
                 if (forearmGestureY > 0.01f && (sleeveLeft > 0f || sleeveRight > 0f)) {
                     val wristArc = smoothstep(((v - 0.38f) / 0.14f).coerceIn(0f, 1f))
-                    val cuffFlick = sin(f.stepPhase * 1.4f + v * 4.5f) * 0.14f
-                    if (sleeveLeft > 0f && abs(f.handLiftL) > 0.02f) {
-                        val liftPx = f.handLiftL * dstH * 0.056f * sleeveLeft * forearmGestureY
+                    val flutterWave = sin(f.stepPhase * 2.15f + v * 6.0f) * (0.012f * f.fingerFlutter)
+                    if (sleeveLeft > 0f && (abs(f.handLiftL) > 0.02f || abs(f.armInwardL) > 0.02f)) {
+                        val liftPx = f.handLiftL * dstH * 0.072f * sleeveLeft * forearmGestureY
                         ty -= liftPx
-                        tx += ((0.022f * f.handLiftL * wristArc) + cuffFlick * max(0f, f.handLiftL) * 0.016f) * dstW * sleeveLeft * forearmGestureY
+                        tx += (f.armInwardL * 0.044f * wristArc + flutterWave * max(0f, f.handLiftL + 0.25f)) * dstW * sleeveLeft * forearmGestureY
                     }
-                    if (sleeveRight > 0f && abs(f.handLiftR) > 0.02f) {
-                        val liftPx = f.handLiftR * dstH * 0.056f * sleeveRight * forearmGestureY
+                    if (sleeveRight > 0f && (abs(f.handLiftR) > 0.02f || abs(f.armInwardR) > 0.02f)) {
+                        val liftPx = f.handLiftR * dstH * 0.072f * sleeveRight * forearmGestureY
                         ty -= liftPx
-                        tx -= ((0.022f * f.handLiftR * wristArc) + cuffFlick * max(0f, f.handLiftR) * 0.016f) * dstW * sleeveRight * forearmGestureY
+                        tx -= (f.armInwardR * 0.044f * wristArc + flutterWave * max(0f, f.handLiftR + 0.25f)) * dstW * sleeveRight * forearmGestureY
                     }
                 }
 
@@ -680,8 +739,8 @@ internal object AnimeFullBodyRig {
                 val headBaseY = baseY + headBodyY
                 val hdx = headBaseX - headPivotX
                 val hdy = headBaseY - headPivotY
-                val hx = hdx * f.cosH - hdy * f.sinH + headPivotX + f.headShiftX
-                val hy = hdx * f.sinH + hdy * f.cosH + headPivotY + f.headNodY
+                val hx = hdx * cosHFull - hdy * sinHFull + headPivotX + f.headShiftX
+                val hy = hdx * sinHFull + hdy * cosHFull + headPivotY + f.headNodY
 
                 var x = tx * wT + hx * wH
                 var y = ty * wT + hy * wH

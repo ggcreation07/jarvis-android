@@ -36,6 +36,7 @@ import app.shilex.android.control.SendIntent
 import app.shilex.android.live.FunctionCall
 import app.shilex.android.live.FunctionResult
 import app.shilex.android.tools.AppTools
+import app.shilex.android.tools.AvatarExpressionTools
 import app.shilex.android.tools.BedTools
 import app.shilex.android.tools.BookingTools
 import app.shilex.android.tools.BugBountyTools
@@ -98,7 +99,7 @@ class ToolRunner(
         CommsTools.all() + ClockTools.all() + ReminderTools.all() + MediaTools.all() + InfoTools.all() +
             // Play build: no tool lets Gemini read or operate the screen (Play's Accessibility policy).
             (if (BuildConfig.AI_SCREEN_CONTROL) ScreenTools.all() + BookingTools.all() else emptyList()) +
-            AppTools.all() + DeviceTools.all() + NotifyTools.all() + CalendarTools.all() + MailTools.all() + MemoryTools.all() + SpeakerTools.all() + MapTools.all() + CameraTools.all() + BugBountyTools.all() + BedTools.all() + JarvisSettingsTools.all()
+            AppTools.all() + DeviceTools.all() + NotifyTools.all() + CalendarTools.all() + MailTools.all() + MemoryTools.all() + SpeakerTools.all() + MapTools.all() + CameraTools.all() + BugBountyTools.all() + BedTools.all() + JarvisSettingsTools.all() + AvatarExpressionTools.all()
         ).associateBy { it.name }
 
     private val duplicates = DuplicateGuard()

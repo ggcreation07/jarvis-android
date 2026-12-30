@@ -144,6 +144,7 @@ fun FullScreenAnimeStage(
     val latestUserText by rememberUpdatedState(latestUserMessage)
     val latestReplyText by rememberUpdatedState(latestAssistantReply)
     val latestCategory by rememberUpdatedState(category)
+    val latestSpec by rememberUpdatedState(spec)
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val choreographer = remember { DynamicStageChoreographer() }
@@ -170,6 +171,7 @@ fun FullScreenAnimeStage(
                     category = latestCategory,
                     userMessage = latestUserText,
                     reply = latestReplyText,
+                    spec = latestSpec,
                 )
             }
         }
@@ -310,6 +312,13 @@ fun FullScreenAnimeStage(
                 stageBounceEnergy = camState.bounceEnergy,
                 stageHandLiftL = camState.handLiftL,
                 stageHandLiftR = camState.handLiftR,
+                stageArmInwardL = camState.armInwardL,
+                stageArmInwardR = camState.armInwardR,
+                stageFingerFlutter = camState.fingerFlutter,
+                stageBodyLeanX = camState.bodyLeanX,
+                stageBodyLeanY = camState.bodyLeanY,
+                stageShoulderPopL = camState.shoulderPopL,
+                stageShoulderPopR = camState.shoulderPopR,
                 contentDescription = "${spec.name}: $statusText",
                 modifier = Modifier
                     .width(targetW)

@@ -262,6 +262,13 @@ fun AnimeTalkingAvatar(
     stageBounceEnergy: Float = 0f,
     stageHandLiftL: Float = 0f,
     stageHandLiftR: Float = 0f,
+    stageArmInwardL: Float = 0f,
+    stageArmInwardR: Float = 0f,
+    stageFingerFlutter: Float = 0f,
+    stageBodyLeanX: Float = 0f,
+    stageBodyLeanY: Float = 0f,
+    stageShoulderPopL: Float = 0f,
+    stageShoulderPopR: Float = 0f,
     contentDescription: String? = null,
 ) {
     val context = LocalContext.current
@@ -301,7 +308,18 @@ fun AnimeTalkingAvatar(
     val envBucket = (effectiveSignal.speakingEnvelope * 5f).toInt()
     val rateBucket = (effectiveSignal.speakingRate * 4f).toInt()
 
-    val emotion = emotionOverride ?: remember(
+    val aiMoodEmotion = remember(effectiveSignal.avatarAiIntent?.mood) {
+        val mood = effectiveSignal.avatarAiIntent?.mood?.trim().orEmpty()
+        if (mood.isEmpty()) {
+            null
+        } else {
+            AnimeEmotion.entries.firstOrNull {
+                it.name.equals(mood, ignoreCase = true) || it.label.equals(mood, ignoreCase = true)
+            }
+        }
+    }
+
+    val emotion = emotionOverride ?: aiMoodEmotion ?: remember(
         latestReply,
         latestUserMessage,
         phase,
@@ -336,9 +354,14 @@ fun AnimeTalkingAvatar(
     val latestCategory by rememberUpdatedState(category)
     val latestSignal by rememberUpdatedState(effectiveSignal)
     val latestPersonality by rememberUpdatedState(personality)
+    val latestSpec by rememberUpdatedState(spec)
+    val latestReplyText by rememberUpdatedState(latestReply)
+    val latestUserText by rememberUpdatedState(latestUserMessage)
+    val latestShowFullBody by rememberUpdatedState(showFullBody)
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val rig = remember { ProceduralAnimeRig() }
+    val portraitDecisionEngine = remember(spec.id) { AnimeDecisionEngine() }
     var clock by remember { mutableFloatStateOf(0f) }
     var voice by remember { mutableFloatStateOf(0f) }
     var mouthOpen by remember { mutableFloatStateOf(0f) }
@@ -346,6 +369,11 @@ fun AnimeTalkingAvatar(
     var mouthJawDrop by remember { mutableFloatStateOf(0f) }
     var activeViseme by remember { mutableStateOf(AnimeViseme.Rest) }
     var blink by remember { mutableFloatStateOf(0f) }
+    var pLeanX by remember { mutableFloatStateOf(0f) }
+    var pLeanY by remember { mutableFloatStateOf(0f) }
+    var pPopL by remember { mutableFloatStateOf(0f) }
+    var pPopR by remember { mutableFloatStateOf(0f) }
+    var pYaw by remember { mutableFloatStateOf(0f) }
     var pose by remember {
         mutableStateOf(
             AnimeMotionEngine.pose(phase, category, emotion, 0f, 0f, 0f),
@@ -353,9 +381,16 @@ fun AnimeTalkingAvatar(
     }
 
     // Smooth frame-synchronized procedural rig & real-time lip-sync loop paused automatically when backgrounded.
-    LaunchedEffect(lifecycleOwner) {
+    LaunchedEffect(lifecycleOwner, portraitDecisionEngine) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var lastNs = 0L
+            var decisionTimer = 0f
+            var decisionStep = 0
+            var lastTurnSerial = -1
+            var lastAiSerial = -1
+            var lastUserKey = ""
+            var lastReplyKey = ""
+            var activeDecision: AnimationDecision? = null
             while (true) {
                 val frameNs = withFrameNanos { it }
                 if (lastNs == 0L) {
@@ -391,6 +426,7 @@ fun AnimeTalkingAvatar(
                 mouthJawDrop += (mouthTarget.jawDropNorm - mouthJawDrop) * (1f - exp(-24f * dt))
                 activeViseme = mouthTarget.viseme
 
+                val curPersonality = latestPersonality
                 pose = rig.step(
                     dtSeconds = dt,
                     phase = curPhase,
@@ -399,9 +435,60 @@ fun AnimeTalkingAvatar(
                     signal = sig,
                     mouthOpen = mouthOpen,
                     fallbackLevel = fallbackV,
-                    personality = latestPersonality,
+                    personality = curPersonality,
                 )
                 blink = rig.currentBlink()
+
+                // Compact portrait surfaces (Home, Assist Dock, Floating Orb, Picker) also run context-driven motion.
+                if (!latestShowFullBody) {
+                    val userKey = latestUserText.trim().lowercase()
+                    val replyKey = latestReplyText.trim().lowercase()
+                    val aiSerial = sig.avatarAiIntent?.serial ?: -1
+                    var forceNow = false
+                    if (sig.turnSerial != lastTurnSerial) {
+                        if (lastTurnSerial >= 0) forceNow = true
+                        lastTurnSerial = sig.turnSerial
+                    }
+                    if (aiSerial != lastAiSerial) {
+                        lastAiSerial = aiSerial
+                        if (aiSerial >= 0) forceNow = true
+                    }
+                    if (userKey != lastUserKey || replyKey != lastReplyKey) {
+                        lastUserKey = userKey
+                        lastReplyKey = replyKey
+                        forceNow = true
+                    }
+                    decisionTimer -= dt
+                    if (forceNow || decisionTimer <= 0f || activeDecision == null) {
+                        decisionStep++
+                        val decision = portraitDecisionEngine.decide(
+                            phase = curPhase,
+                            spec = latestSpec,
+                            emotion = curEmotion,
+                            signal = sig,
+                            userMessage = latestUserText,
+                            reply = latestReplyText,
+                            forceNovelty = forceNow,
+                        )
+                        activeDecision = decision
+                        val rateNow = if (curPhase == Phase.Speaking && sig.hasLiveAudio) sig.speakingRate else 1.0f
+                        decisionTimer = portraitDecisionEngine.nextPhraseIntervalSeconds(
+                            phase = curPhase,
+                            mode = decision.conversationMode,
+                            speechRate = rateNow,
+                            personality = curPersonality,
+                            turnStep = decisionStep,
+                        )
+                    }
+                    val dec = activeDecision
+                    val kLean = 1f - exp(-4.8f * dt)
+                    val kPop = 1f - exp(-6.8f * dt)
+                    pLeanX += ((dec?.bodyLeanX ?: 0f) - pLeanX) * kLean
+                    pLeanY += ((dec?.bodyLeanY ?: 0f) - pLeanY) * kLean
+                    pPopL += ((dec?.shoulderPopL ?: 0f) - pPopL) * kPop
+                    pPopR += ((dec?.shoulderPopR ?: 0f) - pPopR) * kPop
+                    pYaw += ((dec?.bodyTurnYaw ?: 0f) - pYaw) * (1f - exp(-3.6f * dt))
+                }
             }
         }
     }
@@ -491,6 +578,13 @@ fun AnimeTalkingAvatar(
                     bounceEnergy = stageBounceEnergy,
                     handLiftL = stageHandLiftL,
                     handLiftR = stageHandLiftR,
+                    armInwardL = stageArmInwardL,
+                    armInwardR = stageArmInwardR,
+                    fingerFlutter = stageFingerFlutter,
+                    bodyLeanX = stageBodyLeanX,
+                    bodyLeanY = stageBodyLeanY,
+                    shoulderPopL = stageShoulderPopL,
+                    shoulderPopR = stageShoulderPopR,
                 )
 
                 // Silhouette-hugging dual-tone graded glow halo moving 1:1 with the EXACT same mesh vertices!
@@ -543,6 +637,13 @@ fun AnimeTalkingAvatar(
                     bounceEnergy = stageBounceEnergy,
                     handLiftL = stageHandLiftL,
                     handLiftR = stageHandLiftR,
+                    armInwardL = stageArmInwardL,
+                    armInwardR = stageArmInwardR,
+                    fingerFlutter = stageFingerFlutter,
+                    bodyLeanX = stageBodyLeanX,
+                    bodyLeanY = stageBodyLeanY,
+                    shoulderPopL = stageShoulderPopL,
+                    shoulderPopR = stageShoulderPopR,
                 )
                 translate(left = headTx.offsetX, top = headTx.offsetY) {
                     rotate(
@@ -646,6 +747,11 @@ fun AnimeTalkingAvatar(
                 mouthWidth = mouthFrame.widthMod,
                 viseme = mouthFrame.viseme,
                 emotion = emotion,
+                bodyLeanX = pLeanX,
+                bodyLeanY = pLeanY,
+                shoulderPopL = pPopL,
+                shoulderPopR = pPopR,
+                bodyTurnYaw = pYaw,
             )
 
             // Silhouette-hugging dual-tone graded glow halo moving 1:1 with the EXACT portrait mesh!
@@ -686,8 +792,11 @@ fun AnimeTalkingAvatar(
             val virtualDstLeft = sidePad - pCrop.left * virtualDstW
             val virtualDstTop = topY - pCrop.top * virtualDstH
 
-            translate(left = pose.headShiftX * density, top = pose.headNodY * density) {
-                rotate(degrees = pose.headTiltDegrees, pivot = neckPivot) {
+            translate(
+                left = pose.headShiftX * density + pLeanX * drawW * 0.012f,
+                top = pose.headNodY * density + pLeanY * drawH * 0.014f,
+            ) {
+                rotate(degrees = pose.headTiltDegrees + pLeanX * 2.2f, pivot = neckPivot) {
                     with(AnimeFullBodyRig) {
                         drawFullBodyExpressionOverlay(
                             spec = spec,

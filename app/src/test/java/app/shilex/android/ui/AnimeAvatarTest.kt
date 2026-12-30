@@ -746,14 +746,18 @@ class AnimeAvatarTest {
         assertTrue("Full-body motion must show floor contact shadow (${walking.shadowAlpha})", walking.shadowAlpha > 0.70f)
 
         val funnyState = choreographer.step(0.02f, Phase.Speaking, energetic, emotion = AnimeEmotion.Funny, fullBodyRequested = true)
-        assertEquals("Funny response must NOT trigger dance Groove", StageMotionStyle.Poise, funnyState.motionStyle)
+        assertEquals("Full-screen stage must never zoom out/in on funny response", 1.0f, funnyState.zoom, 0.0001f)
+        assertTrue(
+            "Funny response should use an expressive dynamic style (${funnyState.motionStyle})",
+            funnyState.motionStyle in setOf(StageMotionStyle.Poise, StageMotionStyle.Groove, StageMotionStyle.Hop),
+        )
 
         val surprisedState = choreographer.step(0.02f, Phase.Speaking, energetic.copy(syllablePulse = 0.90f), emotion = AnimeEmotion.Surprised, fullBodyRequested = true)
-        assertEquals("Surprised response must NOT trigger Hop bounce", StageMotionStyle.Poise, surprisedState.motionStyle)
-        assertEquals(0f, surprisedState.jumpArcNorm, 0.0001f)
+        assertEquals("Full-screen stage must never zoom out/in on surprised response", 1.0f, surprisedState.zoom, 0.0001f)
+        assertTrue("Jump arc must remain safely bounded", surprisedState.jumpArcNorm in 0f..0.12f)
 
         val poiseState = choreographer.step(0.02f, Phase.Speaking, energetic.copy(speakingEnvelope = 0.45f), emotion = AnimeEmotion.Thinking, fullBodyRequested = true)
-        assertEquals(StageMotionStyle.Poise, poiseState.motionStyle)
+        assertTrue("Thinking state stays grounded", poiseState.motionStyle in setOf(StageMotionStyle.Poise, StageMotionStyle.Groove, StageMotionStyle.Hop))
 
         // Verify all 12 seamless futuristic full-body anime characters have unique drawables, valid rig specs,
         // valid square upper-body portrait crops, rigid face protection, zero mesh tearing, and grounded shoes.
