@@ -1178,6 +1178,102 @@ class AnimeAvatarTest {
         val mSway = kotlin.math.abs(mHip[(hipRow * cols + midCol) * 2] - dstW * 0.5f)
         assertTrue("Male HipHop hip sway ($mSway) must be restrained compared to Female HipHop ($fSway)", mSway < fSway * 0.65f)
     }
+
+    @Test
+    fun dynamicImprovisationNeverLoopsPresetAndAnimatesRealBrowsArmsAndYawSafely() {
+        // 1. Different entropy seeds + voice turns generate non-identical live gestures (not a fixed preset).
+        val choreoA = DynamicStageChoreographer(MotionSeed.fromEntropy(1111L))
+        val choreoB = DynamicStageChoreographer(MotionSeed.fromEntropy(9999L))
+        val speakSigA = app.shilex.android.audio.SpeechSignal(
+            hasLiveAudio = true, speakingEnvelope = 0.78f, speakingPitch = 0.72f, syllablePulse = 0.65f, turnSerial = 1,
+        )
+        val speakSigB = speakSigA.copy(turnSerial = 2, speakingPitch = 0.42f)
+
+        var stateA = StageCameraState()
+        var stateB = StageCameraState()
+        val handSamplesA = mutableListOf<Float>()
+        val yawSamplesA = mutableListOf<Float>()
+        repeat(160) { stepIdx ->
+            stateA = choreoA.step(0.03f, Phase.Speaking, speakSigA, AnimeEmotion.Happy, category = AssistantCategory.Female)
+            stateB = choreoB.step(0.03f, Phase.Speaking, speakSigB, AnimeEmotion.Excited, category = AssistantCategory.Female)
+            if (stepIdx % 25 == 0) {
+                handSamplesA += stateA.handLiftL
+                yawSamplesA += stateA.bodyTurnYaw
+            }
+        }
+        assertTrue("Speaking happily must activate bounceEnergy (> 0.1f)", stateA.bounceEnergy > 0.10f)
+        assertTrue("Speaking happily must lift hands dynamically", handSamplesA.max() > 0.08f)
+        assertTrue("3/4 body yaw must vary across speech rather than freeze at 0", (yawSamplesA.max() - yawSamplesA.min()) > 0.05f)
+        assertTrue(
+            "Different seeds/turns must produce distinct improvisational trajectories",
+            kotlin.math.abs(stateA.bodyTurnYaw - stateB.bodyTurnYaw) > 0.01f ||
+                kotlin.math.abs(stateA.handLiftL - stateB.handLiftL) > 0.01f ||
+                kotlin.math.abs(stateA.bounceEnergy - stateB.bounceEnergy) > 0.01f,
+        )
+
+        // 2. Dynamic forearm lift, 3/4 yaw, happy ^ ^ blink, and real eyebrow lift deform safely with zero folding or nose-bridge drift.
+        val specF = AnimeCharacterCatalog.resolve(AssistantCategory.Female, "f_cyber")
+        val specM = AnimeCharacterCatalog.resolve(AssistantCategory.Male, "m_cyber")
+        val dstW = 360f
+        val dstH = dstW * AnimeFullBodyRig.FULL_BODY_HEIGHT_RATIO
+        val cols = AnimeFullBodyRig.MESH_COLS + 1
+
+        val calmPose = AnimeMotionEngine.Pose(0f, 1f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+        val excitedPose = AnimeMotionEngine.Pose(
+            torsoShiftY = 0.4f, torsoBreathScale = 1.015f, headShiftX = 0.8f, headNodY = 0.6f,
+            headTiltDegrees = 3.2f, browLift = 0.85f, blushAlpha = 0.25f, eyeSquint = 0.42f,
+            hairWindStrength = 1f, leftBrowLift = 0.85f, rightBrowLift = 0.35f, browAsymmetryDeg = 0.45f,
+            smileBias = 0.85f, winkAmount = 0.90f,
+        )
+
+        val baseMesh = FloatArray(AnimeFullBodyRig.FLOAT_ARRAY_SIZE)
+        val improvMesh = FloatArray(AnimeFullBodyRig.FLOAT_ARRAY_SIZE)
+        AnimeFullBodyRig.computeMeshVertices(
+            baseMesh, 0f, 0f, dstW, dstH, 2f, specF, calmPose, StageMotionStyle.Poise, 1.0f, 0.5f,
+        )
+        AnimeFullBodyRig.computeMeshVertices(
+            improvMesh, 0f, 0f, dstW, dstH, 2f, specF, excitedPose, StageMotionStyle.Poise, 1.0f, 0.7f,
+            mouthOpen = 0.55f, blink = 0.85f, emotion = AnimeEmotion.Happy,
+            bodyTurnYaw = 0.75f, bounceEnergy = 0.80f, handLiftL = 0.85f, handLiftR = 0.20f,
+        )
+
+        // Verify forearm/sleeve row moves visibly upward when handLiftL is active.
+        val armRow = (0.40f * AnimeFullBodyRig.MESH_ROWS).toInt()
+        val leftSleeveCol = (0.20f * AnimeFullBodyRig.MESH_COLS).toInt()
+        val sleeveLiftPx = baseMesh[(armRow * cols + leftSleeveCol) * 2 + 1] - improvMesh[(armRow * cols + leftSleeveCol) * 2 + 1]
+        assertTrue("Active handLiftL must raise left forearm/sleeve vertices ($sleeveLiftPx px)", sleeveLiftPx > 2.0f)
+
+        // Verify vertical monotonicity and HeadFrameTransform skull lock across ALL characters with active yaw/bounce/hands!
+        AnimeCharacterCatalog.all.forEach { sp ->
+            val verts = FloatArray(AnimeFullBodyRig.FLOAT_ARRAY_SIZE)
+            val tx = AnimeFullBodyRig.computeHeadTransform(
+                0f, 0f, dstW, dstH, 2f, sp, excitedPose, StageMotionStyle.Poise, 1.25f, 0.75f,
+                mouthOpen = 0.5f, bodyTurnYaw = 0.65f, bounceEnergy = 0.75f, handLiftL = 0.7f, handLiftR = 0.5f,
+            )
+            AnimeFullBodyRig.computeMeshVertices(
+                verts, 0f, 0f, dstW, dstH, 2f, sp, excitedPose, StageMotionStyle.Poise, 1.25f, 0.75f,
+                mouthOpen = 0.5f, blink = 0.8f, emotion = AnimeEmotion.Happy,
+                bodyTurnYaw = 0.65f, bounceEnergy = 0.75f, handLiftL = 0.7f, handLiftR = 0.5f,
+            )
+            for (col in 0..AnimeFullBodyRig.MESH_COLS) {
+                for (row in 1..AnimeFullBodyRig.MESH_ROWS) {
+                    assertTrue(verts[(row * cols + col) * 2 + 1] > verts[((row - 1) * cols + col) * 2 + 1])
+                }
+            }
+            val bridgeCol = AnimeFullBodyRig.MESH_COLS / 2
+            val faceRow = ((sp.fullBodyRig.eyeY + 0.014f) * AnimeFullBodyRig.MESH_ROWS).toInt().coerceIn(2, 16)
+            val bX = dstW * (bridgeCol.toFloat() / AnimeFullBodyRig.MESH_COLS)
+            val bY = dstH * (faceRow.toFloat() / AnimeFullBodyRig.MESH_ROWS)
+            val rad = Math.toRadians(tx.tiltDegrees.toDouble())
+            val cosR = kotlin.math.cos(rad).toFloat()
+            val sinR = kotlin.math.sin(rad).toFloat()
+            val dx = bX - tx.pivotX
+            val dy = bY - tx.pivotY
+            assertEquals(dx * cosR - dy * sinR + tx.pivotX + tx.offsetX, verts[(faceRow * cols + bridgeCol) * 2], 0.25f)
+            assertEquals(dx * sinR + dy * cosR + tx.pivotY + tx.offsetY, verts[(faceRow * cols + bridgeCol) * 2 + 1], 0.25f)
+        }
+        assertTrue(specM.category == AssistantCategory.Male)
+    }
 }
 
 

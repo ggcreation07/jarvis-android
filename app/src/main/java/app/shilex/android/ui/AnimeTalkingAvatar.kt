@@ -258,6 +258,10 @@ fun AnimeTalkingAvatar(
     stageActionIntensity: Float = 0f,
     stageMotionStyle: StageMotionStyle = StageMotionStyle.Calm,
     stageJumpArcNorm: Float = 0f,
+    stageBodyTurnYaw: Float = 0f,
+    stageBounceEnergy: Float = 0f,
+    stageHandLiftL: Float = 0f,
+    stageHandLiftR: Float = 0f,
     contentDescription: String? = null,
 ) {
     val context = LocalContext.current
@@ -483,6 +487,10 @@ fun AnimeTalkingAvatar(
                     mouthWidth = mouthFrame.widthMod,
                     viseme = mouthFrame.viseme,
                     emotion = emotion,
+                    bodyTurnYaw = stageBodyTurnYaw,
+                    bounceEnergy = stageBounceEnergy,
+                    handLiftL = stageHandLiftL,
+                    handLiftR = stageHandLiftR,
                 )
 
                 // Silhouette-hugging dual-tone graded glow halo moving 1:1 with the EXACT same mesh vertices!
@@ -531,6 +539,10 @@ fun AnimeTalkingAvatar(
                     actionIntensity = stageActionIntensity,
                     jumpArcNorm = stageJumpArcNorm,
                     mouthOpen = mouthFrame.open,
+                    bodyTurnYaw = stageBodyTurnYaw,
+                    bounceEnergy = stageBounceEnergy,
+                    handLiftL = stageHandLiftL,
+                    handLiftR = stageHandLiftR,
                 )
                 translate(left = headTx.offsetX, top = headTx.offsetY) {
                     rotate(

@@ -127,8 +127,11 @@ internal object AnimeMeshDeformer {
 
         // Local real-artwork eye & mouth landmarks in portrait UV coordinates.
         val eyeSpan = abs(spec.rightEyeX - spec.leftEyeX).coerceAtLeast(0.10f)
+        val eyeCenterX = (spec.leftEyeX + spec.rightEyeX) * 0.5f
         val eyeHalfX = eyeSpan * 0.44f
         val eyeHalfY = 0.068f
+        val browCenterV = spec.eyeY - 0.052f
+        val browHalfY = 0.042f
         val leftBlink = blink.coerceIn(0f, 1f)
         val rightBlink = max(blink, pose.winkAmount).coerceIn(0f, 1f)
         val mouthXNorm = (spec.mouthOverlay.left + spec.mouthOverlay.right) * 0.5f
@@ -154,10 +157,11 @@ internal object AnimeMeshDeformer {
         }
         val smileCornerNorm = when {
             emotion == AnimeEmotion.Sad || emotion == AnimeEmotion.Crying -> -0.32f
-            emotion == AnimeEmotion.Happy || emotion == AnimeEmotion.Excited || emotion == AnimeEmotion.Funny -> 0.50f
-            emotion == AnimeEmotion.Playful -> 0.35f
+            emotion == AnimeEmotion.Happy || emotion == AnimeEmotion.Excited || emotion == AnimeEmotion.Funny -> 0.54f
+            emotion == AnimeEmotion.Playful -> 0.38f
             else -> pose.smileBias.coerceIn(-0.4f, 0.6f) * 0.42f
         }
+        val happyArchFactor = (max(0f, smileCornerNorm) * 1.1f + pose.eyeSquint * 0.75f).coerceIn(0f, 1f)
 
         val cols = MESH_COLS + 1
         var idx = 0
@@ -206,25 +210,53 @@ internal object AnimeMeshDeformer {
                 var x = tx + (hx - tx) * wH
                 var y = ty + (hy - ty) * wH
 
-                // 3. Direct REAL painted eye blink/gaze & REAL painted mouth lip-sync/smile on portrait mesh!
+                // 3. Direct REAL painted eye blink/happy-arch/gaze, real eyebrows & REAL painted mouth lip-sync/smile!
                 if (wH > 0.92f) {
+                    val bridgeClearance = smoothstep(((abs(u - eyeCenterX) - 0.012f) / 0.032f).coerceIn(0f, 1f))
                     val dlx = (u - spec.leftEyeX) / eyeHalfX
                     val drx = (u - spec.rightEyeX) / eyeHalfX
                     val dyEye = (v - spec.eyeY) / eyeHalfY
-                    if (abs(dyEye) < 1.35f) {
-                        val lBell = exp(-(dlx * dlx + dyEye * dyEye) * 1.45f)
-                        val rBell = exp(-(drx * drx + dyEye * dyEye) * 1.45f)
+                    if (bridgeClearance > 0.001f && abs(dyEye) < 1.35f) {
+                        val lBell = exp(-(dlx * dlx + dyEye * dyEye) * 1.45f) * bridgeClearance
+                        val rBell = exp(-(drx * drx + dyEye * dyEye) * 1.45f) * bridgeClearance
                         val eyePinchY = (spec.eyeY - v) * dstH
                         if (leftBlink > 0.02f && abs(dlx) < 1.35f) {
-                            y += eyePinchY * leftBlink * 0.68f * lBell
+                            y += eyePinchY * leftBlink * 0.72f * lBell
+                            if (happyArchFactor > 0.08f) {
+                                val archProfile = (1f - 1.45f * dlx * dlx).coerceIn(-0.4f, 1f)
+                                y -= archProfile * dstH * 0.0055f * leftBlink * happyArchFactor * lBell
+                            }
                         }
                         if (rightBlink > 0.02f && abs(drx) < 1.35f) {
-                            y += eyePinchY * rightBlink * 0.68f * rBell
+                            y += eyePinchY * rightBlink * 0.72f * rBell
+                            if (happyArchFactor > 0.08f || pose.winkAmount > 0.25f) {
+                                val archProfile = (1f - 1.45f * drx * drx).coerceIn(-0.4f, 1f)
+                                val archAmp = max(happyArchFactor, pose.winkAmount * 0.85f)
+                                y -= archProfile * dstH * 0.0055f * rightBlink * archAmp * rBell
+                            }
+                        }
+                        if (pose.eyeSquint > 0.05f && v > spec.eyeY) {
+                            y -= pose.eyeSquint * dstH * 0.0055f * max(lBell, rBell)
                         }
                         val gazeBell = max(lBell, rBell)
                         if (gazeBell > 0.04f) {
-                            x += pose.eyeGazeX * dstW * 0.008f * gazeBell
-                            y += pose.eyeGazeY * dstH * 0.005f * gazeBell
+                            x += pose.eyeGazeX * dstW * 0.0085f * gazeBell
+                            y += pose.eyeGazeY * dstH * 0.0052f * gazeBell
+                        }
+                    }
+
+                    // REAL painted eyebrow articulation
+                    val dyBrow = (v - browCenterV) / browHalfY
+                    if (bridgeClearance > 0.001f && abs(dyBrow) < 1.35f) {
+                        if (abs(pose.leftBrowLift) > 0.04f && abs(dlx) < 1.25f) {
+                            val lBrowBell = exp(-(dlx * dlx + dyBrow * dyBrow) * 1.55f) * bridgeClearance
+                            val innerTilt = (u - spec.leftEyeX) / eyeHalfX * pose.browAsymmetryDeg * 0.22f
+                            y -= (pose.leftBrowLift + innerTilt) * dstH * 0.011f * lBrowBell
+                        }
+                        if (abs(pose.rightBrowLift) > 0.04f && abs(drx) < 1.25f) {
+                            val rBrowBell = exp(-(drx * drx + dyBrow * dyBrow) * 1.55f) * bridgeClearance
+                            val innerTilt = -(u - spec.rightEyeX) / eyeHalfX * pose.browAsymmetryDeg * 0.22f
+                            y -= (pose.rightBrowLift + innerTilt) * dstH * 0.011f * rBrowBell
                         }
                     }
 
@@ -243,7 +275,7 @@ internal object AnimeMeshDeformer {
                         }
                         if (abs(smileCornerNorm) > 0.05f) {
                             val cornerWeight = smoothstep((abs(dmx) / 0.95f).coerceIn(0f, 1f)) * mBell
-                            y -= smileCornerNorm * dstH * 0.009f * cornerWeight
+                            y -= smileCornerNorm * dstH * 0.0095f * cornerWeight
                         }
                     }
                 }

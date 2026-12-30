@@ -306,6 +306,10 @@ fun FullScreenAnimeStage(
                 stageActionIntensity = camState.actionIntensity,
                 stageMotionStyle = camState.motionStyle,
                 stageJumpArcNorm = camState.jumpArcNorm,
+                stageBodyTurnYaw = camState.bodyTurnYaw,
+                stageBounceEnergy = camState.bounceEnergy,
+                stageHandLiftL = camState.handLiftL,
+                stageHandLiftR = camState.handLiftR,
                 contentDescription = "${spec.name}: $statusText",
                 modifier = Modifier
                     .width(targetW)

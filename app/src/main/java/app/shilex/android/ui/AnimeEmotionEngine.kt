@@ -713,23 +713,33 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
         accHair = (accHair + dt * hairRate) % 628.318f
         accGaze = (accGaze + dt * gazeRate) % 628.318f
 
-        // Unscripted dynamic micro-behaviors while idle or listening (glances, soft tilts, shoulder shift, double-blinks).
+        // Unscripted dynamic micro-behaviors while idle or listening (glances, soft tilts, shoulder shift, double-blinks, winks).
         idleGestureTimer -= dt
         if (idleGestureTimer <= 0f) {
             blinkCounter++
             val h = ((blinkCounter * 0.61803399f + seed.phaseC) % 1f)
             val h2 = ((blinkCounter * 0.38196601f + seed.phaseB) % 1f)
-            idleGestureTimer = 2.1f + h * 2.9f
+            idleGestureTimer = if (wSpeaking > 0.4f) 1.35f + h * 1.85f else 2.0f + h * 2.8f
             idleGesturePhase = 1.0f
             activeIdleGlance = (h - 0.5f) * 2.0f
-            if (h2 > 0.68f && wSpeaking < 0.1f) {
+            if (h2 > 0.64f && wSpeaking < 0.1f) {
                 doubleBlinkQueued = true
             }
-            if (h > 0.78f && emotion == AnimeEmotion.Playful) {
+            val cheerWink = emotion == AnimeEmotion.Playful ||
+                emotion == AnimeEmotion.Happy ||
+                emotion == AnimeEmotion.Excited ||
+                emotion == AnimeEmotion.Funny
+            val winkThreshold = when {
+                emotion == AnimeEmotion.Playful -> 0.52f
+                cheerWink && category == AssistantCategory.Female -> 0.68f
+                cheerWink -> 0.84f
+                else -> 0.94f
+            }
+            if (h > winkThreshold && emotion != AnimeEmotion.Sad && emotion != AnimeEmotion.Crying && emotion != AnimeEmotion.Serious) {
                 winkValue = 1.0f
             }
         }
-        idleGesturePhase = (idleGesturePhase - dt * 0.50f).coerceAtLeast(0f)
+        idleGesturePhase = (idleGesturePhase - dt * (if (wSpeaking > 0.4f) 0.72f else 0.52f)).coerceAtLeast(0f)
         val idleArc = sin(idleGesturePhase * PI.toFloat()).coerceIn(0f, 1f)
 
         val breathe = sin(accBreath)
@@ -744,215 +754,216 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
         val shScale = personality.shoulderExpressiveness
         val speakMix = wSpeaking
         val idleMix = wIdle + wListening * 0.4f
-        var targetTilt = ((aperiodicSway * (1.25f + 1.05f * speakMix)) +
-            idleArc * activeIdleGlance * (2.6f * idleMix + 1.4f * speakMix)) * tiltScale
-        var targetNod = (breathe * (0.72f + 0.50f * speakMix) +
-            idleArc * (0.85f * abs(activeIdleGlance) - 0.25f) * idleMix) * nodScale
-        var targetShiftX = aperiodicSway * (0.28f * idleMix + 0.34f * speakMix) * personality.swayWidthScale
-        var targetLeftSh = (sin(accBreath + 0.32f) * (0.48f + 0.36f * speakMix) +
-            idleArc * activeIdleGlance * 0.38f * idleMix) * shScale
-        var targetRightSh = (sin(accBreath - 0.32f) * (0.48f + 0.36f * speakMix) -
-            idleArc * activeIdleGlance * 0.34f * idleMix) * shScale
-        var targetShoulderTilt = (aperiodicSway * (0.26f * idleMix + 0.34f * speakMix) +
-            idleArc * activeIdleGlance * 0.24f * idleMix) * shScale
-        var targetGazeX = (sin(accGaze + seed.phaseD) * 0.34f + seed.gazeSideBias * 0.42f +
-            idleArc * activeIdleGlance * 0.62f) * personality.eyeTrackScale
-        var targetGazeY = (cos(accGaze * 1.38f + seed.phaseB) * 0.20f +
-            idleArc * sin(accSway * 1.9f) * 0.16f * idleMix) * personality.eyeTrackScale
-        var targetLeftBrow = idleArc * max(0f, activeIdleGlance) * 0.18f * idleMix
-        var targetRightBrow = idleArc * max(0f, -activeIdleGlance) * 0.16f * idleMix
+        var targetTilt = ((aperiodicSway * (1.55f + 1.35f * speakMix)) +
+            idleArc * activeIdleGlance * (3.1f * idleMix + 1.9f * speakMix)) * tiltScale
+        var targetNod = (breathe * (0.85f + 0.60f * speakMix) +
+            idleArc * (0.95f * abs(activeIdleGlance) - 0.25f) * idleMix) * nodScale
+        var targetShiftX = aperiodicSway * (0.32f * idleMix + 0.40f * speakMix) * personality.swayWidthScale
+        var targetLeftSh = (sin(accBreath + 0.32f) * (0.55f + 0.42f * speakMix) +
+            idleArc * activeIdleGlance * 0.44f * idleMix) * shScale
+        var targetRightSh = (sin(accBreath - 0.32f) * (0.55f + 0.42f * speakMix) -
+            idleArc * activeIdleGlance * 0.40f * idleMix) * shScale
+        var targetShoulderTilt = (aperiodicSway * (0.32f * idleMix + 0.42f * speakMix) +
+            idleArc * activeIdleGlance * 0.30f * idleMix) * shScale
+        var targetGazeX = (sin(accGaze + seed.phaseD) * 0.38f + seed.gazeSideBias * 0.45f +
+            idleArc * activeIdleGlance * 0.66f) * personality.eyeTrackScale
+        var targetGazeY = (cos(accGaze * 1.38f + seed.phaseB) * 0.24f +
+            idleArc * sin(accSway * 1.9f) * 0.18f * idleMix) * personality.eyeTrackScale
+        var targetLeftBrow = idleArc * max(0f, activeIdleGlance) * 0.26f * idleMix
+        var targetRightBrow = idleArc * max(0f, -activeIdleGlance) * 0.24f * idleMix
         var browAsym = 0f
         var blushAlpha = if (category == AssistantCategory.Female) 0.06f else 0.02f
         var eyeSquint = 0f
-        var targetSmile = personality.smileBias + idleArc * 0.10f * idleMix
+        var targetSmile = personality.smileBias + idleArc * 0.16f * idleMix
         var targetWink = 0f
 
         if (wListening > 0.005f) {
-            val sideMag = if (category == AssistantCategory.Female) 3.1f else 2.1f
-            targetTilt += wListening * (turnBiasX * sideMag + aperiodicGesture * (0.6f + 0.9f * activeVoice))
+            val sideMag = if (category == AssistantCategory.Female) 3.4f else 2.2f
+            targetTilt += wListening * (turnBiasX * sideMag + aperiodicGesture * (0.75f + 1.0f * activeVoice))
             val listenerNod = if (activeVoice > 0.12f) {
-                (sin(accGesture * 1.65f) * 0.5f + 0.5f) * (1.1f + 2.4f * activeVoice)
+                (sin(accGesture * 1.65f) * 0.5f + 0.5f) * (1.2f + 2.6f * activeVoice)
             } else {
-                0.5f + aperiodicSway * 0.55f
+                0.55f + aperiodicSway * 0.65f
             }
-            targetNod += wListening * (listenerNod - pitchLiftBias * 0.45f)
-            targetLeftSh += wListening * (-0.28f * activeVoice - 0.18f * pitchLiftBias)
-            targetRightSh += wListening * (0.18f * activeVoice - 0.18f * pitchLiftBias)
-            targetShoulderTilt += wListening * turnBiasX * 0.16f
-            val listenBrow = 0.28f + activeVoice * 0.35f + max(0f, pitchLiftBias) * 0.18f
+            targetNod += wListening * (listenerNod - pitchLiftBias * 0.48f)
+            targetLeftSh += wListening * (-0.32f * activeVoice - 0.20f * pitchLiftBias)
+            targetRightSh += wListening * (0.20f * activeVoice - 0.20f * pitchLiftBias)
+            targetShoulderTilt += wListening * turnBiasX * 0.20f
+            val listenBrow = 0.34f + activeVoice * 0.40f + max(0f, pitchLiftBias) * 0.22f
             targetLeftBrow += wListening * listenBrow
             targetRightBrow += wListening * listenBrow
             targetGazeX *= (1f - 0.65f * wListening) // attentive forward eye lock when user speaks
-            targetGazeY = targetGazeY * (1f - wListening) + wListening * (-0.05f - pitchLiftBias * 0.12f)
+            targetGazeY = targetGazeY * (1f - wListening) + wListening * (-0.06f - pitchLiftBias * 0.14f)
             blushAlpha += 0.06f * wListening
         }
         if (wSpeaking > 0.005f && signal.speakingPaused) {
             // Mid-sentence pause beat: mouth rests closed while head holds subtle thoughtful inflection.
-            targetTilt += wSpeaking * (turnBiasX * 2.2f + aperiodicSway * 0.8f)
-            targetNod += wSpeaking * -0.6f
-            targetGazeX += wSpeaking * turnBiasX * 0.24f
-            targetGazeY -= wSpeaking * 0.14f
-            targetLeftBrow += wSpeaking * 0.18f
-            targetRightBrow += wSpeaking * 0.30f
-            browAsym += wSpeaking * turnBiasX * 0.16f
+            targetTilt += wSpeaking * (turnBiasX * 2.6f + aperiodicSway * 0.9f)
+            targetNod += wSpeaking * -0.7f
+            targetGazeX += wSpeaking * turnBiasX * 0.28f
+            targetGazeY -= wSpeaking * 0.16f
+            targetLeftBrow += wSpeaking * 0.22f
+            targetRightBrow += wSpeaking * 0.38f
+            browAsym += wSpeaking * turnBiasX * 0.20f
         } else if (wSpeaking > 0.005f) {
             val syllAccent = max(signal.syllablePulse, mouthOpen)
-            val energyNod = (0.7f + 1.5f * activeVoice + 0.7f * syllAccent) *
-                (if (category == AssistantCategory.Female) 1.0f else 0.78f)
-            targetNod += wSpeaking * (aperiodicGesture * energyNod - pitchLiftBias * 0.75f)
-            targetTilt += wSpeaking * (aperiodicSway * (1.25f + 1.45f * activeVoice) + turnBiasX * pitchLiftBias * 0.8f)
-            targetShiftX += wSpeaking * sin(accSway * 1.15f) * (0.30f + 0.45f * activeVoice)
-            targetLeftSh += wSpeaking * (sin(accGesture + 0.4f) * (0.40f + 0.55f * activeVoice) - pitchLiftBias * 0.40f)
-            targetRightSh += wSpeaking * (sin(accGesture + 1.3f) * (0.40f + 0.55f * activeVoice) - pitchLiftBias * 0.40f)
-            targetShoulderTilt += wSpeaking * sin(accSway * 1.4f) * (0.28f + 0.32f * activeVoice)
-            val speakBrow = 0.10f + mouthOpen * 0.26f + max(0f, pitchLiftBias) * 0.20f
+            val energyNod = (0.85f + 1.65f * activeVoice + 0.85f * syllAccent) *
+                (if (category == AssistantCategory.Female) 1.08f else 0.84f)
+            targetNod += wSpeaking * (aperiodicGesture * energyNod - pitchLiftBias * 0.85f)
+            targetTilt += wSpeaking * (aperiodicSway * (1.55f + 1.75f * activeVoice) + turnBiasX * pitchLiftBias * 0.95f)
+            targetShiftX += wSpeaking * sin(accSway * 1.15f) * (0.35f + 0.52f * activeVoice)
+            targetLeftSh += wSpeaking * (sin(accGesture + 0.4f) * (0.48f + 0.62f * activeVoice) - pitchLiftBias * 0.44f)
+            targetRightSh += wSpeaking * (sin(accGesture + 1.3f) * (0.48f + 0.62f * activeVoice) - pitchLiftBias * 0.44f)
+            targetShoulderTilt += wSpeaking * sin(accSway * 1.4f) * (0.34f + 0.38f * activeVoice)
+            val speakBrow = 0.16f + mouthOpen * 0.34f + max(0f, pitchLiftBias) * 0.26f + syllAccent * 0.18f
             targetLeftBrow += wSpeaking * speakBrow
             targetRightBrow += wSpeaking * speakBrow
-            targetGazeX += wSpeaking * sin(accGaze * 1.45f) * 0.18f
-            targetGazeY -= wSpeaking * pitchLiftBias * 0.14f
+            targetGazeX += wSpeaking * sin(accGaze * 1.45f) * 0.22f
+            targetGazeY -= wSpeaking * pitchLiftBias * 0.16f
+            eyeSquint += wSpeaking * (0.12f * activeVoice + 0.10f * max(0f, targetSmile))
         }
         if (wThinking > 0.005f) {
-            targetTilt += wThinking * turnBiasX * 3.0f
-            targetNod += wThinking * -0.7f
-            targetGazeX = targetGazeX * (1f - wThinking) + wThinking * turnBiasX * 0.38f
-            targetGazeY = targetGazeY * (1f - wThinking) + wThinking * -0.35f
+            targetTilt += wThinking * turnBiasX * 3.4f
+            targetNod += wThinking * -0.75f
+            targetGazeX = targetGazeX * (1f - wThinking) + wThinking * turnBiasX * 0.42f
+            targetGazeY = targetGazeY * (1f - wThinking) + wThinking * -0.38f
         }
         // Subtle natural eye stabilization: eyes gently counter-track when head tilts so eye contact feels human.
         targetGazeX -= (targetTilt * 0.015f).coerceIn(-0.18f, 0.18f)
 
         when (emotion) {
             AnimeEmotion.Funny -> {
-                targetNod += -abs(sin(accGesture * 2.1f)) * 2.1f
-                targetTilt += sin(accGesture * 1.6f) * (if (category == AssistantCategory.Female) 2.8f else 1.8f)
-                targetLeftSh += -abs(sin(accGesture * 1.9f)) * 1.0f
-                targetRightSh += -abs(sin(accGesture * 1.9f + 0.8f)) * 1.0f
-                targetShoulderTilt += sin(accGesture * 1.2f) * 0.6f
-                targetLeftBrow += 0.52f
-                targetRightBrow += 0.52f
-                blushAlpha = 0.26f
-                eyeSquint = 0.42f
+                targetNod += -abs(sin(accGesture * 2.1f)) * 2.4f
+                targetTilt += sin(accGesture * 1.6f) * (if (category == AssistantCategory.Female) 3.4f else 2.2f)
+                targetLeftSh += -abs(sin(accGesture * 1.9f)) * 1.1f
+                targetRightSh += -abs(sin(accGesture * 1.9f + 0.8f)) * 1.1f
+                targetShoulderTilt += sin(accGesture * 1.2f) * 0.7f
+                targetLeftBrow += 0.58f
+                targetRightBrow += 0.58f
+                blushAlpha = 0.28f
+                eyeSquint = 0.48f
             }
             AnimeEmotion.Happy -> {
-                targetNod += -abs(sin(accGesture * 1.25f)) * 1.45f
-                targetTilt += sin(accSway * 1.8f) * (if (category == AssistantCategory.Female) 1.9f else 1.2f)
-                targetLeftSh -= 0.72f
-                targetRightSh -= 0.55f
-                targetShoulderTilt += sin(accSway * 1.3f) * 0.4f
-                targetLeftBrow += 0.34f
-                targetRightBrow += 0.34f
-                blushAlpha = 0.22f
-                eyeSquint = 0.22f
+                targetNod += -abs(sin(accGesture * 1.25f)) * 1.7f
+                targetTilt += sin(accSway * 1.8f) * (if (category == AssistantCategory.Female) 2.4f else 1.4f)
+                targetLeftSh -= 0.78f
+                targetRightSh -= 0.62f
+                targetShoulderTilt += sin(accSway * 1.3f) * 0.48f
+                targetLeftBrow += 0.40f
+                targetRightBrow += 0.40f
+                blushAlpha = 0.24f
+                eyeSquint = 0.28f
             }
             AnimeEmotion.Curiosity -> {
                 val curSide = if (turnBiasX >= 0f) 1f else -1f
-                targetNod += -0.85f + sin(accSway * 1.5f) * 0.4f
-                targetTilt += curSide * (if (category == AssistantCategory.Female) 4.2f else 3.0f)
-                targetLeftSh -= 0.5f * curSide
-                targetRightSh += 0.45f * curSide
-                targetShoulderTilt += curSide * 0.55f
+                targetNod += -0.95f + sin(accSway * 1.5f) * 0.45f
+                targetTilt += curSide * (if (category == AssistantCategory.Female) 4.6f else 3.3f)
+                targetLeftSh -= 0.55f * curSide
+                targetRightSh += 0.48f * curSide
+                targetShoulderTilt += curSide * 0.60f
                 if (curSide > 0f) {
-                    targetLeftBrow += 0.32f
-                    targetRightBrow += 0.76f
+                    targetLeftBrow += 0.34f
+                    targetRightBrow += 0.82f
                 } else {
-                    targetLeftBrow += 0.76f
-                    targetRightBrow += 0.32f
+                    targetLeftBrow += 0.82f
+                    targetRightBrow += 0.34f
                 }
-                browAsym = curSide * 0.44f
-                blushAlpha = 0.10f
-                targetGazeX = curSide * 0.22f
-                targetGazeY = -0.14f
+                browAsym = curSide * 0.48f
+                blushAlpha = 0.12f
+                targetGazeX = curSide * 0.26f
+                targetGazeY = -0.16f
             }
             AnimeEmotion.Confusion -> {
                 val confSide = -turnBiasX
-                targetNod += 0.85f + sin(accSway * 1.2f) * 0.4f
-                targetTilt += confSide * (if (category == AssistantCategory.Female) 4.0f else 2.8f)
-                targetLeftSh += 0.55f
-                targetRightSh -= 0.55f
-                targetShoulderTilt -= confSide * 0.6f
-                targetLeftBrow = -0.55f
-                targetRightBrow = 0.38f
-                browAsym = -0.68f
-                eyeSquint = 0.18f
-                targetGazeX = -0.34f
-                targetGazeY = -0.20f
+                targetNod += 0.90f + sin(accSway * 1.2f) * 0.45f
+                targetTilt += confSide * (if (category == AssistantCategory.Female) 4.3f else 3.0f)
+                targetLeftSh += 0.60f
+                targetRightSh -= 0.60f
+                targetShoulderTilt -= confSide * 0.65f
+                targetLeftBrow = -0.62f
+                targetRightBrow = 0.42f
+                browAsym = -0.72f
+                eyeSquint = 0.22f
+                targetGazeX = -0.36f
+                targetGazeY = -0.22f
             }
             AnimeEmotion.Sad -> {
-                targetNod += 2.4f + sin(accBreath * 0.6f) * 0.55f
-                targetTilt += (if (category == AssistantCategory.Female) -3.0f else -2.0f) + aperiodicSway * 0.7f
-                targetLeftSh += 1.15f
-                targetRightSh += 1.15f
-                targetShoulderTilt -= 0.4f
-                targetLeftBrow = -0.75f
-                targetRightBrow = -0.75f
-                targetGazeY = 0.34f
+                targetNod += 2.5f + sin(accBreath * 0.6f) * 0.58f
+                targetTilt += (if (category == AssistantCategory.Female) -3.1f else -2.1f) + aperiodicSway * 0.7f
+                targetLeftSh += 1.2f
+                targetRightSh += 1.2f
+                targetShoulderTilt -= 0.45f
+                targetLeftBrow = -0.78f
+                targetRightBrow = -0.78f
+                targetGazeY = 0.36f
             }
             AnimeEmotion.Crying -> {
-                targetShiftX += sin(accGesture * 5.2f) * 0.55f
-                targetNod += 3.0f + sin(accGesture * 1.8f) * 0.9f
-                targetTilt += (if (category == AssistantCategory.Female) -3.4f else -2.2f) + sin(accSway * 2.1f) * 0.8f
-                targetLeftSh += 1.4f + sin(accGesture * 3.1f) * 0.35f
-                targetRightSh += 1.4f + sin(accGesture * 3.1f + 0.5f) * 0.35f
-                targetShoulderTilt -= 0.45f
-                targetLeftBrow = -0.92f
-                targetRightBrow = -0.92f
+                targetShiftX += sin(accGesture * 5.2f) * 0.58f
+                targetNod += 3.1f + sin(accGesture * 1.8f) * 0.95f
+                targetTilt += (if (category == AssistantCategory.Female) -3.6f else -2.4f) + sin(accSway * 2.1f) * 0.8f
+                targetLeftSh += 1.45f + sin(accGesture * 3.1f) * 0.38f
+                targetRightSh += 1.45f + sin(accGesture * 3.1f + 0.5f) * 0.38f
+                targetShoulderTilt -= 0.48f
+                targetLeftBrow = -0.94f
+                targetRightBrow = -0.94f
                 blushAlpha = 0.14f
-                targetGazeY = 0.38f
+                targetGazeY = 0.40f
             }
             AnimeEmotion.Surprised -> {
-                targetNod += -1.9f + sin(accGesture * 2.2f) * 0.65f
-                targetTilt += sin(accSway * 2.4f) * 1.2f
-                targetLeftSh -= 1.3f
-                targetRightSh -= 1.3f
-                targetLeftBrow = 0.92f
-                targetRightBrow = 0.92f
-                targetGazeY = -0.18f
+                targetNod += -2.1f + sin(accGesture * 2.2f) * 0.70f
+                targetTilt += sin(accSway * 2.4f) * 1.4f
+                targetLeftSh -= 1.35f
+                targetRightSh -= 1.35f
+                targetLeftBrow = 0.96f
+                targetRightBrow = 0.96f
+                targetGazeY = -0.20f
             }
             AnimeEmotion.Thinking -> {
-                targetNod += -0.6f
-                targetTilt += turnBiasX * (if (category == AssistantCategory.Female) 3.4f else 2.3f)
-                targetLeftSh -= 0.65f
-                targetRightSh += 0.35f
-                targetShoulderTilt += turnBiasX * 0.45f
-                targetLeftBrow = 0.20f
-                targetRightBrow = 0.45f
-                browAsym = 0.26f
-                targetGazeX = turnBiasX * 0.42f
-                targetGazeY = -0.40f
+                targetNod += -0.65f
+                targetTilt += turnBiasX * (if (category == AssistantCategory.Female) 3.8f else 2.5f)
+                targetLeftSh -= 0.70f
+                targetRightSh += 0.38f
+                targetShoulderTilt += turnBiasX * 0.50f
+                targetLeftBrow = 0.22f
+                targetRightBrow = 0.48f
+                browAsym = 0.28f
+                targetGazeX = turnBiasX * 0.46f
+                targetGazeY = -0.44f
             }
             AnimeEmotion.Excited -> {
-                targetNod += -abs(sin(accGesture * 1.9f)) * 2.0f * nodScale
-                targetTilt += sin(accGesture * 1.4f) * 3.1f * tiltScale
-                targetLeftSh -= 0.95f * shScale
-                targetRightSh -= 0.82f * shScale
-                targetShoulderTilt += sin(accGesture * 1.3f) * 0.55f
-                targetLeftBrow += 0.66f
-                targetRightBrow += 0.66f
-                blushAlpha = 0.26f
-                eyeSquint = 0.24f
-                targetSmile = 0.92f
+                targetNod += -abs(sin(accGesture * 1.9f)) * 2.2f * nodScale
+                targetTilt += sin(accGesture * 1.4f) * 3.6f * tiltScale
+                targetLeftSh -= 1.05f * shScale
+                targetRightSh -= 0.90f * shScale
+                targetShoulderTilt += sin(accGesture * 1.3f) * 0.65f
+                targetLeftBrow += 0.72f
+                targetRightBrow += 0.72f
+                blushAlpha = 0.28f
+                eyeSquint = 0.32f
+                targetSmile = 0.95f
             }
             AnimeEmotion.Playful -> {
-                targetNod += -0.65f + sin(accGesture * 1.5f) * 0.75f
-                targetTilt += turnBiasX * 4.4f * tiltScale + sin(accSway * 1.7f) * 1.2f
-                targetLeftSh -= 0.55f * turnBiasX
-                targetRightSh += 0.45f * turnBiasX
-                targetShoulderTilt += turnBiasX * 0.55f
-                targetLeftBrow += 0.40f
-                targetRightBrow += 0.12f
-                browAsym = turnBiasX * 0.34f
-                blushAlpha = 0.22f
-                eyeSquint = 0.18f
-                targetSmile = 0.72f
-                if (idleGesturePhase > 0.45f) targetWink = 1.0f
+                targetNod += -0.75f + sin(accGesture * 1.5f) * 0.85f
+                targetTilt += turnBiasX * 4.8f * tiltScale + sin(accSway * 1.7f) * 1.4f
+                targetLeftSh -= 0.62f * turnBiasX
+                targetRightSh += 0.50f * turnBiasX
+                targetShoulderTilt += turnBiasX * 0.62f
+                targetLeftBrow += 0.46f
+                targetRightBrow += 0.14f
+                browAsym = turnBiasX * 0.38f
+                blushAlpha = 0.24f
+                eyeSquint = 0.24f
+                targetSmile = 0.78f
+                if (idleGesturePhase > 0.42f) targetWink = 1.0f
             }
             AnimeEmotion.Serious -> {
-                targetNod += 0.5f
+                targetNod += 0.55f
                 targetTilt += aperiodicSway * 0.55f
-                targetLeftSh += 0.25f
-                targetRightSh += 0.25f
-                targetLeftBrow = -0.46f
-                targetRightBrow = -0.46f
-                eyeSquint = 0.15f
+                targetLeftSh += 0.28f
+                targetRightSh += 0.28f
+                targetLeftBrow = -0.48f
+                targetRightBrow = -0.48f
+                eyeSquint = 0.16f
                 targetGazeX *= 0.25f
                 targetGazeY = 0.04f
                 targetSmile = -0.15f
@@ -960,7 +971,7 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
             AnimeEmotion.Listening, AnimeEmotion.Neutral -> Unit
         }
         if (emotion == AnimeEmotion.Happy || emotion == AnimeEmotion.Funny) {
-            targetSmile = if (emotion == AnimeEmotion.Funny) 1.0f else 0.78f
+            targetSmile = if (emotion == AnimeEmotion.Funny) 1.0f else 0.82f
         } else if (emotion == AnimeEmotion.Sad || emotion == AnimeEmotion.Crying) {
             targetSmile = -0.65f
         } else if (emotion == AnimeEmotion.Confusion) {
@@ -970,9 +981,9 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
         }
 
         if (interruptPulse > 0.01f) {
-            targetNod -= interruptPulse * 1.4f
-            targetLeftBrow += interruptPulse * 0.38f
-            targetRightBrow += interruptPulse * 0.38f
+            targetNod -= interruptPulse * 1.5f
+            targetLeftBrow += interruptPulse * 0.42f
+            targetRightBrow += interruptPulse * 0.42f
         }
 
         // Critical spring-damper integration for head articulation (smooth, never jerky or looping).
@@ -990,7 +1001,7 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
         // Secondary inertia follow-through on outer hair strands reacting to head turn acceleration.
         val hairSpring = 54f
         val hairDamp = 9.2f
-        val targetLag = (-headTiltVel * 0.14f - headShiftXVel * 0.35f).coerceIn(-4.2f, 4.2f)
+        val targetLag = (-headTiltVel * 0.15f - headShiftXVel * 0.38f).coerceIn(-4.6f, 4.6f)
         hairLagVel += ((targetLag - hairLag) * hairSpring - hairLagVel * hairDamp) * dt
         hairLag += hairLagVel * dt
 
@@ -1010,7 +1021,7 @@ internal class ProceduralAnimeRig(initialSeed: MotionSeed = MotionSeed.fromEntro
         val smileBlend = 1f - exp(-7.5f * dt)
         smileValue += (targetSmile.coerceIn(-1f, 1f) - smileValue) * smileBlend
 
-        val winkBlend = 1f - exp(-11f * dt)
+        val winkBlend = 1f - exp(-10f * dt)
         winkValue += (targetWink - winkValue) * winkBlend
 
         // Organic irregular eye blink update.

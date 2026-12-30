@@ -55,6 +55,14 @@ internal data class StageCameraState(
     val shadowAlpha: Float = FULL_BODY_SHADOW_ALPHA,
     /** Perspective floor shadow horizontal scale factor. */
     val shadowScale: Float = 1f,
+    /** Continuous non-preset 3/4 torso/shoulder turn illusion (`-1f..1f`). */
+    val bodyTurnYaw: Float = 0f,
+    /** Voice- and mood-reactive dynamic knee bounce groove (`0f..1f`). */
+    val bounceEnergy: Float = 0f,
+    /** Dynamic improvisational left forearm/wrist gesture lift (`-0.25f..1f`). */
+    val handLiftL: Float = 0f,
+    /** Dynamic improvisational right forearm/wrist gesture lift (`-0.25f..1f`). */
+    val handLiftR: Float = 0f,
 ) {
     companion object {
         const val FULL_BODY_ZOOM = 1.0f
@@ -252,6 +260,18 @@ internal class DynamicStageChoreographer(
     private var interruptPulse = 0f
     private var smoothTravelAmp = 0f
 
+    // Live unscripted phrase improvisation state (never loops a fixed dance sequence!).
+    private var improvTimer = 0.6f + (initialSeed.phaseA % 1.4f)
+    private var improvCounter = 0
+    private var targetImprovYaw = 0f
+    private var targetImprovHandL = 0f
+    private var targetImprovHandR = 0f
+    private var targetImprovBounce = 0f
+    private var smoothBodyYaw = 0f
+    private var smoothBounceEnergy = 0f
+    private var smoothHandLiftL = 0f
+    private var smoothHandLiftR = 0f
+
     fun step(
         dtSeconds: Float,
         phase: Phase,
@@ -272,6 +292,8 @@ internal class DynamicStageChoreographer(
                     (seed.phaseA * 10_000f).toLong() xor (signal.turnSerial.toLong() * 2654435761L),
                 )
                 directionSign = if (signal.turnSerial % 2 == 0) -directionSign else seed.tiltSideBias
+                // Force fresh gesture phrase right as a new turn begins so replies feel spontaneous.
+                improvTimer = 0.05f
             }
             lastTurnSerial = signal.turnSerial
         }
@@ -281,6 +303,7 @@ internal class DynamicStageChoreographer(
             if (lastInterruptionSerial >= 0) {
                 interruptPulse = 1.0f
                 momentum *= 0.45f
+                improvTimer = 0.05f
             }
             lastInterruptionSerial = signal.interruptionSerial
         }
@@ -336,6 +359,11 @@ internal class DynamicStageChoreographer(
             isListening -> signal.listeningRate
             else -> 1.0f
         }
+        val activePitch = when {
+            isSpeaking && signal.hasLiveAudio -> signal.speakingPitch
+            isListening -> signal.listeningPitch
+            else -> 0.5f
+        }
         val pulse = if (isSpeaking && !signal.speakingPaused) {
             max(signal.syllablePulse, voiceLevel * 0.55f)
         } else {
@@ -348,23 +376,117 @@ internal class DynamicStageChoreographer(
             idleBeatCounter++
             val h = ((idleBeatCounter * 0.61803399f + seed.phaseC) % 1f)
             val h2 = ((idleBeatCounter * 0.38196601f + seed.phaseD) % 1f)
-            idleBeatTimer = 2.4f + h * 3.4f
+            idleBeatTimer = 2.1f + h * 2.9f
             idleBeatPulse = 1.0f
             idleWeightDir = if (h2 > 0.5f) 1f else -1f
-            idleEnergyBoost = 0.32f + h2 * 0.34f
+            idleEnergyBoost = 0.36f + h2 * 0.38f
         }
-        idleBeatPulse = (idleBeatPulse - dt * 0.44f).coerceAtLeast(0f)
+        idleBeatPulse = (idleBeatPulse - dt * 0.46f).coerceAtLeast(0f)
         val idleWave = sin(idleBeatPulse * PI.toFloat()).coerceIn(0f, 1f)
+
+        // Dynamic improvisational phrase composer: re-rolls asymmetric arms, 3/4 pivot & bounce groove irregularly!
+        improvTimer -= dt
+        if (improvTimer <= 0f) {
+            improvCounter++
+            val u1 = ((improvCounter * 0.61803399f + seed.phaseB) % 1f)
+            val u2 = ((improvCounter * 0.75487767f + seed.phaseC) % 1f) // plastic constant low-discrepancy
+            val u3 = ((improvCounter * 0.56984029f + seed.phaseD) % 1f)
+            improvTimer = when {
+                isSpeaking && !signal.speakingPaused -> (0.95f + u1 * 1.45f) / activeRate.coerceIn(0.75f, 1.5f)
+                isListening -> 1.8f + u1 * 2.0f
+                else -> 2.3f + u1 * 2.8f
+            }
+
+            val isFemale = category == AssistantCategory.Female
+            val moodEnergy = when (emotion) {
+                AnimeEmotion.Excited, AnimeEmotion.Funny -> 0.92f
+                AnimeEmotion.Happy, AnimeEmotion.Playful -> 0.76f
+                AnimeEmotion.Surprised -> 0.68f
+                AnimeEmotion.Curiosity, AnimeEmotion.Confusion -> 0.52f
+                AnimeEmotion.Thinking -> 0.36f
+                AnimeEmotion.Sad, AnimeEmotion.Crying, AnimeEmotion.Serious -> 0.14f
+                else -> 0.48f
+            }
+
+            // Pick a fresh non-preset upper-body gesture posture adapted to mood, gender & voice level.
+            if (isSpeaking && !signal.speakingPaused) {
+                val speakBoost = (0.35f + voiceLevel * 0.45f + pulse * 0.20f) * moodEnergy
+                targetImprovYaw = (u2 - 0.5f) * 2f * (if (isFemale) 0.78f else 0.58f)
+                when {
+                    emotion == AnimeEmotion.Sad || emotion == AnimeEmotion.Crying -> {
+                        targetImprovHandL = 0.04f
+                        targetImprovHandR = 0.04f
+                        targetImprovBounce = 0.06f
+                    }
+                    emotion == AnimeEmotion.Thinking || emotion == AnimeEmotion.Confusion -> {
+                        // One arm slightly raised toward chin/chest, other relaxed.
+                        if (u3 > 0.5f) {
+                            targetImprovHandL = 0.58f * speakBoost
+                            targetImprovHandR = 0.08f
+                        } else {
+                            targetImprovHandL = 0.08f
+                            targetImprovHandR = 0.58f * speakBoost
+                        }
+                        targetImprovBounce = 0.18f
+                    }
+                    emotion == AnimeEmotion.Happy || emotion == AnimeEmotion.Excited || emotion == AnimeEmotion.Funny || emotion == AnimeEmotion.Playful -> {
+                        // Lively expressive alternating or dual playful wrist/forearm lifts & bouncy groove!
+                        when ((u3 * 4f).toInt()) {
+                            0 -> { // Dual playful cheek/chest lift (like reference anime video)
+                                targetImprovHandL = (if (isFemale) 0.86f else 0.56f) * speakBoost
+                                targetImprovHandR = (if (isFemale) 0.80f else 0.52f) * speakBoost
+                            }
+                            1 -> { // Left hand leads bright point/gesture
+                                targetImprovHandL = 0.90f * speakBoost
+                                targetImprovHandR = 0.22f * speakBoost
+                            }
+                            2 -> { // Right hand leads bright point/gesture
+                                targetImprovHandL = 0.22f * speakBoost
+                                targetImprovHandR = 0.90f * speakBoost
+                            }
+                            else -> { // Open rhythmic swing
+                                targetImprovHandL = 0.62f * speakBoost
+                                targetImprovHandR = 0.68f * speakBoost
+                            }
+                        }
+                        targetImprovBounce = ((0.52f + activePitch * 0.28f + pulse * 0.25f) * moodEnergy).coerceIn(0.25f, 1.0f)
+                    }
+                    else -> {
+                        // Conversational asymmetric hand explanation.
+                        if (u3 > 0.5f) {
+                            targetImprovHandL = (0.48f + 0.35f * u1) * speakBoost
+                            targetImprovHandR = 0.14f * speakBoost
+                        } else {
+                            targetImprovHandL = 0.14f * speakBoost
+                            targetImprovHandR = (0.48f + 0.35f * u1) * speakBoost
+                        }
+                        targetImprovBounce = (0.28f + voiceLevel * 0.42f + pulse * 0.18f).coerceIn(0.15f, 0.78f)
+                    }
+                }
+            } else if (isListening) {
+                targetImprovYaw = (u2 - 0.5f) * 2f * (if (isFemale) 0.48f else 0.34f)
+                val listenPep = 0.22f + voiceLevel * 0.30f
+                targetImprovHandL = if (u3 > 0.68f) 0.32f * listenPep else 0.06f
+                targetImprovHandR = if (u3 < 0.32f) 0.32f * listenPep else 0.06f
+                targetImprovBounce = (0.14f + voiceLevel * 0.24f) * moodEnergy
+            } else {
+                // Idle waiting: natural relaxed weight-shift, casual 3/4 turn & gentle arm breathing (never frozen straight!).
+                targetImprovYaw = (u2 - 0.5f) * 2f * (if (isFemale) 0.44f else 0.30f)
+                targetImprovHandL = if (u3 > 0.62f) 0.24f else 0.05f
+                targetImprovHandR = if (u3 < 0.38f) 0.24f else 0.05f
+                targetImprovBounce = (0.14f + u1 * 0.18f) * moodEnergy
+            }
+        }
 
         val targetMomentum = when {
             activeChatAction != null -> 0.88f
             isSpeaking && !signal.speakingPaused -> {
-                (0.46f + voiceLevel * 0.28f + pulse * 0.14f).coerceIn(0.36f, 0.88f)
+                (0.52f + voiceLevel * 0.30f + pulse * 0.16f).coerceIn(0.42f, 0.94f)
             }
-            isListening -> (0.22f + voiceLevel * 0.18f + idleWave * 0.16f).coerceIn(0.20f, 0.54f)
-            else -> (0.16f + idleWave * idleEnergyBoost).coerceIn(0.14f, 0.48f)
+            isListening -> (0.26f + voiceLevel * 0.22f + idleWave * 0.18f).coerceIn(0.22f, 0.60f)
+            else -> (0.20f + idleWave * idleEnergyBoost).coerceIn(0.18f, 0.54f)
         }
-        val momRate = if (targetMomentum > momentum) 3.6f else 1.8f
+        val momRate = if (targetMomentum > momentum) 3.8f else 1.9f
         momentum += (targetMomentum - momentum) * (1f - exp(-momRate * dt))
 
         val motionSuppress = if (activeChatAction != null) 1f else (1f - interruptPulse * 0.55f)
@@ -377,7 +499,7 @@ internal class DynamicStageChoreographer(
                 StageMotionStyle.Calm
             }
 
-        val paceBoost = 0.78f + activeRate * 0.26f + voiceLevel * 0.18f
+        val paceBoost = 0.82f + activeRate * 0.28f + voiceLevel * 0.20f
         val gaitRate = when (motionStyle) {
             StageMotionStyle.Walk -> 3.8f
             StageMotionStyle.Catwalk -> 3.1f
@@ -387,20 +509,20 @@ internal class DynamicStageChoreographer(
             StageMotionStyle.Wave -> 4.8f
             StageMotionStyle.BendBow -> (PI.toFloat() / actionTotalDuration.coerceAtLeast(1.8f))
             StageMotionStyle.Sit -> 1.8f
-            StageMotionStyle.Poise -> 1.65f * paceBoost
-            else -> 0.92f + idleWave * 0.38f
+            StageMotionStyle.Poise -> (2.05f + smoothBounceEnergy * 1.35f) * paceBoost
+            else -> 1.05f + idleWave * 0.45f
         }
         val driftRate = when (motionStyle) {
             StageMotionStyle.Walk, StageMotionStyle.Catwalk -> 1.05f
             StageMotionStyle.HipHop -> 1.4f
-            StageMotionStyle.Poise -> 0.38f * paceBoost
-            else -> 0.24f
+            StageMotionStyle.Poise -> 0.46f * paceBoost
+            else -> 0.28f
         }
         accBreath = (accBreath + dt * (1.28f + voiceLevel * 0.22f)) % 628.318f
         accDrift = (accDrift + dt * driftRate) % 628.318f
         accGait = (accGait + dt * gaitRate) % 628.318f
         accLean = (accLean + dt * (0.74f + energyMix * 0.42f)) % 628.318f
-        accIdle = (accIdle + dt * (0.55f + 0.18f * sin(accDrift * 0.618f))) % 628.318f
+        accIdle = (accIdle + dt * (0.58f + 0.22f * sin(accDrift * 0.618f))) % 628.318f
 
         val swayWave = sin(accDrift) * 0.58f + sin(accDrift * 1.618f + seed.phaseC) * 0.28f + cos(accDrift * 2.732f + seed.phaseB) * 0.14f
 
@@ -409,8 +531,8 @@ internal class DynamicStageChoreographer(
             StageMotionStyle.Walk -> 0.055f
             StageMotionStyle.Catwalk -> 0.068f
             StageMotionStyle.HipHop -> if (category == AssistantCategory.Female) 0.018f else 0.010f
-            StageMotionStyle.Poise -> 0.003f + 0.006f * energyMix
-            StageMotionStyle.Calm -> 0.0025f * idleWave
+            StageMotionStyle.Poise -> 0.004f + 0.007f * energyMix
+            StageMotionStyle.Calm -> 0.003f * idleWave
             else -> 0.0f
         }
         val styleBlend = 1f - exp(-3.8f * dt)
@@ -438,9 +560,32 @@ internal class DynamicStageChoreographer(
         val targetIntensity = when {
             activeChatAction != null -> (0.20f + 0.78f * actionEnvelope).coerceIn(0.20f, 1.0f)
             motionStyle == StageMotionStyle.Poise ->
-                (0.26f * voiceLevel + 0.54f * energyMix * max(voiceLevel, 0.36f)).coerceIn(0.24f, 0.74f)
+                (0.30f * voiceLevel + 0.58f * energyMix * max(voiceLevel, 0.42f)).coerceIn(0.28f, 0.84f)
             else ->
-                (0.14f + 0.28f * idleWave * (0.5f + 0.5f * abs(sin(accIdle * 1.31f)))).coerceIn(0.12f, 0.42f)
+                (0.16f + 0.32f * idleWave * (0.5f + 0.5f * abs(sin(accIdle * 1.31f)))).coerceIn(0.14f, 0.48f)
+        }
+
+        val rawYaw = when (motionStyle) {
+            StageMotionStyle.TurnAround -> sin(accGait * 0.85f) * actionEnvelope
+            StageMotionStyle.Catwalk, StageMotionStyle.Walk -> sin(accGait) * 0.42f * actionEnvelope
+            StageMotionStyle.HipHop -> sin(accGait * 0.5f) * 0.65f * actionEnvelope
+            else -> (targetImprovYaw + sin(accDrift * 0.9f) * 0.16f).coerceIn(-1f, 1f)
+        }
+        val rawBounce = when (motionStyle) {
+            StageMotionStyle.HipHop -> 0.88f * actionEnvelope
+            StageMotionStyle.Catwalk, StageMotionStyle.Walk -> 0.45f * actionEnvelope
+            StageMotionStyle.Sit, StageMotionStyle.BendBow -> 0f
+            else -> (targetImprovBounce + pulse * 0.25f).coerceIn(0f, 1f)
+        }
+        val rawHandL = when (motionStyle) {
+            StageMotionStyle.HipHop -> (0.45f + 0.40f * sin(accGait).coerceAtLeast(0f)) * actionEnvelope
+            StageMotionStyle.Wave -> 0.15f * actionEnvelope
+            else -> (targetImprovHandL + pulse * 0.14f * max(0f, sin(accGait))).coerceIn(-0.25f, 1f)
+        }
+        val rawHandR = when (motionStyle) {
+            StageMotionStyle.Wave -> 0.92f * actionEnvelope
+            StageMotionStyle.HipHop -> (0.45f + 0.40f * (-sin(accGait)).coerceAtLeast(0f)) * actionEnvelope
+            else -> (targetImprovHandR + pulse * 0.14f * max(0f, -sin(accGait))).coerceIn(-0.25f, 1f)
         }
 
         val shadowScale = when (motionStyle) {
@@ -448,13 +593,18 @@ internal class DynamicStageChoreographer(
             StageMotionStyle.BendBow -> 1.0f + 0.06f * actionEnvelope
             StageMotionStyle.Walk, StageMotionStyle.Catwalk -> 0.96f + 0.05f * abs(sin(accGait))
             StageMotionStyle.HipHop -> 0.98f + 0.04f * abs(sin(accGait))
-            else -> (0.985f + 0.025f * abs(sin(accGait)) * energyMix).coerceIn(0.95f, 1.03f)
+            else -> (0.980f + 0.030f * abs(sin(accGait)) * max(energyMix, smoothBounceEnergy)).coerceIn(0.95f, 1.04f)
         }
 
         val driftBlend = 1f - exp(-5.6f * dt)
+        val improvBlend = 1f - exp(-6.8f * dt)
         panX += (rawTargetPanX - panX) * driftBlend
         bgParallaxX += (-rawTargetPanX * 0.32f - bgParallaxX) * (1f - exp(-3.0f * dt))
         intensity += (targetIntensity - intensity) * driftBlend
+        smoothBodyYaw += (rawYaw - smoothBodyYaw) * improvBlend
+        smoothBounceEnergy += (rawBounce - smoothBounceEnergy) * improvBlend
+        smoothHandLiftL += (rawHandL - smoothHandLiftL) * improvBlend
+        smoothHandLiftR += (rawHandR - smoothHandLiftR) * improvBlend
 
         return StageCameraState(
             zoom = StageCameraState.FULL_BODY_ZOOM,
@@ -470,6 +620,10 @@ internal class DynamicStageChoreographer(
             jumpArcNorm = 0f,
             shadowAlpha = StageCameraState.FULL_BODY_SHADOW_ALPHA,
             shadowScale = shadowScale,
+            bodyTurnYaw = smoothBodyYaw.coerceIn(-1f, 1f),
+            bounceEnergy = smoothBounceEnergy.coerceIn(0f, 1f),
+            handLiftL = smoothHandLiftL.coerceIn(-0.25f, 1f),
+            handLiftR = smoothHandLiftR.coerceIn(-0.25f, 1f),
         )
     }
 }
