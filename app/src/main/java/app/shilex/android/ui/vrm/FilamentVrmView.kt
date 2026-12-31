@@ -43,7 +43,9 @@ import com.google.android.filament.gltfio.AssetLoader
 import com.google.android.filament.gltfio.FilamentAsset
 import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 import java.util.Locale
@@ -113,12 +115,22 @@ fun FilamentVrmView(
     val latestOnError by rememberUpdatedState(onRenderError)
 
     val controller = remember(assetData.characterId) { VrmMotionController() }
-    var streamedBuffer by remember(assetData.characterId, assetData.sourceLabel, assetData.source.byteSize, forceLowMemoryFallback) {
-        mutableStateOf<Pair<ByteBuffer, Long>?>(null)
+    var holder by remember(assetData.characterId, assetData.sourceLabel, assetData.source.byteSize, forceLowMemoryFallback) {
+        mutableStateOf<FilamentSceneHolder?>(null)
     }
-    var holder by remember(assetData.characterId, forceLowMemoryFallback) { mutableStateOf<FilamentSceneHolder?>(null) }
 
-    // 1. Async background I/O streaming + memory budget guard (never blocks Main thread on 43 MB read).
+    // 1. Clean native Filament resources only when the active asset key changes or composable leaves tree.
+    DisposableEffect(assetData.characterId, assetData.sourceLabel, assetData.source.byteSize, forceLowMemoryFallback) {
+        onDispose {
+            holder?.let {
+                VrmDiagnosticLog.info("Releasing Filament 3D scene for ${assetData.characterId}")
+                it.destroy()
+            }
+            holder = null
+        }
+    }
+
+    // 2. Async background IO streaming + Main-thread Filament scene creation (never retains 43 MB buffer in Compose state).
     LaunchedEffect(assetData.characterId, assetData.sourceLabel, assetData.source.byteSize, forceLowMemoryFallback) {
         val appCtx = context.applicationContext
         val memBefore = VrmMemorySnapshot.capture(appCtx)
@@ -135,11 +147,15 @@ fun FilamentVrmView(
             return@LaunchedEffect
         }
 
-        VrmDiagnosticLog.info("Streaming ${assetData.sourceLabel} (%.2f MB) | ${memBefore.formatSummary()}".format(Locale.US, assetData.source.byteSize / (1024f * 1024f)))
+        VrmDiagnosticLog.info(
+            "Streaming ${assetData.sourceLabel} (%.2f MB) | ${memBefore.formatSummary()}"
+                .format(Locale.US, assetData.source.byteSize / (1024f * 1024f)),
+        )
         latestOnLoadProgress?.invoke(0.05f, VrmLoadStage.StreamingAsset)
         val mainHandler = Handler(Looper.getMainLooper())
+
         try {
-            val (buf, ioMs) = withContext(Dispatchers.IO) {
+            val (directBuf, ioMs) = withContext(Dispatchers.IO) {
                 val t0 = android.os.SystemClock.elapsedRealtime()
                 val direct = assetData.source.readDirectBuffer(appCtx) { bytesRead, totalBytes ->
                     val frac = if (totalBytes > 0L) (bytesRead.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0.5f
@@ -149,38 +165,15 @@ fun FilamentVrmView(
                 }
                 direct to (android.os.SystemClock.elapsedRealtime() - t0)
             }
-            streamedBuffer = buf to ioMs
-        } catch (oom: OutOfMemoryError) {
-            val msg = "OutOfMemoryError streaming ${assetData.sourceLabel} (${oom.message})"
-            VrmDiagnosticLog.error(msg, oom)
-            latestOnLoadProgress?.invoke(0f, VrmLoadStage.Fallback2D)
-            latestOnError(msg)
-        } catch (t: Throwable) {
-            val msg = "Failed streaming VRM ${assetData.sourceLabel}: ${t.message}"
-            VrmDiagnosticLog.error(msg, t)
-            latestOnLoadProgress?.invoke(0f, VrmLoadStage.Failed)
-            latestOnError(msg)
-        }
-    }
+            coroutineContext.ensureActive()
 
-    // 2. Native Filament engine creation + glTFio upload once direct buffer is ready.
-    DisposableEffect(streamedBuffer) {
-        val pair = streamedBuffer
-        if (pair == null) {
-            return@DisposableEffect onDispose { }
-        }
-        val (directBuf, ioMs) = pair
-        val appCtx = context.applicationContext
-        val lowMemHint = VrmMemorySnapshot.capture(appCtx).isLowRamDevice
-
-        val created = try {
             latestOnLoadProgress?.invoke(0.76f, VrmLoadStage.ParsingGltf)
             val result = FilamentSceneHolder.create(
                 context = appCtx,
                 data = assetData,
                 directBuf = directBuf,
                 ioStreamMs = ioMs,
-                lowMemoryDevice = lowMemHint,
+                lowMemoryDevice = memBefore.isLowRamDevice,
                 onStageUpdate = { pct, stage -> latestOnLoadProgress?.invoke(pct, stage) },
                 onError = { err ->
                     VrmDiagnosticLog.error("Filament SwapChain/GPU error: $err")
@@ -188,6 +181,16 @@ fun FilamentVrmView(
                     latestOnError(err)
                 },
             )
+            // If coroutine was cancelled while initializing, destroy immediately so native Engine never leaks.
+            try {
+                coroutineContext.ensureActive()
+            } catch (cancel: CancellationException) {
+                result.holder.destroy()
+                throw cancel
+            }
+
+            holder?.destroy()
+            holder = result.holder
             latestOnRuntimeStats?.invoke(result.stats)
             latestOnLoadProgress?.invoke(1.0f, VrmLoadStage.Ready)
             VrmDiagnosticLog.info(
@@ -197,28 +200,18 @@ fun FilamentVrmView(
                     "springs=${result.stats.boundSpringJoints}/${result.stats.totalSpringJoints} " +
                     "morphTargets=${result.stats.maxMorphTargetCount} | ${result.stats.memoryAfterLoad.formatSummary()}",
             )
-            result.holder
+        } catch (cancel: CancellationException) {
+            throw cancel
         } catch (oom: OutOfMemoryError) {
-            val msg = "OutOfMemoryError initializing Filament scene: ${oom.message}"
+            val msg = "OutOfMemoryError loading/rendering ${assetData.sourceLabel} (${oom.message})"
             VrmDiagnosticLog.error(msg, oom)
             latestOnLoadProgress?.invoke(0f, VrmLoadStage.Fallback2D)
             latestOnError(msg)
-            null
         } catch (t: Throwable) {
             val msg = t.message ?: "Filament 3D renderer unavailable on this device"
-            VrmDiagnosticLog.error("Filament init failed for ${assetData.characterId}: $msg", t)
+            VrmDiagnosticLog.error("Filament init/load failed for ${assetData.characterId}: $msg", t)
             latestOnLoadProgress?.invoke(0f, VrmLoadStage.Failed)
             latestOnError(msg)
-            null
-        } finally {
-            // Drop reference to the 43 MB native buffer from Compose state once gltfio uploaded it.
-            streamedBuffer = null
-        }
-
-        holder = created
-        onDispose {
-            holder = null
-            created?.destroy()
         }
     }
 
@@ -338,6 +331,7 @@ private class FilamentSceneHolder private constructor(
                     runCatching {
                         swapChain?.let { engine.destroySwapChain(it) }
                         swapChain = engine.createSwapChain(surface)
+                        VrmDiagnosticLog.info("Filament SwapChain created (surface valid=${surface.isValid})")
                     }.onFailure { err ->
                         onSwapChainError("EGL SwapChain creation failed: ${err.message}")
                     }
@@ -350,6 +344,7 @@ private class FilamentSceneHolder private constructor(
                             swapChain = null
                         }
                         engine.flushAndWait()
+                        VrmDiagnosticLog.info("Filament SwapChain detached")
                     }
                 }
 
@@ -360,6 +355,7 @@ private class FilamentSceneHolder private constructor(
                     camera.setProjection(28.0, aspect, 0.1, 24.0, Camera.Fov.VERTICAL)
                     lastFullBodyFramed = null
                     lastCameraOverride = null
+                    VrmDiagnosticLog.info("Filament viewport resized to ${width}x$height")
                 }
             }
             attachTo(tv)
@@ -651,8 +647,9 @@ private class FilamentSceneHolder private constructor(
             val assetLoader = AssetLoader(engine, materialProvider, EntityManager.get())
 
             val gltfT0 = android.os.SystemClock.elapsedRealtime()
+            directBuf.rewind()
             val asset = assetLoader.createAsset(directBuf)
-                ?: throw IllegalStateException("Filament gltfio could not parse ${data.sourceLabel}")
+                ?: throw IllegalStateException("Filament gltfio could not parse ${data.sourceLabel} (remaining=${directBuf.remaining()})")
             val gltfCreateMs = android.os.SystemClock.elapsedRealtime() - gltfT0
 
             onStageUpdate(0.88f, VrmLoadStage.UploadingGpuResources)

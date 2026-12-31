@@ -177,11 +177,13 @@ fun VrmDeveloperTestScreen(
         memorySnapshot = VrmMemorySnapshot.capture(context)
         if (res !is VrmAssetResolution.Available) {
             loadStage = VrmLoadStage.Failed
-            renderError = when (res) {
+            val errMsg = when (res) {
                 is VrmAssetResolution.MissingAsset -> "Missing asset at ${res.expectedPaths.joinToString()}"
                 is VrmAssetResolution.InvalidAsset -> res.reason
                 else -> "Unavailable"
             }
+            VrmDiagnosticLog.error("Developer Lab asset load error for f_cloud: $errMsg")
+            renderError = errMsg
         }
     }
 

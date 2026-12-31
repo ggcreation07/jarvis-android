@@ -12,10 +12,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileNotFoundException
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -596,5 +601,147 @@ class VrmHumanoidSystemTest {
         VrmDiagnosticLog.clear()
         assertTrue(VrmDiagnosticLog.entries.value.isEmpty())
     }
+
+    private class FakeApkAssetAccess(
+        override val filesDir: File,
+        private val realAssetsRoot: File,
+        private val overrides: Map<String, ByteArray> = emptyMap(),
+        private val blockedPaths: Set<String> = emptySet(),
+    ) : VrmAssetAccess {
+        val openCounts = LinkedHashMap<String, Int>()
+
+        override fun openAsset(assetPath: String): InputStream {
+            openCounts[assetPath] = (openCounts[assetPath] ?: 0) + 1
+            if (assetPath in blockedPaths) {
+                throw FileNotFoundException("Blocked test asset: $assetPath")
+            }
+            overrides[assetPath]?.let { return ByteArrayInputStream(it) }
+            val file = File(realAssetsRoot, assetPath)
+            if (!file.isFile) throw FileNotFoundException("Missing asset: $assetPath")
+            return FileInputStream(file)
+        }
+
+        override fun assetLengthOrNull(assetPath: String): Long? {
+            if (assetPath in blockedPaths) return null
+            overrides[assetPath]?.let { return it.size.toLong() }
+            val file = File(realAssetsRoot, assetPath)
+            return if (file.isFile) file.length() else null
+        }
+    }
+
+    private fun resolveRealAssetsRoot(): File {
+        return File("src/main/assets").takeIf { it.isDirectory }
+            ?: File("app/src/main/assets")
+    }
+
+    @Test
+    fun bundledMinaExtractsAtomicallyWithExactSizeVerificationAndPreventsDuplicateCopies() {
+        val tempFilesDir = Files.createTempDirectory("jarvis_vrm_extract_test").toFile()
+        try {
+            VrmAssetRepository.invalidateCache()
+            val access = FakeApkAssetAccess(
+                filesDir = tempFilesDir,
+                realAssetsRoot = resolveRealAssetsRoot(),
+            )
+
+            // 1. First load discovers bundled avatars/f_cloud.vrm via AssetManager.open and extracts atomically.
+            val first = VrmAssetRepository.loadAndValidateWithAccess(access, VrmAssetRepository.MINA_CHARACTER_ID)
+            assertTrue("Expected Available for Mina, got $first", first is VrmAssetResolution.Available)
+            val avail = first as VrmAssetResolution.Available
+            assertEquals(VrmModelFormat.Vrm0, avail.metadata.format)
+            assertEquals(VrmAssetRepository.MINA_EXPECTED_BYTES, avail.source.byteSize)
+
+            val extractedFile = File(tempFilesDir, "avatars/f_cloud.vrm")
+            assertTrue("Extracted physical file must exist at filesDir/avatars/f_cloud.vrm", extractedFile.isFile)
+            assertEquals(45_269_136L, extractedFile.length())
+            assertTrue(avail.source is VrmAssetSource.SideloadedFile)
+
+            // Verify zero leftover .tmp files and valid direct ByteBuffer read for Filament.
+            val tmpLeftovers = File(tempFilesDir, "avatars").listFiles().orEmpty().filter { ".tmp." in it.name }
+            assertTrue("No temp files should remain: $tmpLeftovers", tmpLeftovers.isEmpty())
+
+            val directBuf = (avail.source as VrmAssetSource.SideloadedFile).readDirectBufferFromFile()
+            assertTrue(directBuf.isDirect)
+            assertEquals(45_269_136, directBuf.remaining())
+            directBuf.order(ByteOrder.LITTLE_ENDIAN)
+            assertEquals(0x46546C67, directBuf.getInt(0)) // "glTF" magic
+
+            val openCountAfterExtract = access.openCounts[VrmAssetRepository.MINA_ASSET_PATH] ?: 0
+            assertEquals("Bundled VRM should only be opened once during extraction", 1, openCountAfterExtract)
+
+            // 2. Second load hits verified cache file WITHOUT re-copying from AssetManager.
+            val second = VrmAssetRepository.loadAndValidateWithAccess(access, VrmAssetRepository.MINA_CHARACTER_ID)
+            assertTrue(second is VrmAssetResolution.Available)
+            assertEquals(1, access.openCounts[VrmAssetRepository.MINA_ASSET_PATH] ?: 0)
+            assertTrue(VrmAssetRepository.hasReal3DModelWithAccess(access, VrmAssetRepository.MINA_CHARACTER_ID))
+        } finally {
+            VrmAssetRepository.invalidateCache()
+            tempFilesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun corruptedCacheAutoHealsFromApkAssetAndCorruptOrMissingAssetsFailGracefully() {
+        val tempFilesDir = Files.createTempDirectory("jarvis_vrm_corrupt_test").toFile()
+        try {
+            VrmAssetRepository.invalidateCache()
+            val avatarsDir = File(tempFilesDir, "avatars").apply { mkdirs() }
+            val minaCache = File(avatarsDir, "f_cloud.vrm")
+
+            // 1. Pre-existing truncated/corrupt cache file for Mina must auto-heal from APK assets/avatars/f_cloud.vrm.
+            minaCache.writeBytes(ByteArray(512) { 0x42 })
+            val healthyAccess = FakeApkAssetAccess(tempFilesDir, resolveRealAssetsRoot())
+            val healed = VrmAssetRepository.loadAndValidateWithAccess(healthyAccess, "f_cloud")
+            assertTrue("Truncated cache should self-heal from APK asset: $healed", healed is VrmAssetResolution.Available)
+            assertEquals(45_269_136L, minaCache.length())
+
+            // 2. Missing asset for another character cleanly reports MissingAsset so 2D cutout fallback activates.
+            val missing = VrmAssetRepository.loadAndValidateWithAccess(healthyAccess, "f_cyber")
+            assertTrue(missing is VrmAssetResolution.MissingAsset)
+            assertFalse(VrmAssetRepository.hasReal3DModelWithAccess(healthyAccess, "f_cyber"))
+
+            // 3. Corrupted bundled asset (bad bytes / wrong size) is rejected as InvalidAsset cleanly.
+            val corruptCacheDir = Files.createTempDirectory("jarvis_vrm_bad_bundle").toFile()
+            try {
+                VrmAssetRepository.invalidateCache()
+                val badAccess = FakeApkAssetAccess(
+                    filesDir = corruptCacheDir,
+                    realAssetsRoot = resolveRealAssetsRoot(),
+                    overrides = mapOf("avatars/f_cloud.vrm" to ByteArray(256) { 0x7F }),
+                    blockedPaths = setOf("avatars/f_cloud.glb"),
+                )
+                val badRes = VrmAssetRepository.loadAndValidateWithAccess(badAccess, "f_cloud")
+                assertTrue("Corrupt bundled VRM must fail validation, got $badRes", badRes is VrmAssetResolution.InvalidAsset)
+                assertFalse(File(corruptCacheDir, "avatars/f_cloud.vrm").exists())
+            } finally {
+                corruptCacheDir.deleteRecursively()
+            }
+
+            // 4. Even if avatar_manifest.json fails to open, Mina fallback manifest still resolves & extracts f_cloud.vrm.
+            val noManifestDir = Files.createTempDirectory("jarvis_vrm_nomani").toFile()
+            try {
+                VrmAssetRepository.invalidateCache()
+                val noManifestAccess = FakeApkAssetAccess(
+                    filesDir = noManifestDir,
+                    realAssetsRoot = resolveRealAssetsRoot(),
+                    blockedPaths = setOf("avatars/avatar_manifest.json"),
+                )
+                val res = VrmAssetRepository.loadAndValidateWithAccess(noManifestAccess, "f_cloud")
+                assertTrue("Mina pilot must resolve even without manifest JSON, got $res", res is VrmAssetResolution.Available)
+            } finally {
+                noManifestDir.deleteRecursively()
+            }
+
+            // 5. Corrupted sideloaded file when no bundled asset exists reports InvalidAsset cleanly.
+            File(avatarsDir, "f_cyber.vrm").writeBytes(ByteArray(128) { 0x11 })
+            VrmAssetRepository.invalidateCache("f_cyber")
+            val invalidSideload = VrmAssetRepository.loadAndValidateWithAccess(healthyAccess, "f_cyber")
+            assertTrue(invalidSideload is VrmAssetResolution.InvalidAsset)
+        } finally {
+            VrmAssetRepository.invalidateCache()
+            tempFilesDir.deleteRecursively()
+        }
+    }
 }
+
 
