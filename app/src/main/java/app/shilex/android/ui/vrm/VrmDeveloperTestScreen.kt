@@ -166,11 +166,13 @@ fun VrmDeveloperTestScreen(
 
     // Load & validate f_cloud.vrm asynchronously via AssetManager.open -> filesDir extraction.
     LaunchedEffect(reloadNonce) {
+        resolution = null
+        livePose = null
         renderError = null
         runtimeStats = null
         loadProgress = 0.02f
         loadStage = VrmLoadStage.ValidatingHeader
-        VrmDiagnosticLog.info("Developer Lab: resolving Mina VRM ('f_cloud') via applicationContext...")
+        VrmDiagnosticLog.info("Developer Lab: resolving Mina VRM ('f_cloud', reload=$reloadNonce) via applicationContext...")
         val res = withContext(Dispatchers.IO) {
             VrmAssetRepository.loadAndValidate(appContext, "f_cloud")
         }
@@ -369,6 +371,7 @@ fun VrmDeveloperTestScreen(
                         lightingOverride = lightingOverride,
                         devOverride = devOverride,
                         forceLowMemoryFallback = forceLowMemoryFallback,
+                        reloadKey = reloadNonce,
                         onLoadProgress = { pct, stage ->
                             loadProgress = pct
                             loadStage = stage

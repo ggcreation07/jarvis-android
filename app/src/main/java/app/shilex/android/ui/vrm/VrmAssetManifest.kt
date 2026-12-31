@@ -152,10 +152,11 @@ object VrmAssetPreflight {
         if (!buffer.isDirect) {
             throw IllegalStateException("[BUFFER_CHECK] GLB/VRM buffer must be native direct ByteBuffer")
         }
+        buffer.rewind()
         val cap = buffer.remaining()
         if (cap < 20 || (expectedByteSize > 0L && cap.toLong() != expectedByteSize)) {
             throw IllegalStateException(
-                "[BUFFER_CHECK] Direct buffer size mismatch: remaining=$cap, expected=$expectedByteSize",
+                "[BUFFER_CHECK] Direct buffer size mismatch: pos=${buffer.position()}, limit=${buffer.limit()}, cap=${buffer.capacity()}, remaining=$cap, expected=$expectedByteSize",
             )
         }
         val magic = buffer.order(ByteOrder.LITTLE_ENDIAN).getInt(0)
@@ -178,12 +179,14 @@ sealed class VrmAssetSource {
     abstract val byteSize: Long
     abstract fun readDirectBuffer(
         context: Context,
+        shouldCancel: () -> Boolean = { false },
         onProgress: ((bytesRead: Long, totalBytes: Long) -> Unit)? = null,
     ): ByteBuffer
 
     data class BundledAsset(val assetPath: String, override val byteSize: Long) : VrmAssetSource() {
         override fun readDirectBuffer(
             context: Context,
+            shouldCancel: () -> Boolean,
             onProgress: ((bytesRead: Long, totalBytes: Long) -> Unit)?,
         ): ByteBuffer {
             val appCtx = context.applicationContext
@@ -192,7 +195,7 @@ sealed class VrmAssetSource {
                 appCtx.assets.openFd(cleanPath).use { it.length }
             }.getOrDefault(-1L)
             val direct = appCtx.assets.open(cleanPath).use { input ->
-                streamToDirectBuffer(input, declaredLen, onProgress)
+                streamToDirectBuffer(input, declaredLen, shouldCancel, onProgress)
             }
             return VrmAssetPreflight.verifyDirectGlbBuffer(direct, declaredLen)
         }
@@ -201,28 +204,31 @@ sealed class VrmAssetSource {
     data class SideloadedFile(val filePath: String, override val byteSize: Long) : VrmAssetSource() {
         override fun readDirectBuffer(
             context: Context,
+            shouldCancel: () -> Boolean,
             onProgress: ((bytesRead: Long, totalBytes: Long) -> Unit)?,
         ): ByteBuffer {
-            return readDirectBufferFromFile(onProgress)
+            return readDirectBufferFromFile(shouldCancel, onProgress)
         }
 
         fun readDirectBufferFromFile(
+            shouldCancel: () -> Boolean = { false },
             onProgress: ((bytesRead: Long, totalBytes: Long) -> Unit)? = null,
         ): ByteBuffer {
             val file = File(filePath)
             val verifiedLen = VrmAssetPreflight.verifyReadableFile(file, byteSize)
             val direct = FileInputStream(file).use { input ->
-                streamToDirectBuffer(input, verifiedLen, onProgress)
+                streamToDirectBuffer(input, verifiedLen, shouldCancel, onProgress)
             }
             return VrmAssetPreflight.verifyDirectGlbBuffer(direct, verifiedLen)
         }
     }
 
     companion object {
-        private fun streamToDirectBuffer(
+        fun streamToDirectBuffer(
             input: InputStream,
             knownLength: Long,
-            onProgress: ((bytesRead: Long, totalBytes: Long) -> Unit)?,
+            shouldCancel: () -> Boolean = { false },
+            onProgress: ((bytesRead: Long, totalBytes: Long) -> Unit)? = null,
         ): ByteBuffer {
             if (knownLength in 1L..Int.MAX_VALUE.toLong()) {
                 val len = knownLength.toInt()
@@ -231,13 +237,17 @@ sealed class VrmAssetSource {
                 var total = 0L
                 var lastReport = 0L
                 while (true) {
+                    if (shouldCancel()) {
+                        throw java.util.concurrent.CancellationException("VRM stream read cancelled after $total/$knownLength bytes")
+                    }
                     val remaining = len - total.toInt()
                     if (remaining <= 0) break
                     val read = input.read(scratch, 0, minOf(scratch.size, remaining))
-                    if (read <= 0) break
+                    if (read < 0) break
+                    if (read == 0) continue
                     direct.put(scratch, 0, read)
                     total += read
-                    if (onProgress != null && (total - lastReport >= 1024 * 1024 || total >= knownLength)) {
+                    if (onProgress != null && (total - lastReport >= 512 * 1024 || total >= knownLength)) {
                         lastReport = total
                         onProgress(total, knownLength)
                     }
@@ -246,14 +256,33 @@ sealed class VrmAssetSource {
                     throw IOException("[BUFFER_READ] Incomplete VRM stream read: expected $knownLength bytes, read $total bytes")
                 }
                 direct.flip()
+                if (direct.position() != 0 || direct.limit() != len || direct.remaining() != len) {
+                    throw IllegalStateException(
+                        "[BUFFER_READ] Direct buffer bounds invalid after flip: pos=${direct.position()}, limit=${direct.limit()}, expected=$len",
+                    )
+                }
                 onProgress?.invoke(total, knownLength)
                 return direct
             }
-            val bytes = input.readBytes()
+            val scratch = ByteArray(128 * 1024)
+            val baos = java.io.ByteArrayOutputStream()
+            var total = 0L
+            while (true) {
+                if (shouldCancel()) {
+                    throw java.util.concurrent.CancellationException("VRM un-sized stream read cancelled after $total bytes")
+                }
+                val read = input.read(scratch)
+                if (read < 0) break
+                if (read == 0) continue
+                baos.write(scratch, 0, read)
+                total += read
+                onProgress?.invoke(total, total)
+            }
+            val bytes = baos.toByteArray()
             onProgress?.invoke(bytes.size.toLong(), bytes.size.toLong())
             return ByteBuffer.allocateDirect(bytes.size).apply {
                 put(bytes)
-                rewind()
+                flip()
             }
         }
     }

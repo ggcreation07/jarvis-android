@@ -18,9 +18,33 @@ enum class VrmLoadStage(val label: String) {
     StreamingAsset("Streaming VRM buffer"),
     ParsingGltf("Parsing glTF asset"),
     UploadingGpuResources("Uploading textures & meshes"),
+    InitializingSurface("Initializing 3D surface"),
     Ready("3D Active"),
     Fallback2D("2D Fallback Active"),
     Failed("Render Error"),
+}
+
+/** Structured runtime watchdog snapshot captured during VRM streaming, parsing, GPU upload, and surface init. */
+data class VrmLoadDiagnosticSnapshot(
+    val characterId: String,
+    val stage: VrmLoadStage,
+    val lastMilestone: String,
+    val elapsedMs: Long,
+    val bytesProcessed: Long = 0L,
+    val expectedBytes: Long = 0L,
+    val bufferPosition: Int = 0,
+    val bufferLimit: Int = 0,
+    val bufferCapacity: Int = 0,
+    val gpuUploadProgress: Float = 0f,
+    val coroutineActive: Boolean = true,
+    val hasSwapChain: Boolean = false,
+    val firstFrameRendered: Boolean = false,
+) {
+    fun formatSummary(): String =
+        "stage=${stage.name}, milestone=$lastMilestone, elapsed=${elapsedMs}ms, " +
+            "bytes=$bytesProcessed/$expectedBytes, buf=$bufferPosition/$bufferLimit/$bufferCapacity, " +
+            "gpu=${(gpuUploadProgress * 100f).toInt()}%, active=$coroutineActive, " +
+            "swapChain=$hasSwapChain, firstFrame=$firstFrameRendered"
 }
 
 /** Framing presets for the Developer Avatar Test Mode camera. */

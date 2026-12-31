@@ -1,8 +1,7 @@
 package app.shilex.android.ui.vrm
 
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
+import android.os.SystemClock
 import android.view.Surface
 import android.view.TextureView
 import androidx.compose.runtime.Composable
@@ -45,9 +44,6 @@ import com.google.android.filament.gltfio.Gltfio
 import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 import java.util.Locale
 import kotlin.math.cos
@@ -123,6 +119,7 @@ fun FilamentVrmView(
     lightingOverride: VrmLightingOverride? = null,
     devOverride: VrmDevTestOverride? = null,
     forceLowMemoryFallback: Boolean = false,
+    reloadKey: Int = 0,
     onLoadProgress: ((Float, VrmLoadStage) -> Unit)? = null,
     onRuntimeStats: ((VrmSceneRuntimeStats) -> Unit)? = null,
     onMotionPose: ((VrmHumanoidPose) -> Unit)? = null,
@@ -149,13 +146,17 @@ fun FilamentVrmView(
     val latestOnError by rememberUpdatedState(onRenderError)
 
     val controller = remember(assetData.characterId) { VrmMotionController() }
-    var holder by remember(assetData.characterId, assetData.sourceLabel, assetData.source.byteSize, forceLowMemoryFallback) {
+    var activeSessionId by remember(assetData.characterId, assetData.sourceLabel, assetData.source.byteSize, forceLowMemoryFallback, reloadKey) {
+        mutableStateOf(0)
+    }
+    var holder by remember(assetData.characterId, assetData.sourceLabel, assetData.source.byteSize, forceLowMemoryFallback, reloadKey) {
         mutableStateOf<FilamentSceneHolder?>(null)
     }
 
-    // 1. Clean native Filament resources only when the active asset key changes or composable leaves tree.
-    DisposableEffect(assetData.characterId, assetData.sourceLabel, assetData.source.byteSize, forceLowMemoryFallback) {
+    // 1. Clean native Filament resources only when the active asset key / reload changes or composable leaves tree.
+    DisposableEffect(assetData.characterId, assetData.sourceLabel, assetData.source.byteSize, forceLowMemoryFallback, reloadKey) {
         onDispose {
+            activeSessionId = -1
             holder?.let {
                 VrmDiagnosticLog.info("Releasing Filament 3D scene for ${assetData.characterId}")
                 it.destroy()
@@ -164,102 +165,83 @@ fun FilamentVrmView(
         }
     }
 
-    // 2. Async background IO streaming + Main-thread Filament scene creation (never retains 43 MB buffer in Compose state).
-    LaunchedEffect(assetData.characterId, assetData.sourceLabel, assetData.source.byteSize, forceLowMemoryFallback) {
+    // 2. Non-blocking incremental pipeline: Dispatchers.IO stream -> frame yields -> glTF parse -> async GPU upload -> Surface init.
+    LaunchedEffect(assetData.characterId, assetData.sourceLabel, assetData.source.byteSize, forceLowMemoryFallback, reloadKey) {
+        val sessionId = VrmLoadPipeline.nextSessionId()
+        activeSessionId = sessionId
         val appCtx = context.applicationContext
         val memBefore = VrmMemorySnapshot.capture(appCtx)
-        val budget = VrmMemoryGuard.checkLoadBudget(
-            snapshot = memBefore,
-            assetByteSize = assetData.source.byteSize,
+
+        val outcome = VrmLoadPipeline.run(
+            scope = this,
+            context = appCtx,
+            assetData = assetData,
+            memorySnapshot = memBefore,
             forceLowMemoryFallback = forceLowMemoryFallback,
+            lowMemoryDevice = memBefore.isLowRamDevice,
+            sessionFactory = { lowMem ->
+                FilamentSceneHolder.createSession(
+                    data = assetData,
+                    lowMemoryDevice = lowMem,
+                    onSwapChainError = { err ->
+                        if (activeSessionId == sessionId) {
+                            VrmDiagnosticLog.error("Stage=SWAPCHAIN_CREATE: $err")
+                            latestOnLoadProgress?.invoke(0f, VrmLoadStage.Failed)
+                            latestOnError("Stage=SWAPCHAIN_CREATE: $err")
+                        }
+                    },
+                )
+            },
+            streamBuffer = { shouldCancel, onProgress ->
+                assetData.source.readDirectBuffer(appCtx, shouldCancel = shouldCancel, onProgress = onProgress)
+            },
+            onStageProgress = { pct, stage ->
+                if (activeSessionId == sessionId) {
+                    latestOnLoadProgress?.invoke(pct, stage)
+                }
+            },
+            clockMs = { SystemClock.elapsedRealtime() },
         )
-        if (!budget.allowed) {
-            val reason = budget.reason ?: "Insufficient memory for 3D VRM asset"
-            VrmDiagnosticLog.warn("Memory guard triggered for ${assetData.characterId}: $reason | ${memBefore.formatSummary()}")
-            latestOnLoadProgress?.invoke(0f, VrmLoadStage.Fallback2D)
-            latestOnError(reason)
+
+        if (activeSessionId != sessionId) {
+            if (outcome is VrmPipelineOutcome.SurfacePending) {
+                (outcome.sceneHandle as? FilamentSceneHolder)?.destroy()
+            }
             return@LaunchedEffect
         }
 
-        VrmDiagnosticLog.info(
-            "Streaming ${assetData.sourceLabel} (%.2f MB) | ${memBefore.formatSummary()}"
-                .format(Locale.US, assetData.source.byteSize / (1024f * 1024f)),
-        )
-        latestOnLoadProgress?.invoke(0.05f, VrmLoadStage.StreamingAsset)
-        val mainHandler = Handler(Looper.getMainLooper())
-
-        var currentStage = "BUFFER_READ"
-        try {
-            val (directBuf, ioMs) = withContext(Dispatchers.IO) {
-                val t0 = android.os.SystemClock.elapsedRealtime()
-                val direct = assetData.source.readDirectBuffer(appCtx) { bytesRead, totalBytes ->
-                    val frac = if (totalBytes > 0L) (bytesRead.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0.5f
-                    mainHandler.post {
-                        latestOnLoadProgress?.invoke(0.05f + frac * 0.65f, VrmLoadStage.StreamingAsset)
-                    }
-                }
-                direct to (android.os.SystemClock.elapsedRealtime() - t0)
+        when (outcome) {
+            is VrmPipelineOutcome.SurfacePending -> {
+                val created = outcome.sceneHandle as FilamentSceneHolder
+                holder?.destroy()
+                holder = created
+                latestOnRuntimeStats?.invoke(outcome.stats)
+                VrmDiagnosticLog.info(
+                    "Scene uploaded ${assetData.characterId} (waiting for first SwapChain frame): " +
+                        "total=${outcome.stats.totalLoadMs}ms gltf=${outcome.stats.gltfCreateMs}ms gpu=${outcome.stats.resourceUploadMs}ms " +
+                        "bones=${outcome.stats.boundFilamentBones}/${outcome.stats.mappedBones} " +
+                        "springs=${outcome.stats.boundSpringJoints}/${outcome.stats.totalSpringJoints} " +
+                        "morphTargets=${outcome.stats.maxMorphTargetCount} | ${outcome.stats.memoryAfterLoad.formatSummary()}",
+                )
             }
-            coroutineContext.ensureActive()
-
-            currentStage = "FILAMENT_INIT"
-            latestOnLoadProgress?.invoke(0.76f, VrmLoadStage.ParsingGltf)
-            val result = FilamentSceneHolder.create(
-                context = appCtx,
-                data = assetData,
-                directBuf = directBuf,
-                ioStreamMs = ioMs,
-                lowMemoryDevice = memBefore.isLowRamDevice,
-                onStageUpdate = { pct, stage ->
-                    currentStage = stage.name
-                    latestOnLoadProgress?.invoke(pct, stage)
-                },
-                onError = { err ->
-                    VrmDiagnosticLog.error("Stage=SWAPCHAIN_CREATE: $err")
-                    latestOnLoadProgress?.invoke(0f, VrmLoadStage.Failed)
-                    latestOnError("Stage=SWAPCHAIN_CREATE: $err")
-                },
-            )
-            // If coroutine was cancelled while initializing, destroy immediately so native Engine never leaks.
-            try {
-                coroutineContext.ensureActive()
-            } catch (cancel: CancellationException) {
-                result.holder.destroy()
-                throw cancel
+            is VrmPipelineOutcome.Fallback2D -> {
+                latestOnError(outcome.reason)
             }
-
-            holder?.destroy()
-            holder = result.holder
-            latestOnRuntimeStats?.invoke(result.stats)
-            latestOnLoadProgress?.invoke(1.0f, VrmLoadStage.Ready)
-            VrmDiagnosticLog.info(
-                "3D Ready ${assetData.characterId}: total=${result.stats.totalLoadMs}ms " +
-                    "(io=${result.stats.ioStreamMs}ms gltf=${result.stats.gltfCreateMs}ms gpu=${result.stats.resourceUploadMs}ms) " +
-                    "bones=${result.stats.boundFilamentBones}/${result.stats.mappedBones} " +
-                    "springs=${result.stats.boundSpringJoints}/${result.stats.totalSpringJoints} " +
-                    "morphTargets=${result.stats.maxMorphTargetCount} | ${result.stats.memoryAfterLoad.formatSummary()}",
-            )
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (oom: OutOfMemoryError) {
-            val msg = "Stage=$currentStage: OutOfMemoryError loading/rendering ${assetData.sourceLabel} (${oom.message})"
-            VrmDiagnosticLog.error(msg, oom)
-            latestOnLoadProgress?.invoke(0f, VrmLoadStage.Fallback2D)
-            latestOnError(msg)
-        } catch (t: Throwable) {
-            val raw = t.message ?: "${t.javaClass.simpleName}: Filament 3D renderer unavailable"
-            val msg = if (raw.contains("Stage=")) raw else "Stage=$currentStage: $raw"
-            VrmDiagnosticLog.error("Filament init/load failed for ${assetData.characterId}: $msg", t)
-            latestOnLoadProgress?.invoke(0f, VrmLoadStage.Failed)
-            latestOnError(msg)
+            is VrmPipelineOutcome.Failed -> {
+                latestOnError(outcome.reason)
+            }
         }
     }
 
     // 3. Frame-synchronized real 3D skeletal + blendshape + SpringBone render loop (paused offscreen).
+    // Only transitions VrmLoadStage to Ready ("3D Active") AFTER the first real SwapChain frame completes!
     LaunchedEffect(lifecycleOwner, holder) {
         val sceneHolder = holder ?: return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var lastNs = 0L
+            var firstFrameReported = false
+            val surfaceWaitStartMs = SystemClock.elapsedRealtime()
+
             while (true) {
                 val frameNs = withFrameNanos { it }
                 if (lastNs == 0L) {
@@ -283,7 +265,7 @@ fun FilamentVrmView(
                     devOverride = latestDevOverride,
                 )
                 latestOnMotionPose?.invoke(pose)
-                try {
+                val rendered = try {
                     sceneHolder.applyPoseAndRender(
                         pose = pose,
                         showFullBody = latestFullBody,
@@ -292,10 +274,29 @@ fun FilamentVrmView(
                     )
                 } catch (t: Throwable) {
                     val msg = t.message ?: "Filament frame render failed"
-                    VrmDiagnosticLog.error("Filament render error: $msg", t)
+                    VrmDiagnosticLog.error("Stage=FRAME_RENDER: $msg", t)
                     latestOnLoadProgress?.invoke(0f, VrmLoadStage.Failed)
-                    latestOnError(msg)
+                    latestOnError("Stage=FRAME_RENDER: $msg")
                     break
+                }
+
+                if (rendered && !firstFrameReported) {
+                    firstFrameReported = true
+                    VrmDiagnosticLog.info(
+                        "Stage=RENDER_READY: First 3D frame rendered for ${assetData.characterId} " +
+                            "(viewport=${sceneHolder.viewportSummary()}, swapChain=true)",
+                    )
+                    latestOnLoadProgress?.invoke(1.0f, VrmLoadStage.Ready)
+                } else if (!firstFrameReported) {
+                    val waitMs = SystemClock.elapsedRealtime() - surfaceWaitStartMs
+                    if (waitMs > VrmLoadPipeline.DEFAULT_SURFACE_READY_TIMEOUT_MS) {
+                        val msg = "Stage=SWAPCHAIN_TIMEOUT: No 3D SwapChain frame after ${waitMs}ms " +
+                            "(${sceneHolder.surfaceDiagnosticSummary()})"
+                        VrmDiagnosticLog.error(msg)
+                        latestOnLoadProgress?.invoke(0f, VrmLoadStage.Failed)
+                        latestOnError(msg)
+                        break
+                    }
                 }
             }
         }
@@ -344,11 +345,6 @@ private class FilamentSceneHolder private constructor(
     private val modelHeight: Float,
     private val onSwapChainError: (String) -> Unit,
 ) {
-    data class CreateResult(
-        val holder: FilamentSceneHolder,
-        val stats: VrmSceneRuntimeStats,
-    )
-
     private var uiHelper: UiHelper? = null
     private var swapChain: SwapChain? = null
     private var attachedView: TextureView? = null
@@ -410,12 +406,18 @@ private class FilamentSceneHolder private constructor(
         attachedView = null
     }
 
+    fun viewportSummary(): String = "${view.viewport.width}x${view.viewport.height}"
+
+    fun surfaceDiagnosticSummary(): String =
+        "hasSwapChain=${swapChain != null}, uiHelperReady=${uiHelper?.isReadyToRender == true}, " +
+            "viewAttached=${attachedView != null}, textureAvailable=${attachedView?.isAvailable == true}, viewport=${viewportSummary()}"
+
     fun applyPoseAndRender(
         pose: VrmHumanoidPose,
         showFullBody: Boolean,
         cameraOverride: VrmCameraOverride?,
         lightingOverride: VrmLightingOverride?,
-    ) {
+    ): Boolean {
         val tm = engine.transformManager
         val rm = engine.renderableManager
 
@@ -498,13 +500,15 @@ private class FilamentSceneHolder private constructor(
         applyMorphWeights(pose, rm)
 
         // 6. Render frame if native SwapChain is attached and ready.
-        val sc = swapChain ?: return
-        val helper = uiHelper ?: return
-        if (!helper.isReadyToRender) return
+        val sc = swapChain ?: return false
+        val helper = uiHelper ?: return false
+        if (!helper.isReadyToRender) return false
         if (renderer.beginFrame(sc, System.nanoTime())) {
             renderer.render(view)
             renderer.endFrame()
+            return true
         }
+        return false
     }
 
     private fun applyMorphWeights(pose: VrmHumanoidPose, rm: RenderableManager) {
@@ -622,37 +626,38 @@ private class FilamentSceneHolder private constructor(
     }
 
     companion object {
-        fun create(
-            context: Context,
+        fun createSession(
             data: VrmAssetResolution.Available,
-            directBuf: ByteBuffer,
-            ioStreamMs: Long,
             lowMemoryDevice: Boolean,
-            onStageUpdate: (Float, VrmLoadStage) -> Unit,
-            onError: (String) -> Unit,
-        ): CreateResult {
-            val totalT0 = android.os.SystemClock.elapsedRealtime()
-            FilamentNativeRuntime.ensureLoaded()
+            onSwapChainError: (String) -> Unit,
+        ): VrmNativeSession = object : VrmNativeSession {
+            private val sessionStartMs = SystemClock.elapsedRealtime()
+            private var gltfCreateMs = 0L
+            private var gpuStartMs = 0L
+            private var resourceUploadMs = 0L
 
-            var engine: Engine? = null
-            var renderer: Renderer? = null
-            var scene: Scene? = null
-            var view: View? = null
-            var cameraEntity = 0
-            val lightEntities = mutableListOf<Int>()
-            var materialProvider: UbershaderProvider? = null
-            var assetLoader: AssetLoader? = null
-            var resourceLoader: ResourceLoader? = null
-            var asset: FilamentAsset? = null
+            private var engine: Engine? = null
+            private var renderer: Renderer? = null
+            private var scene: Scene? = null
+            private var view: View? = null
+            private var camera: Camera? = null
+            private var cameraEntity = 0
+            private val lightEntities = mutableListOf<Int>()
+            private var materialProvider: UbershaderProvider? = null
+            private var assetLoader: AssetLoader? = null
+            private var resourceLoader: ResourceLoader? = null
+            private var asset: FilamentAsset? = null
+            private var handedOff = false
 
-            try {
+            override fun initAndCreateAsset(directBuf: ByteBuffer, sourceLabel: String) {
+                FilamentNativeRuntime.ensureLoaded()
                 val eng = Engine.create().also { engine = it }
-                val ren = eng.createRenderer().apply {
+                renderer = eng.createRenderer().apply {
                     clearOptions = clearOptions.apply {
                         clear = true
                         clearColor = doubleArrayOf(0.0, 0.0, 0.0, 0.0)
                     }
-                }.also { renderer = it }
+                }
                 val scn = eng.createScene().also { scene = it }
                 val vw = eng.createView().apply {
                     this.scene = scn
@@ -662,10 +667,10 @@ private class FilamentSceneHolder private constructor(
                 }.also { view = it }
 
                 cameraEntity = EntityManager.get().create()
-                val camera = eng.createCamera(cameraEntity)
-                vw.camera = camera
+                val cam = eng.createCamera(cameraEntity).also { camera = it }
+                vw.camera = cam
 
-                val keyLight = createDirectionalLight(
+                lightEntities += createDirectionalLight(
                     engine = eng,
                     scene = scn,
                     intensity = 95_000f,
@@ -674,8 +679,8 @@ private class FilamentSceneHolder private constructor(
                     g = 0.96f,
                     b = 0.92f,
                     castShadows = !lowMemoryDevice,
-                ).also { lightEntities += it }
-                val fillLight = createDirectionalLight(
+                )
+                lightEntities += createDirectionalLight(
                     engine = eng,
                     scene = scn,
                     intensity = 42_000f,
@@ -684,8 +689,8 @@ private class FilamentSceneHolder private constructor(
                     g = 0.88f,
                     b = 1.0f,
                     castShadows = false,
-                ).also { lightEntities += it }
-                val rimLight = createDirectionalLight(
+                )
+                lightEntities += createDirectionalLight(
                     engine = eng,
                     scene = scn,
                     intensity = 38_000f,
@@ -694,27 +699,64 @@ private class FilamentSceneHolder private constructor(
                     g = 0.86f,
                     b = 1.0f,
                     castShadows = false,
-                ).also { lightEntities += it }
+                )
 
                 val matProvider = UbershaderProvider(eng).also { materialProvider = it }
                 val aLoader = AssetLoader(eng, matProvider, EntityManager.get()).also { assetLoader = it }
 
-                val gltfT0 = android.os.SystemClock.elapsedRealtime()
+                val gltfT0 = SystemClock.elapsedRealtime()
                 directBuf.rewind()
                 val parsedAsset = aLoader.createAsset(directBuf)
                     ?: throw IllegalStateException(
-                        "Stage=GLTF_PARSE: Filament gltfio could not parse ${data.sourceLabel} (remaining=${directBuf.remaining()})",
+                        "Stage=GLTF_PARSE: Filament gltfio could not parse $sourceLabel (pos=${directBuf.position()}, limit=${directBuf.limit()}, remaining=${directBuf.remaining()})",
                     )
                 asset = parsedAsset
-                val gltfCreateMs = android.os.SystemClock.elapsedRealtime() - gltfT0
+                gltfCreateMs = SystemClock.elapsedRealtime() - gltfT0
+            }
 
-                onStageUpdate(0.88f, VrmLoadStage.UploadingGpuResources)
-                val resT0 = android.os.SystemClock.elapsedRealtime()
+            override fun beginAsyncResourceUpload(): Boolean {
+                val eng = engine ?: return false
+                val parsedAsset = asset ?: return false
+                gpuStartMs = SystemClock.elapsedRealtime()
                 val rLoader = ResourceLoader(eng).also { resourceLoader = it }
-                rLoader.loadResources(parsedAsset)
+                return rLoader.asyncBeginLoad(parsedAsset)
+            }
+
+            override fun stepAsyncResourceUpload(): Float {
+                val rLoader = resourceLoader ?: return 0f
+                rLoader.asyncUpdateLoad()
+                val prog = rLoader.asyncGetLoadProgress()
+                if (prog >= 1.0f && resourceUploadMs == 0L && gpuStartMs > 0L) {
+                    resourceUploadMs = SystemClock.elapsedRealtime() - gpuStartMs
+                }
+                return prog
+            }
+
+            override fun cancelAsyncResourceUpload() {
+                runCatching { resourceLoader?.asyncCancelLoad() }
+            }
+
+            override fun finalizeAssetScene(
+                context: Context?,
+                ioStreamMs: Long,
+            ): VrmPipelineSceneResult {
+                val eng = requireNotNull(engine)
+                val ren = requireNotNull(renderer)
+                val scn = requireNotNull(scene)
+                val vw = requireNotNull(view)
+                val cam = requireNotNull(camera)
+                val matProvider = requireNotNull(materialProvider)
+                val aLoader = requireNotNull(assetLoader)
+                val rLoader = requireNotNull(resourceLoader)
+                val parsedAsset = requireNotNull(asset)
+
+                if (resourceUploadMs == 0L && gpuStartMs > 0L) {
+                    resourceUploadMs = SystemClock.elapsedRealtime() - gpuStartMs
+                }
+
+                // Only release source GLB buffer AFTER async ResourceLoader finished decoding textures!
                 parsedAsset.releaseSourceData()
                 scn.addEntities(parsedAsset.entities)
-                val resourceUploadMs = android.os.SystemClock.elapsedRealtime() - resT0
 
                 val tm = eng.transformManager
                 val rm = eng.renderableManager
@@ -787,11 +829,11 @@ private class FilamentSceneHolder private constructor(
                     renderer = ren,
                     scene = scn,
                     view = vw,
-                    camera = camera,
+                    camera = cam,
                     cameraEntity = cameraEntity,
-                    keyLightEntity = keyLight,
-                    fillLightEntity = fillLight,
-                    rimLightEntity = rimLight,
+                    keyLightEntity = lightEntities[0],
+                    fillLightEntity = lightEntities[1],
+                    rimLightEntity = lightEntities[2],
                     materialProvider = matProvider,
                     assetLoader = aLoader,
                     resourceLoader = rLoader,
@@ -805,12 +847,13 @@ private class FilamentSceneHolder private constructor(
                     modelMinY = minY,
                     modelCenterY = centerY,
                     modelHeight = height,
-                    onSwapChainError = onError,
+                    onSwapChainError = onSwapChainError,
                 ).also {
                     it.exprBindings = data.metadata.expressionBindings
                 }
+                handedOff = true
 
-                val totalLoadMs = ioStreamMs + (android.os.SystemClock.elapsedRealtime() - totalT0)
+                val totalLoadMs = SystemClock.elapsedRealtime() - sessionStartMs
                 val stats = VrmSceneRuntimeStats(
                     characterId = data.characterId,
                     sourceLabel = data.sourceLabel,
@@ -832,8 +875,11 @@ private class FilamentSceneHolder private constructor(
                     totalLoadMs = totalLoadMs,
                     memoryAfterLoad = VrmMemorySnapshot.capture(context),
                 )
-                return CreateResult(holder = holder, stats = stats)
-            } catch (t: Throwable) {
+                return VrmPipelineSceneResult(sceneHandle = holder, stats = stats)
+            }
+
+            override fun destroy() {
+                if (handedOff) return
                 asset?.let { a ->
                     runCatching { scene?.removeEntities(a.entities) }
                     runCatching { assetLoader?.destroyAsset(a) }
@@ -854,7 +900,6 @@ private class FilamentSceneHolder private constructor(
                 runCatching { view?.let { engine?.destroyView(it) } }
                 runCatching { scene?.let { engine?.destroyScene(it) } }
                 runCatching { engine?.destroy() }
-                throw t
             }
         }
 
