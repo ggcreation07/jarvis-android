@@ -181,6 +181,61 @@ val fetchVoskModel by tasks.registering {
 android.sourceSets["main"].assets.srcDir(voskAssets)
 tasks.named("preBuild") { dependsOn(fetchVoskModel) }
 
+// Mina pilot 3D VRM (Jade R6 Green, 45,269,136 bytes): if omitted from source sync/CI snapshots,
+// fetch automatically into generated assets and verify exact byte size + SHA-256 without duplicating src/main/assets.
+val minaVrmBytes = 45_269_136L
+val minaVrmSha256 = "b4ffd9a157ee8217d287ac00a73bb9c864b485dbacce602ad1e29f45c120895e"
+val minaVrmUrl = "https://drive.usercontent.google.com/download?id=1xh5JfSludQK-Uijy4PBkLR1JSuOhMfBU&export=download&confirm=t"
+val vrmGeneratedAssets = layout.buildDirectory.dir("generated/vrm-assets")
+
+val fetchMinaVrmAsset by tasks.registering {
+    val staticAsset = file("src/main/assets/avatars/f_cloud.vrm")
+    val outDir = vrmGeneratedAssets.get().asFile
+    val generatedAsset = outDir.resolve("avatars/f_cloud.vrm")
+    outputs.dir(outDir)
+    doLast {
+        if (staticAsset.isFile && staticAsset.length() == minaVrmBytes) {
+            if (generatedAsset.exists()) generatedAsset.delete()
+            return@doLast
+        }
+        if (generatedAsset.isFile && generatedAsset.length() == minaVrmBytes) {
+            return@doLast
+        }
+        generatedAsset.parentFile.mkdirs()
+        val tmp = generatedAsset.parentFile.resolve("f_cloud.vrm.download")
+        val conn = (uri(minaVrmUrl).toURL().openConnection() as java.net.HttpURLConnection).apply {
+            instanceFollowRedirects = true
+            connectTimeout = 20_000
+            readTimeout = 120_000
+            setRequestProperty("User-Agent", "Mozilla/5.0")
+        }
+        val md = MessageDigest.getInstance("SHA-256")
+        var total = 0L
+        conn.inputStream.use { input ->
+            tmp.outputStream().use { out ->
+                val buf = ByteArray(256 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    md.update(buf, 0, n)
+                    total += n
+                }
+            }
+        }
+        val digest = md.digest().joinToString("") { "%02x".format(it) }
+        check(total == minaVrmBytes && digest == minaVrmSha256) {
+            tmp.delete()
+            "Mina f_cloud.vrm download failed verification (size=$total expected=$minaVrmBytes, sha256=$digest)"
+        }
+        if (generatedAsset.exists()) generatedAsset.delete()
+        check(tmp.renameTo(generatedAsset)) { "Failed moving $tmp to $generatedAsset" }
+    }
+}
+
+android.sourceSets["main"].assets.srcDir(vrmGeneratedAssets)
+tasks.named("preBuild") { dependsOn(fetchMinaVrmAsset) }
+
 // Firebase config (app/google-services.json) is private to the publisher and not in the repo.
 // Without it the build still works; usage statistics are then simply off.
 if (file("google-services.json").exists()) apply(plugin = "com.google.gms.google-services")

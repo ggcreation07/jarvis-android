@@ -207,6 +207,8 @@ data class VrmModelMetadata(
     val springChains: List<VrmSpringChain>,
     val validation: VrmValidationReport,
     val facesNegativeZ: Boolean = true,
+    val meshMorphTargetNames: List<String> = emptyList(),
+    val unmappedBlendShapeGroups: List<String> = emptyList(),
 )
 
 /** Explicit validation verdict ensuring missing/corrupt/unrigged models fail cleanly to 2D fallback. */

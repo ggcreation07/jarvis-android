@@ -134,13 +134,14 @@ object GlbVrmParser {
         }
 
         val expressions = LinkedHashMap<VrmExpression, MutableList<VrmMorphBinding>>()
+        val unmappedGroups = mutableListOf<String>()
         when (format) {
-            VrmModelFormat.Vrm1 -> parseVrm1Expressions(vrm1!!, nodes, expressions)
-            VrmModelFormat.Vrm0 -> parseVrm0Expressions(vrm0!!, meshes, nodes, expressions)
+            VrmModelFormat.Vrm1 -> parseVrm1Expressions(vrm1!!, nodes, expressions, unmappedGroups)
+            VrmModelFormat.Vrm0 -> parseVrm0Expressions(vrm0!!, meshes, nodes, expressions, unmappedGroups)
             VrmModelFormat.Glb, VrmModelFormat.Invalid -> Unit
         }
         // Always supplement from mesh extras.targetNames for GLB / unmapped presets / Japanese VRoid morph names.
-        parseMorphTargetNamesFallback(meshes, nodes, expressions)
+        val meshMorphTargets = parseMorphTargetNamesFallback(meshes, nodes, expressions)
 
         val springChains = when (format) {
             VrmModelFormat.Vrm1 -> if (vrm1Spring != null) parseVrm1SpringBones(vrm1Spring) else emptyList()
@@ -245,6 +246,8 @@ object GlbVrmParser {
             springChains = springChains,
             validation = report,
             facesNegativeZ = facesNegativeZ,
+            meshMorphTargetNames = meshMorphTargets,
+            unmappedBlendShapeGroups = unmappedGroups,
         )
     }
 
@@ -338,12 +341,17 @@ object GlbVrmParser {
         vrm1: JSONObject,
         nodes: JSONArray,
         out: MutableMap<VrmExpression, MutableList<VrmMorphBinding>>,
+        unmappedOut: MutableList<String>,
     ) {
         val presets = vrm1.optJSONObject("expressions")?.optJSONObject("preset") ?: return
         val keys = presets.keys()
         while (keys.hasNext()) {
             val key = keys.next()
-            val expr = VrmExpression.fromPresetName(key) ?: continue
+            val expr = VrmExpression.fromPresetName(key)
+            if (expr == null) {
+                unmappedOut += key
+                continue
+            }
             val binds = presets.optJSONObject(key)?.optJSONArray("morphTargetBinds") ?: continue
             val list = out.getOrPut(expr) { mutableListOf() }
             for (i in 0 until binds.length()) {
@@ -363,6 +371,7 @@ object GlbVrmParser {
         meshes: JSONArray,
         nodes: JSONArray,
         out: MutableMap<VrmExpression, MutableList<VrmMorphBinding>>,
+        unmappedOut: MutableList<String>,
     ) {
         val groups = vrm0.optJSONObject("blendShapeMaster")?.optJSONArray("blendShapeGroups") ?: return
         val meshToNodes = HashMap<Int, MutableList<Int>>()
@@ -372,13 +381,20 @@ object GlbVrmParser {
         }
         for (gi in 0 until groups.length()) {
             val g = groups.optJSONObject(gi) ?: continue
-            val exprName = g.optString("presetName", "").let {
-                if (it.isBlank() || it.equals("unknown", ignoreCase = true)) g.optString("name", "") else it
+            val rawPreset = g.optString("presetName", "").trim()
+            val rawName = g.optString("name", "").trim()
+            val exprName = if (rawPreset.isBlank() || rawPreset.equals("unknown", ignoreCase = true)) rawName else rawPreset
+            val expr = VrmExpression.fromPresetName(exprName)
+            if (expr == null) {
+                if (exprName.isNotEmpty()) unmappedOut += exprName
+                continue
             }
-            val expr = VrmExpression.fromPresetName(exprName) ?: continue
             val binds = g.optJSONArray("binds") ?: continue
             // Neutral in VRM 0.x legitimately has 0 binds (rest pose = weights 0).
-            if (binds.length() == 0 && expr != VrmExpression.Neutral) continue
+            if (binds.length() == 0 && expr != VrmExpression.Neutral) {
+                unmappedOut += "$exprName (0 binds)"
+                continue
+            }
             val list = out.getOrPut(expr) { mutableListOf() }
             for (bi in 0 until binds.length()) {
                 val b = binds.optJSONObject(bi) ?: continue
@@ -398,22 +414,28 @@ object GlbVrmParser {
         meshes: JSONArray,
         nodes: JSONArray,
         out: MutableMap<VrmExpression, MutableList<VrmMorphBinding>>,
-    ) {
+    ): List<String> {
         val meshToNodes = HashMap<Int, MutableList<Int>>()
         for (ni in 0 until nodes.length()) {
             val mIdx = nodes.optJSONObject(ni)?.optInt("mesh", -1) ?: -1
             if (mIdx >= 0) meshToNodes.getOrPut(mIdx) { mutableListOf() }.add(ni)
         }
+        val allNames = mutableListOf<String>()
         for (mi in 0 until meshes.length()) {
             val targetNames = meshes.optJSONObject(mi)?.optJSONObject("extras")?.optJSONArray("targetNames") ?: continue
-            val refNodes = meshToNodes[mi] ?: continue
+            val refNodes = meshToNodes[mi]
             for (ti in 0 until targetNames.length()) {
-                val expr = VrmExpression.fromPresetName(targetNames.optString(ti, "")) ?: continue
+                val rawTarget = targetNames.optString(ti, "").trim()
+                if (rawTarget.isNotEmpty()) allNames += rawTarget
+                val expr = VrmExpression.fromPresetName(rawTarget) ?: continue
                 if (out.containsKey(expr)) continue
-                val list = out.getOrPut(expr) { mutableListOf() }
-                refNodes.forEach { ni -> list += VrmMorphBinding(ni, ti, 1f) }
+                if (refNodes != null) {
+                    val list = out.getOrPut(expr) { mutableListOf() }
+                    refNodes.forEach { ni -> list += VrmMorphBinding(ni, ti, 1f) }
+                }
             }
         }
+        return allNames
     }
 
     private fun parseVrm1SpringBones(springExt: JSONObject): List<VrmSpringChain> {

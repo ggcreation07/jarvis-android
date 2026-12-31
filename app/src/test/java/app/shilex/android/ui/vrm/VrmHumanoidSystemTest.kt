@@ -627,6 +627,11 @@ class VrmHumanoidSystemTest {
             val file = File(realAssetsRoot, assetPath)
             return if (file.isFile) file.length() else null
         }
+
+        override fun listAssets(dir: String): List<String> {
+            val sub = File(realAssetsRoot, dir)
+            return sub.list()?.filter { "$dir/$it" !in blockedPaths }.orEmpty()
+        }
     }
 
     private fun resolveRealAssetsRoot(): File {
@@ -742,6 +747,114 @@ class VrmHumanoidSystemTest {
             tempFilesDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun realMinaBlendshapeMappingsPreserveHonestCountsAndTargetNames() {
+        val tempFilesDir = Files.createTempDirectory("jarvis_vrm_expr_audit").toFile()
+        try {
+            VrmAssetRepository.invalidateCache()
+            val access = FakeApkAssetAccess(tempFilesDir, resolveRealAssetsRoot())
+            val res = VrmAssetRepository.loadAndValidateWithAccess(access, "f_cloud") as VrmAssetResolution.Available
+            val meta = res.metadata
+            val map = meta.expressionBindings
+
+            // Real Mina (Jade R6 Green) VRM 0.x preset & Japanese targetName binds:
+            assertEquals("Joy + Fun preset binds to Happy", 3, map[VrmExpression.Happy]?.size ?: 0)
+            assertEquals(1, map[VrmExpression.Angry]?.size ?: 0)
+            assertEquals(2, map[VrmExpression.Sad]?.size ?: 0)
+            assertEquals("Japanese なごみ morph target", 1, map[VrmExpression.Relaxed]?.size ?: 0)
+            assertEquals("Japanese びっくり morph target", 1, map[VrmExpression.Surprised]?.size ?: 0)
+            assertEquals("Neutral rest expression legitimately has 0 morph binds", 0, map[VrmExpression.Neutral]?.size ?: 0)
+
+            // Visemes & eye controls
+            listOf(VrmExpression.Aa, VrmExpression.Ih, VrmExpression.Ou, VrmExpression.Ee, VrmExpression.Oh).forEach { v ->
+                assertTrue("Expected viseme $v to be bound", (map[v]?.size ?: 0) >= 1)
+            }
+            listOf(VrmExpression.Blink, VrmExpression.BlinkLeft, VrmExpression.BlinkRight).forEach { b ->
+                assertTrue("Expected blink $b to be bound", (map[b]?.size ?: 0) >= 1)
+            }
+            assertEquals(76, meta.meshMorphTargetNames.size)
+            assertTrue("Should honestly report unmapped custom/ARKit groups", meta.unmappedBlendShapeGroups.size >= 50)
+        } finally {
+            VrmAssetRepository.invalidateCache()
+            tempFilesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun preflightRejectsTmpMissingWrongSizeAndCorruptHeadersBeforeFilament() {
+        val dir = Files.createTempDirectory("jarvis_vrm_preflight").toFile()
+        try {
+            // 1. Temporary files must never be handed to Filament.
+            val tmp = File(dir, "f_cloud.vrm.tmp.1234").apply { writeBytes(ByteArray(64)) }
+            assertTrue(runCatching { VrmAssetPreflight.verifyReadableFile(tmp, 64L) }.isFailure)
+
+            // 2. Nonexistent file fails at FILE_PREFLIGHT.
+            val missing = File(dir, "missing.vrm")
+            val missErr = runCatching { VrmAssetPreflight.verifyReadableFile(missing, 45_269_136L) }.exceptionOrNull()
+            assertTrue(missErr!!.message!!.contains("FILE_PREFLIGHT"))
+
+            // 3. Size mismatch fails at SIZE_VERIFICATION.
+            val wrongSize = File(dir, "short.vrm").apply { writeBytes(ByteArray(128)) }
+            val sizeErr = runCatching { VrmAssetPreflight.verifyReadableFile(wrongSize, 45_269_136L) }.exceptionOrNull()
+            assertTrue(sizeErr!!.message!!.contains("SIZE_VERIFICATION"))
+
+            // 4. Corrupt header bytes fail at HEADER_CHECK.
+            val badHdr = File(dir, "badhdr.vrm").apply { writeBytes(ByteArray(64) { 0x55 }) }
+            val hdrErr = runCatching { VrmAssetPreflight.verifyReadableFile(badHdr, 64L) }.exceptionOrNull()
+            assertTrue(hdrErr!!.message!!.contains("HEADER_CHECK"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun concurrentAsyncExtractionCompletesOnceBeforeRendererReadsBufferAndPreservesOther11Fallbacks() {
+        val tempFilesDir = Files.createTempDirectory("jarvis_vrm_concurrent").toFile()
+        try {
+            VrmAssetRepository.invalidateCache()
+            val access = FakeApkAssetAccess(tempFilesDir, resolveRealAssetsRoot())
+
+            // Simulate AnimeTalkingAvatar + VrmDeveloperTestScreen resolving f_cloud concurrently on background threads.
+            val results = mutableListOf<VrmAssetResolution>()
+            val threads = List(3) {
+                Thread {
+                    val res = VrmAssetRepository.loadAndValidateWithAccess(access, "f_cloud")
+                    synchronized(results) { results += res }
+                }.also { it.start() }
+            }
+            threads.forEach { it.join() }
+
+            assertEquals(3, results.size)
+            results.forEach { res ->
+                assertTrue("Every concurrent caller must receive verified Available asset", res is VrmAssetResolution.Available)
+                val avail = res as VrmAssetResolution.Available
+                val src = avail.source as VrmAssetSource.SideloadedFile
+                val f = File(src.filePath)
+                assertTrue(f.exists() && f.isFile && f.canRead())
+                assertEquals(45_269_136L, f.length())
+                val direct = src.readDirectBufferFromFile()
+                assertTrue(direct.isDirect && direct.remaining() == 45_269_136)
+            }
+            // Synchronization ensures bundled APK asset is extracted only ONCE!
+            assertEquals(1, access.openCounts["avatars/f_cloud.vrm"] ?: 0)
+
+            // All other 11 characters stay on 2D fallback with explicit stage diagnostics and no regression.
+            val manifest = VrmAssetRepository.loadManifestWithAccess(access)
+            val other11 = manifest.entries.keys.filter { it != "f_cloud" }
+            assertEquals(11, other11.size)
+            other11.forEach { id ->
+                assertFalse(VrmAssetRepository.hasReal3DModelWithAccess(access, id))
+                val missing = VrmAssetRepository.loadAndValidateWithAccess(access, id) as VrmAssetResolution.MissingAsset
+                assertEquals("ASSET_MANAGER_OPEN", missing.failedStage)
+                assertTrue(missing.diagnosticDetail!!.contains("f_cloud.vrm"))
+            }
+        } finally {
+            VrmAssetRepository.invalidateCache()
+            tempFilesDir.deleteRecursively()
+        }
+    }
 }
+
 
 

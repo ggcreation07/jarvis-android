@@ -9,6 +9,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.Locale
@@ -45,13 +46,16 @@ data class VrmAvatarManifest(
                     val id = o.optString("id", "").trim()
                     if (id.isEmpty()) continue
                     val sizeBytes = o.optLong("sizeBytes", -1L).let { if (it > 0L) it else -1L }
+                    // APK AssetManager paths must be relative to assets/ (never prefixed with "assets/").
+                    val rawAssetPath = o.optString("assetPath", "avatars/$id.vrm").trim().removePrefix("assets/")
+                    val rawFallbackPath = o.optString("fallbackAssetPath", "avatars/$id.glb").trim().removePrefix("assets/")
                     map[id] = VrmManifestEntry(
                         id = id,
                         name = o.optString("name", id),
                         category = o.optString("category", "Female"),
                         isPilot = o.optBoolean("isPilot", false),
-                        assetPath = o.optString("assetPath", "avatars/$id.vrm"),
-                        fallbackAssetPath = o.optString("fallbackAssetPath", "avatars/$id.glb"),
+                        assetPath = rawAssetPath.ifEmpty { "avatars/$id.vrm" },
+                        fallbackAssetPath = rawFallbackPath.ifEmpty { "avatars/$id.glb" },
                         heightMeters = o.optDouble("heightMeters", 1.62).toFloat().coerceIn(1.2f, 2.2f),
                         expectedSizeBytes = sizeBytes,
                     )
@@ -77,18 +81,93 @@ interface VrmAssetAccess {
     fun openAsset(assetPath: String): InputStream
 
     fun assetLengthOrNull(assetPath: String): Long?
+
+    /** Strictly for diagnostic error reporting; never used to gate `openAsset`. */
+    fun listAssets(dir: String): List<String> = emptyList()
 }
 
-/** Standard Android implementation backed directly by `context.assets.open(...)` and `context.filesDir`. */
+/** Standard Android implementation backed strictly by `applicationContext.assets.open(...)` and `applicationContext.filesDir`. */
 class AndroidVrmAssetAccess(context: Context) : VrmAssetAccess {
     private val appContext = context.applicationContext
     override val filesDir: File
         get() = appContext.filesDir
 
-    override fun openAsset(assetPath: String): InputStream = appContext.assets.open(assetPath)
+    override fun openAsset(assetPath: String): InputStream {
+        val clean = assetPath.removePrefix("assets/")
+        return appContext.assets.open(clean)
+    }
 
-    override fun assetLengthOrNull(assetPath: String): Long? =
-        runCatching { appContext.assets.openFd(assetPath).use { it.length } }.getOrNull()
+    override fun assetLengthOrNull(assetPath: String): Long? {
+        val clean = assetPath.removePrefix("assets/")
+        return runCatching { appContext.assets.openFd(clean).use { it.length } }.getOrNull()
+    }
+
+    override fun listAssets(dir: String): List<String> {
+        val clean = dir.removePrefix("assets/").trim('/')
+        return runCatching { appContext.assets.list(clean)?.toList().orEmpty() }.getOrDefault(emptyList())
+    }
+}
+
+/** Preflight checks enforced immediately before Filament receives any file or native buffer. */
+object VrmAssetPreflight {
+    private const val GLB_MAGIC = 0x46546C67 // "glTF" little-endian
+    private const val GLB_VERSION_2 = 2
+
+    fun verifyReadableFile(file: File, expectedByteSize: Long): Long {
+        if (".tmp" in file.name) {
+            throw IllegalStateException("[FILE_PREFLIGHT] Refusing temporary file: ${file.absolutePath}")
+        }
+        val exists = file.exists()
+        val isFile = file.isFile
+        val canRead = file.canRead()
+        val len = if (exists && isFile) file.length() else -1L
+        if (!exists || !isFile || !canRead) {
+            throw IllegalStateException(
+                "[FILE_PREFLIGHT] File inaccessible: ${file.absolutePath} (exists=$exists, isFile=$isFile, canRead=$canRead, len=$len)",
+            )
+        }
+        if (len <= 20L || (expectedByteSize > 0L && len != expectedByteSize)) {
+            throw IllegalStateException(
+                "[SIZE_VERIFICATION] File size mismatch at ${file.absolutePath}: actual=$len bytes, expected=$expectedByteSize bytes",
+            )
+        }
+        val hdr = ByteArray(12)
+        val n = FileInputStream(file).use { it.read(hdr) }
+        if (n < 12) {
+            throw IllegalStateException("[HEADER_CHECK] Short header read ($n bytes) at ${file.absolutePath}")
+        }
+        val bb = ByteBuffer.wrap(hdr).order(ByteOrder.LITTLE_ENDIAN)
+        val magic = bb.int
+        val version = bb.int
+        val declaredLen = bb.int
+        if (magic != GLB_MAGIC || version != GLB_VERSION_2 || declaredLen < 20 || declaredLen.toLong() > len) {
+            throw IllegalStateException(
+                "[HEADER_CHECK] Invalid GLB/VRM header at ${file.absolutePath}: magic=0x${magic.toString(16)}, ver=$version, declared=$declaredLen, fileLen=$len",
+            )
+        }
+        return len
+    }
+
+    fun verifyDirectGlbBuffer(buffer: ByteBuffer, expectedByteSize: Long): ByteBuffer {
+        if (!buffer.isDirect) {
+            throw IllegalStateException("[BUFFER_CHECK] GLB/VRM buffer must be native direct ByteBuffer")
+        }
+        val cap = buffer.remaining()
+        if (cap < 20 || (expectedByteSize > 0L && cap.toLong() != expectedByteSize)) {
+            throw IllegalStateException(
+                "[BUFFER_CHECK] Direct buffer size mismatch: remaining=$cap, expected=$expectedByteSize",
+            )
+        }
+        val magic = buffer.order(ByteOrder.LITTLE_ENDIAN).getInt(0)
+        val version = buffer.order(ByteOrder.LITTLE_ENDIAN).getInt(4)
+        if (magic != GLB_MAGIC || version != GLB_VERSION_2) {
+            throw IllegalStateException(
+                "[BUFFER_CHECK] Direct buffer corrupt header: magic=0x${magic.toString(16)}, version=$version",
+            )
+        }
+        buffer.rewind()
+        return buffer
+    }
 }
 
 /**
@@ -107,12 +186,15 @@ sealed class VrmAssetSource {
             context: Context,
             onProgress: ((bytesRead: Long, totalBytes: Long) -> Unit)?,
         ): ByteBuffer {
+            val appCtx = context.applicationContext
+            val cleanPath = assetPath.removePrefix("assets/")
             val declaredLen = if (byteSize > 0L) byteSize else runCatching {
-                context.assets.openFd(assetPath).use { it.length }
+                appCtx.assets.openFd(cleanPath).use { it.length }
             }.getOrDefault(-1L)
-            return context.assets.open(assetPath).use { input ->
+            val direct = appCtx.assets.open(cleanPath).use { input ->
                 streamToDirectBuffer(input, declaredLen, onProgress)
             }
+            return VrmAssetPreflight.verifyDirectGlbBuffer(direct, declaredLen)
         }
     }
 
@@ -128,13 +210,11 @@ sealed class VrmAssetSource {
             onProgress: ((bytesRead: Long, totalBytes: Long) -> Unit)? = null,
         ): ByteBuffer {
             val file = File(filePath)
-            if (!file.isFile) {
-                throw FileNotFoundException("Extracted VRM file does not exist: ${file.absolutePath}")
+            val verifiedLen = VrmAssetPreflight.verifyReadableFile(file, byteSize)
+            val direct = FileInputStream(file).use { input ->
+                streamToDirectBuffer(input, verifiedLen, onProgress)
             }
-            val expected = if (byteSize > 0L) byteSize else file.length()
-            return FileInputStream(file).use { input ->
-                streamToDirectBuffer(input, expected, onProgress)
-            }
+            return VrmAssetPreflight.verifyDirectGlbBuffer(direct, verifiedLen)
         }
     }
 
@@ -163,7 +243,7 @@ sealed class VrmAssetSource {
                     }
                 }
                 if (total != knownLength) {
-                    throw IOException("Incomplete VRM stream read: expected $knownLength bytes, read $total bytes")
+                    throw IOException("[BUFFER_READ] Incomplete VRM stream read: expected $knownLength bytes, read $total bytes")
                 }
                 direct.flip()
                 onProgress?.invoke(total, knownLength)
@@ -179,7 +259,7 @@ sealed class VrmAssetSource {
     }
 }
 
-/** Sealed resolution state returned to UI & telemetry so missing assets fall back honestly. */
+/** Sealed resolution state returned to UI & telemetry so missing/corrupted assets report exact stage & cause. */
 sealed class VrmAssetResolution {
     data class Available(
         val characterId: String,
@@ -189,15 +269,26 @@ sealed class VrmAssetResolution {
         val heightMeters: Float,
     ) : VrmAssetResolution()
 
-    data class MissingAsset(val characterId: String, val expectedPaths: List<String>) : VrmAssetResolution()
+    data class MissingAsset(
+        val characterId: String,
+        val expectedPaths: List<String>,
+        val failedStage: String = "ASSET_MANAGER_OPEN",
+        val diagnosticDetail: String? = null,
+    ) : VrmAssetResolution()
 
-    data class InvalidAsset(val characterId: String, val sourceLabel: String, val reason: String) : VrmAssetResolution()
+    data class InvalidAsset(
+        val characterId: String,
+        val sourceLabel: String,
+        val reason: String,
+        val failedStage: String = "VRM_VALIDATION",
+    ) : VrmAssetResolution()
 }
 
 /**
- * Cached manifest + VRM/GLB asset loader using Android `AssetManager.open(...)` directly
+ * Cached manifest + VRM/GLB asset loader using Android `AssetManager.open("avatars/<id>.vrm")` directly
  * (never treating APK `assets/` as a filesystem directory), extracting large VRM assets cleanly
- * into `context.filesDir/avatars/` with exact byte-size verification and atomic replacement.
+ * into `context.applicationContext.filesDir/avatars/` with exact byte-size & header verification and
+ * atomic replacement.
  */
 object VrmAssetRepository {
     private const val MANIFEST_PATH = "avatars/avatar_manifest.json"
@@ -220,11 +311,11 @@ object VrmAssetRepository {
                 VrmAvatarManifest.parseJson(it.readText())
             }
         } catch (t: Throwable) {
-            VrmDiagnosticLog.error("Failed opening $MANIFEST_PATH via AssetManager.open", t)
+            VrmDiagnosticLog.error("Stage=MANIFEST_LOAD: failed opening '$MANIFEST_PATH' via AssetManager.open", t)
             null
         }
         if (loaded != null && loaded.entries.isNotEmpty()) {
-            VrmDiagnosticLog.info("Loaded avatar manifest (${loaded.entries.size} entries, pilot=${loaded.pilotCharacterId})")
+            VrmDiagnosticLog.info("Stage=MANIFEST_LOAD: loaded ${loaded.entries.size} entries (pilot=${loaded.pilotCharacterId})")
             cachedManifest = loaded
             return loaded
         }
@@ -255,14 +346,14 @@ object VrmAssetRepository {
         availabilityCache[characterId]?.let { return it }
         val manifest = loadManifestWithAccess(access)
         val entry = manifest.entryFor(characterId)
-        val primary = entry?.assetPath ?: "avatars/$characterId.vrm"
-        val secondary = entry?.fallbackAssetPath ?: "avatars/$characterId.glb"
+        val primary = (entry?.assetPath ?: "avatars/$characterId.vrm").removePrefix("assets/")
+        val secondary = (entry?.fallbackAssetPath ?: "avatars/$characterId.glb").removePrefix("assets/")
         val expectedBytes = resolveExpectedBytes(characterId, entry)
 
         val sideloadDir = File(access.filesDir, AVATARS_DIR)
         val foundCached = listOf("$characterId.vrm", "$characterId.glb").any { name ->
             val f = File(sideloadDir, name)
-            f.isFile && f.length() > 20L && (expectedBytes <= 0L || name.endsWith(".glb") || f.length() == expectedBytes)
+            f.isFile && f.canRead() && f.length() > 20L && (expectedBytes <= 0L || name.endsWith(".glb") || f.length() == expectedBytes)
         }
         val foundBundled = if (foundCached) {
             true
@@ -283,7 +374,8 @@ object VrmAssetRepository {
     }
 
     /**
-     * Resolves, extracts (when bundled in APK assets), and validates a character's 3D VRM/GLB asset.
+     * Resolves, extracts (when bundled in APK assets via `AssetManager.open("avatars/<id>.vrm")`),
+     * verifies readability + byte size + VRM header/rig, and returns the ready-to-render asset source.
      * Should always be invoked from a background IO dispatcher.
      */
     fun loadAndValidate(context: Context, characterId: String): VrmAssetResolution =
@@ -295,43 +387,53 @@ object VrmAssetRepository {
             val manifest = loadManifestWithAccess(access)
             val entry = manifest.entryFor(characterId)
             val height = entry?.heightMeters ?: if (characterId == MINA_CHARACTER_ID) 1.64f else 1.62f
-            val primary = entry?.assetPath ?: if (characterId == MINA_CHARACTER_ID) MINA_ASSET_PATH else "avatars/$characterId.vrm"
-            val secondary = entry?.fallbackAssetPath ?: "avatars/$characterId.glb"
+            val primary = (entry?.assetPath ?: if (characterId == MINA_CHARACTER_ID) MINA_ASSET_PATH else "avatars/$characterId.vrm")
+                .removePrefix("assets/")
+            val secondary = (entry?.fallbackAssetPath ?: "avatars/$characterId.glb")
+                .removePrefix("assets/")
             val expectedBytes = resolveExpectedBytes(characterId, entry)
 
             val avatarsDir = File(access.filesDir, AVATARS_DIR)
             val candidates = listOf(primary, secondary).distinct()
 
-            // 1. Check already-extracted / cached physical file in context.filesDir/avatars/.
+            var lastInvalidStage: String? = null
+            var lastInvalidReason: String? = null
+            var lastInvalidSource: String? = null
+
+            // 1. Check already-extracted / verified physical file in context.filesDir/avatars/.
             val primaryExt = primary.substringAfterLast('.', "vrm")
             val primaryCacheFile = File(avatarsDir, "$characterId.$primaryExt")
             val secondaryCacheFile = File(avatarsDir, "$characterId.glb")
 
             for (cachedFile in listOf(primaryCacheFile, secondaryCacheFile).distinctBy { it.name }) {
-                if (!cachedFile.isFile) continue
-                val actualLen = cachedFile.length()
+                if (!cachedFile.exists()) continue
+                val actualLen = if (cachedFile.isFile) cachedFile.length() else -1L
                 val enforcesExactSize = expectedBytes > 0L && cachedFile.name == primaryCacheFile.name
-                if (enforcesExactSize && actualLen != expectedBytes) {
-                    VrmDiagnosticLog.warn(
-                        "Cached VRM size mismatch for $characterId at ${cachedFile.absolutePath}: " +
-                            "found=$actualLen bytes, expected=$expectedBytes bytes. Re-extracting from APK assets if available.",
-                    )
-                    continue
+                val expectedForCheck = if (enforcesExactSize) expectedBytes else -1L
+
+                val preflightOk = runCatching {
+                    VrmAssetPreflight.verifyReadableFile(cachedFile, expectedForCheck)
                 }
-                if (actualLen <= 20L) {
-                    VrmDiagnosticLog.warn("Cached file too small ($actualLen bytes) at ${cachedFile.absolutePath}")
+                if (preflightOk.isFailure) {
+                    val preflightReason = preflightOk.exceptionOrNull()?.message ?: "Cached file failed preflight check"
+                    VrmDiagnosticLog.warn(
+                        "Stage=CACHE_CHECK: cached file ${cachedFile.absolutePath} invalid ($preflightReason); refreshing if bundled.",
+                    )
+                    lastInvalidStage = "CACHE_PREFLIGHT"
+                    lastInvalidReason = preflightReason
+                    lastInvalidSource = cachedFile.absolutePath
                     continue
                 }
 
                 val meta = try {
                     FileInputStream(cachedFile).use { GlbVrmParser.parseAndValidate(it, actualLen) }
                 } catch (t: Throwable) {
-                    VrmDiagnosticLog.error("Failed parsing cached VRM ${cachedFile.absolutePath}", t)
+                    VrmDiagnosticLog.error("Stage=CACHE_PARSE: failed parsing ${cachedFile.absolutePath}", t)
                     null
                 }
                 if (meta != null && meta.validation.isValid) {
                     VrmDiagnosticLog.info(
-                        "Asset cache hit for $characterId: ${cachedFile.absolutePath} ($actualLen bytes, ${meta.format})",
+                        "Stage=CACHE_HIT: verified ${cachedFile.absolutePath} ($actualLen bytes, canRead=${cachedFile.canRead()}, ${meta.format})",
                     )
                     return buildResolution(
                         characterId = characterId,
@@ -342,7 +444,6 @@ object VrmAssetRepository {
                     )
                 }
 
-                // Cached file was corrupted. If no bundled asset exists to overwrite it, fail cleanly as InvalidAsset.
                 val hasBundledReplacement = candidates.any { bundledAssetCanOpen(access, it) }
                 if (!hasBundledReplacement && meta != null) {
                     return buildResolution(
@@ -354,13 +455,11 @@ object VrmAssetRepository {
                     )
                 }
                 VrmDiagnosticLog.warn(
-                    "Cached VRM ${cachedFile.absolutePath} failed validation (${meta?.validation?.errorMessage ?: "IO error"}); refreshing from APK assets.",
+                    "Stage=CACHE_CHECK: ${cachedFile.absolutePath} failed rig validation (${meta?.validation?.errorMessage ?: "IO error"}); refreshing from APK assets.",
                 )
             }
 
-            // 2. Discover bundled APK asset using AssetManager.open(...) directly and extract atomically to filesDir.
-            var lastInvalidReason: String? = null
-            var lastInvalidSource: String? = null
+            // 2. Discover bundled APK asset via AssetManager.open("avatars/<id>.vrm") and extract atomically to filesDir.
             val attemptNotes = mutableListOf<String>()
 
             for (assetPath in candidates) {
@@ -374,17 +473,17 @@ object VrmAssetRepository {
                 val openedStream = try {
                     access.openAsset(assetPath)
                 } catch (fnf: FileNotFoundException) {
-                    attemptNotes += "AssetManager.open('$assetPath') -> not bundled (${fnf.message})"
+                    attemptNotes += "AssetManager.open('$assetPath') -> FileNotFoundException(${fnf.message})"
                     null
                 } catch (t: Throwable) {
-                    val msg = "AssetManager.open('$assetPath') failed: ${t.javaClass.simpleName}: ${t.message}"
-                    VrmDiagnosticLog.error(msg, t)
+                    val msg = "AssetManager.open('$assetPath') -> ${t.javaClass.simpleName}(${t.message})"
+                    VrmDiagnosticLog.error("Stage=ASSET_MANAGER_OPEN: $msg", t)
                     attemptNotes += msg
                     null
                 } ?: continue
 
                 VrmDiagnosticLog.info(
-                    "Discovered bundled APK asset '$assetPath' via AssetManager.open (declared=${fdLen ?: -1} bytes, expected=$targetBytes bytes)",
+                    "Stage=ASSET_MANAGER_OPEN: opened '$assetPath' (openFd=${fdLen ?: -1} bytes, expected=$targetBytes bytes)",
                 )
 
                 val fileName = "$characterId.${assetPath.substringAfterLast('.', "vrm")}"
@@ -407,49 +506,61 @@ object VrmAssetRepository {
                         )
                     }
                     is ExtractionResult.InvalidModel -> {
+                        lastInvalidStage = extraction.stage
                         lastInvalidReason = extraction.reason
-                        lastInvalidSource = "assets/$assetPath"
-                        VrmDiagnosticLog.error("Bundled asset 'assets/$assetPath' failed verification: ${extraction.reason}")
+                        lastInvalidSource = assetPath
+                        VrmDiagnosticLog.error("Stage=${extraction.stage}: bundled '$assetPath' rejected: ${extraction.reason}")
                     }
                     is ExtractionResult.StorageWriteFailed -> {
                         VrmDiagnosticLog.warn(
-                            "Could not extract '$assetPath' to ${destFile.absolutePath} (${extraction.reason}); falling back to direct AssetManager streaming.",
+                            "Stage=${extraction.stage}: could not extract '$assetPath' to ${destFile.absolutePath} (${extraction.reason}); attempting direct AssetManager buffer stream.",
                         )
                         val directMeta = runCatching {
                             access.openAsset(assetPath).use { GlbVrmParser.parseAndValidate(it, targetBytes) }
                         }.getOrNull()
-                        if (directMeta != null) {
+                        if (directMeta != null && directMeta.validation.isValid) {
                             return buildResolution(
                                 characterId = characterId,
-                                sourceLabel = "assets/$assetPath",
+                                sourceLabel = assetPath,
                                 source = VrmAssetSource.BundledAsset(assetPath, targetBytes),
                                 meta = directMeta,
                                 heightMeters = height,
                             )
                         }
+                        lastInvalidStage = extraction.stage
                         lastInvalidReason = extraction.reason
-                        lastInvalidSource = "assets/$assetPath"
+                        lastInvalidSource = assetPath
                     }
                 }
             }
 
             availabilityCache[characterId] = false
             if (lastInvalidReason != null && lastInvalidSource != null) {
-                return VrmAssetResolution.InvalidAsset(characterId, lastInvalidSource, lastInvalidReason)
+                return VrmAssetResolution.InvalidAsset(
+                    characterId = characterId,
+                    sourceLabel = lastInvalidSource,
+                    reason = lastInvalidReason,
+                    failedStage = lastInvalidStage ?: "VRM_VALIDATION",
+                )
             }
 
-            val expectedPaths = listOf(primaryCacheFile.absolutePath) + candidates.map { "assets/$it" }
-            VrmDiagnosticLog.error(
-                "VRM asset missing for $characterId. Attempts: ${attemptNotes.joinToString(" | ")}",
+            val apkAvatarsListing = access.listAssets(AVATARS_DIR)
+            val cacheStatus = "filesDir=${primaryCacheFile.absolutePath} (exists=${primaryCacheFile.exists()}, isFile=${primaryCacheFile.isFile}, canRead=${primaryCacheFile.canRead()}, len=${if (primaryCacheFile.isFile) primaryCacheFile.length() else -1L})"
+            val diag = "Stage=ASSET_MANAGER_OPEN failed for '$characterId' | $cacheStatus | ${attemptNotes.joinToString("; ")} | APK assets/avatars=${apkAvatarsListing.ifEmpty { listOf("<empty>") }}"
+            VrmDiagnosticLog.error(diag)
+            return VrmAssetResolution.MissingAsset(
+                characterId = characterId,
+                expectedPaths = listOf(primaryCacheFile.absolutePath) + candidates,
+                failedStage = "ASSET_MANAGER_OPEN",
+                diagnosticDetail = diag,
             )
-            return VrmAssetResolution.MissingAsset(characterId, expectedPaths)
         }
     }
 
     private sealed class ExtractionResult {
         data class Success(val byteCount: Long, val metadata: VrmModelMetadata) : ExtractionResult()
-        data class InvalidModel(val reason: String) : ExtractionResult()
-        data class StorageWriteFailed(val reason: String) : ExtractionResult()
+        data class InvalidModel(val stage: String, val reason: String) : ExtractionResult()
+        data class StorageWriteFailed(val stage: String, val reason: String) : ExtractionResult()
     }
 
     private fun extractAtomicallyAndValidate(
@@ -461,7 +572,7 @@ object VrmAssetRepository {
         val parent = destFile.parentFile
         if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
             runCatching { input.close() }
-            return ExtractionResult.StorageWriteFailed("Unable to create cache directory ${parent.absolutePath}")
+            return ExtractionResult.StorageWriteFailed("EXTRACTION_DIR", "Unable to create directory ${parent.absolutePath}")
         }
         val tmpFile = File(parent, "${destFile.name}.tmp.${System.nanoTime()}")
         var copiedBytes = 0L
@@ -480,18 +591,19 @@ object VrmAssetRepository {
             }
         } catch (t: Throwable) {
             tmpFile.delete()
-            return ExtractionResult.StorageWriteFailed("Stream copy failed after $copiedBytes bytes: ${t.message}")
+            return ExtractionResult.StorageWriteFailed("EXTRACTION_IO", "Stream copy failed after $copiedBytes bytes: ${t.javaClass.simpleName}: ${t.message}")
         }
 
         val actualLen = tmpFile.length()
         if (actualLen != copiedBytes || actualLen <= 20L) {
             tmpFile.delete()
-            return ExtractionResult.InvalidModel("Extracted file truncated: copied=$copiedBytes, onDisk=$actualLen")
+            return ExtractionResult.InvalidModel("SIZE_VERIFICATION", "Extracted file truncated: copied=$copiedBytes, onDisk=$actualLen")
         }
         if (expectedBytes > 0L && actualLen != expectedBytes) {
             tmpFile.delete()
             return ExtractionResult.InvalidModel(
-                "Extracted VRM byte-size mismatch for $assetPath: got $actualLen bytes, expected $expectedBytes bytes",
+                "SIZE_VERIFICATION",
+                "Extracted VRM byte-size mismatch for '$assetPath': got $actualLen bytes, expected $expectedBytes bytes",
             )
         }
 
@@ -499,11 +611,11 @@ object VrmAssetRepository {
             FileInputStream(tmpFile).use { GlbVrmParser.parseAndValidate(it, actualLen) }
         } catch (t: Throwable) {
             tmpFile.delete()
-            return ExtractionResult.InvalidModel("Extracted VRM parse failed: ${t.message}")
+            return ExtractionResult.InvalidModel("VRM_PARSE", "Extracted VRM parse failed: ${t.javaClass.simpleName}: ${t.message}")
         }
         if (!meta.validation.isValid) {
             tmpFile.delete()
-            return ExtractionResult.InvalidModel(meta.validation.errorMessage ?: "Extracted VRM failed humanoid validation")
+            return ExtractionResult.InvalidModel("VRM_VALIDATION", meta.validation.errorMessage ?: "Extracted VRM failed humanoid validation")
         }
 
         val moved = try {
@@ -519,13 +631,21 @@ object VrmAssetRepository {
             tmpFile.renameTo(destFile)
         }
 
-        if (!moved || !destFile.isFile || destFile.length() != actualLen) {
+        if (!moved) {
             tmpFile.delete()
-            return ExtractionResult.StorageWriteFailed("Atomic replace into ${destFile.absolutePath} failed")
+            return ExtractionResult.StorageWriteFailed("ATOMIC_REPLACE", "Atomic move to ${destFile.absolutePath} returned false")
+        }
+
+        val postVerify = runCatching { VrmAssetPreflight.verifyReadableFile(destFile, actualLen) }
+        if (postVerify.isFailure) {
+            return ExtractionResult.StorageWriteFailed(
+                "POST_EXTRACT_PREFLIGHT",
+                postVerify.exceptionOrNull()?.message ?: "Post-extract preflight failed",
+            )
         }
 
         VrmDiagnosticLog.info(
-            "Extracted & verified '$assetPath' -> ${destFile.absolutePath} ($actualLen bytes, ${meta.format}, bones=${meta.validation.totalMappedBones}, fingers=${meta.validation.fingerBoneCount}, exprs=${meta.validation.mappedExpressionCount}, springs=${meta.springChains.size})",
+            "Stage=EXTRACTED_AND_VERIFIED: '$assetPath' -> ${destFile.absolutePath} ($actualLen bytes, readable=${destFile.canRead()}, ${meta.format}, bones=${meta.validation.totalMappedBones}, fingers=${meta.validation.fingerBoneCount}, exprs=${meta.validation.mappedExpressionCount}, springs=${meta.springChains.size})",
         )
         return ExtractionResult.Success(byteCount = actualLen, metadata = meta)
     }
@@ -536,7 +656,7 @@ object VrmAssetRepository {
 
     private fun bundledAssetCanOpen(access: VrmAssetAccess, assetPath: String): Boolean {
         return try {
-            access.openAsset(assetPath).use { true }
+            access.openAsset(assetPath.removePrefix("assets/")).use { true }
         } catch (_: Throwable) {
             false
         }
@@ -552,16 +672,17 @@ object VrmAssetRepository {
         if (!meta.validation.isValid) {
             availabilityCache[characterId] = false
             val reason = meta.validation.errorMessage ?: "Invalid VRM/GLB humanoid rig"
-            VrmDiagnosticLog.error("VRM validation failed for $characterId ($sourceLabel): $reason")
+            VrmDiagnosticLog.error("Stage=VRM_VALIDATION: failed for $characterId ($sourceLabel): $reason")
             return VrmAssetResolution.InvalidAsset(
                 characterId = characterId,
                 sourceLabel = sourceLabel,
                 reason = reason,
+                failedStage = "VRM_VALIDATION",
             )
         }
         val sizeMb = source.byteSize / (1024f * 1024f)
         VrmDiagnosticLog.info(
-            "Validated $characterId ($sourceLabel, %.2f MB, ${meta.format}, bones=${meta.validation.totalMappedBones}, fingers=${meta.validation.fingerBoneCount}, exprs=${meta.validation.mappedExpressionCount}, springs=${meta.springChains.size})"
+            "Stage=VALIDATED: $characterId ($sourceLabel, %.2f MB, ${meta.format}, bones=${meta.validation.totalMappedBones}, fingers=${meta.validation.fingerBoneCount}, exprs=${meta.validation.mappedExpressionCount}, springs=${meta.springChains.size})"
                 .format(Locale.US, sizeMb),
         )
         availabilityCache[characterId] = true

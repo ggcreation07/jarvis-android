@@ -113,6 +113,7 @@ fun VrmDeveloperTestScreen(
 
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val appContext = remember(context) { context.applicationContext }
     val spec = remember { AnimeCharacterCatalog.resolve(AssistantCategory.Female, "f_cloud") }
     val visualTheme = remember(spec.id) { AvatarConfigRegistry.themeFor(spec) }
     val logEntries by VrmDiagnosticLog.entries.collectAsStateWithLifecycle()
@@ -125,7 +126,7 @@ fun VrmDeveloperTestScreen(
     var renderError by remember { mutableStateOf<String?>(null) }
     var forceLowMemoryFallback by remember { mutableStateOf(false) }
     var reloadNonce by remember { mutableIntStateOf(0) }
-    var memorySnapshot by remember { mutableStateOf(VrmMemorySnapshot.capture(context)) }
+    var memorySnapshot by remember { mutableStateOf(VrmMemorySnapshot.capture(appContext)) }
 
     // Camera & Lighting controls
     var camPreset by remember { mutableStateOf(VrmCameraPreset.FullBody) }
@@ -163,23 +164,25 @@ fun VrmDeveloperTestScreen(
 
     var activeTab by remember { mutableStateOf(DevLabTab.Actions) }
 
-    // Load & validate f_cloud.vrm header asynchronously.
+    // Load & validate f_cloud.vrm asynchronously via AssetManager.open -> filesDir extraction.
     LaunchedEffect(reloadNonce) {
         renderError = null
         runtimeStats = null
         loadProgress = 0.02f
         loadStage = VrmLoadStage.ValidatingHeader
-        VrmDiagnosticLog.info("Developer Lab: validating bundled Mina VRM (`f_cloud`)...")
+        VrmDiagnosticLog.info("Developer Lab: resolving Mina VRM ('f_cloud') via applicationContext...")
         val res = withContext(Dispatchers.IO) {
-            VrmAssetRepository.loadAndValidate(context.applicationContext, "f_cloud")
+            VrmAssetRepository.loadAndValidate(appContext, "f_cloud")
         }
         resolution = res
-        memorySnapshot = VrmMemorySnapshot.capture(context)
+        memorySnapshot = VrmMemorySnapshot.capture(appContext)
         if (res !is VrmAssetResolution.Available) {
             loadStage = VrmLoadStage.Failed
             val errMsg = when (res) {
-                is VrmAssetResolution.MissingAsset -> "Missing asset at ${res.expectedPaths.joinToString()}"
-                is VrmAssetResolution.InvalidAsset -> res.reason
+                is VrmAssetResolution.MissingAsset ->
+                    res.diagnosticDetail ?: "[${res.failedStage}] Missing asset at ${res.expectedPaths.joinToString()}"
+                is VrmAssetResolution.InvalidAsset ->
+                    "[${res.failedStage}] ${res.sourceLabel}: ${res.reason}"
                 else -> "Unavailable"
             }
             VrmDiagnosticLog.error("Developer Lab asset load error for f_cloud: $errMsg")
@@ -191,7 +194,7 @@ fun VrmDeveloperTestScreen(
     LaunchedEffect(speechSimActive, speechLevel, forcedViseme) {
         while (true) {
             delay(120L)
-            memorySnapshot = VrmMemorySnapshot.capture(context)
+            memorySnapshot = VrmMemorySnapshot.capture(appContext)
             if (speechSimActive) {
                 simClock += 0.12f
             }
@@ -681,7 +684,19 @@ fun VrmDeveloperTestScreen(
 
                     DevLabTab.Face -> {
                         SectionTitle("VRM Facial Blendshape Tester")
-                        val boundExprs = (resolution as? VrmAssetResolution.Available)?.metadata?.expressionBindings?.keys ?: emptySet()
+                        val availMeta = (resolution as? VrmAssetResolution.Available)?.metadata
+                        val exprMap = availMeta?.expressionBindings.orEmpty()
+                        val mappedWithMorphs = VrmExpression.entries.count { exprMap[it]?.isNotEmpty() == true }
+                        val totalMorphBinds = exprMap.values.sumOf { it.size }
+                        Text(
+                            text = if (availMeta != null) {
+                                "Mapped: $mappedWithMorphs/${VrmExpression.entries.size} presets ($totalMorphBinds morph binds · ${availMeta.meshMorphTargetNames.size} mesh targets · ${availMeta.unmappedBlendShapeGroups.size} unmapped/ARKit groups)"
+                            } else {
+                                "Blendshape audit unavailable until VRM asset loads (${loadStage.label})."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -700,11 +715,17 @@ fun VrmDeveloperTestScreen(
                                 VrmExpression.Surprised,
                                 VrmExpression.Neutral,
                             ).forEach { expr ->
-                                val hasBinding = expr in boundExprs
+                                val chipText = if (availMeta == null) {
+                                    "${expr.name} (unloaded)"
+                                } else {
+                                    val count = exprMap[expr]?.size ?: 0
+                                    val unit = if (count == 1) "bind" else "binds"
+                                    "${expr.name} ($count $unit)"
+                                }
                                 FilterChip(
                                     selected = forcedExpression == expr,
                                     onClick = { forcedExpression = expr },
-                                    label = { Text(if (hasBinding) expr.name else "${expr.name} (0 binds)") },
+                                    label = { Text(chipText) },
                                     modifier = Modifier.heightIn(min = 48.dp).testTag("expr_chip_${expr.name.lowercase()}"),
                                 )
                             }

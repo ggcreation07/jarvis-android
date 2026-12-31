@@ -154,6 +154,7 @@ fun FilamentVrmView(
         latestOnLoadProgress?.invoke(0.05f, VrmLoadStage.StreamingAsset)
         val mainHandler = Handler(Looper.getMainLooper())
 
+        var currentStage = "BUFFER_READ"
         try {
             val (directBuf, ioMs) = withContext(Dispatchers.IO) {
                 val t0 = android.os.SystemClock.elapsedRealtime()
@@ -167,6 +168,7 @@ fun FilamentVrmView(
             }
             coroutineContext.ensureActive()
 
+            currentStage = "FILAMENT_INIT"
             latestOnLoadProgress?.invoke(0.76f, VrmLoadStage.ParsingGltf)
             val result = FilamentSceneHolder.create(
                 context = appCtx,
@@ -174,11 +176,14 @@ fun FilamentVrmView(
                 directBuf = directBuf,
                 ioStreamMs = ioMs,
                 lowMemoryDevice = memBefore.isLowRamDevice,
-                onStageUpdate = { pct, stage -> latestOnLoadProgress?.invoke(pct, stage) },
+                onStageUpdate = { pct, stage ->
+                    currentStage = stage.name
+                    latestOnLoadProgress?.invoke(pct, stage)
+                },
                 onError = { err ->
-                    VrmDiagnosticLog.error("Filament SwapChain/GPU error: $err")
+                    VrmDiagnosticLog.error("Stage=SWAPCHAIN_CREATE: $err")
                     latestOnLoadProgress?.invoke(0f, VrmLoadStage.Failed)
-                    latestOnError(err)
+                    latestOnError("Stage=SWAPCHAIN_CREATE: $err")
                 },
             )
             // If coroutine was cancelled while initializing, destroy immediately so native Engine never leaks.
@@ -203,12 +208,13 @@ fun FilamentVrmView(
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (oom: OutOfMemoryError) {
-            val msg = "OutOfMemoryError loading/rendering ${assetData.sourceLabel} (${oom.message})"
+            val msg = "Stage=$currentStage: OutOfMemoryError loading/rendering ${assetData.sourceLabel} (${oom.message})"
             VrmDiagnosticLog.error(msg, oom)
             latestOnLoadProgress?.invoke(0f, VrmLoadStage.Fallback2D)
             latestOnError(msg)
         } catch (t: Throwable) {
-            val msg = t.message ?: "Filament 3D renderer unavailable on this device"
+            val raw = t.message ?: "${t.javaClass.simpleName}: Filament 3D renderer unavailable"
+            val msg = if (raw.contains("Stage=")) raw else "Stage=$currentStage: $raw"
             VrmDiagnosticLog.error("Filament init/load failed for ${assetData.characterId}: $msg", t)
             latestOnLoadProgress?.invoke(0f, VrmLoadStage.Failed)
             latestOnError(msg)
@@ -712,7 +718,9 @@ private class FilamentSceneHolder private constructor(
                     morphEntities[bind.nodeIndex] = entity
                     val inst = rm.getInstance(entity)
                     if (inst != 0) {
-                        maxMorphTargets = max(maxMorphTargets, rm.getMorphTargetCount(inst))
+                        val targetCount = rm.getMorphTargetCount(inst)
+                        maxMorphTargets = max(maxMorphTargets, targetCount)
+                        VrmDiagnosticLog.info("Filament bound morph node '$nodeName' (targets=$targetCount)")
                     }
                 }
             }
