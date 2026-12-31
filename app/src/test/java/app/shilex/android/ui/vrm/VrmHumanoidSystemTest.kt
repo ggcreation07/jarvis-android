@@ -854,6 +854,38 @@ class VrmHumanoidSystemTest {
             tempFilesDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun filamentNativeRuntimeInitializesFilamentAndGltfioAndReportsNativeInitStageOnLinkError() {
+        try {
+            FilamentNativeRuntime.resetForTesting()
+            val sequence = mutableListOf<String>()
+            FilamentNativeRuntime.ensureLoaded(
+                initFilament = { sequence += "filament" },
+                initGltfio = { sequence += "gltfio" },
+            )
+            // Idempotent second call must not reload libraries repeatedly.
+            FilamentNativeRuntime.ensureLoaded(
+                initFilament = { sequence += "filament-repeat" },
+                initGltfio = { sequence += "gltfio-repeat" },
+            )
+            assertEquals(listOf("filament", "gltfio"), sequence)
+
+            // UnsatisfiedLinkError surfaces clear NATIVE_INIT diagnostic instead of opaque crash.
+            FilamentNativeRuntime.resetForTesting()
+            val linkErr = runCatching {
+                FilamentNativeRuntime.ensureLoaded(
+                    initFilament = {},
+                    initGltfio = { throw UnsatisfiedLinkError("libgltfio-jni.so missing") },
+                )
+            }.exceptionOrNull()
+            assertTrue(linkErr is IllegalStateException)
+            assertTrue(linkErr!!.message!!.contains("NATIVE_INIT"))
+            assertTrue(linkErr.message!!.contains("libgltfio-jni.so missing"))
+        } finally {
+            FilamentNativeRuntime.resetForTesting()
+        }
+    }
 }
 
 

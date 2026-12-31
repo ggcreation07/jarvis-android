@@ -41,6 +41,7 @@ import com.google.android.filament.Viewport
 import com.google.android.filament.android.UiHelper
 import com.google.android.filament.gltfio.AssetLoader
 import com.google.android.filament.gltfio.FilamentAsset
+import com.google.android.filament.gltfio.Gltfio
 import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
 import kotlinx.coroutines.CancellationException
@@ -60,6 +61,39 @@ private data class JointRestTransform(
     val rotation: Quat,
     val scale: Vec3,
 )
+
+/** Ensures both `libfilament-jni.so` and `libgltfio-jni.so` are loaded once before any gltfio/Engine JNI calls. */
+internal object FilamentNativeRuntime {
+    @Volatile
+    private var loaded: Boolean = false
+
+    fun ensureLoaded(
+        initFilament: () -> Unit = { Filament.init() },
+        initGltfio: () -> Unit = { Gltfio.init() },
+    ) {
+        if (loaded) return
+        synchronized(this) {
+            if (loaded) return
+            try {
+                initFilament()
+                initGltfio()
+                loaded = true
+                VrmDiagnosticLog.info("Stage=NATIVE_INIT: Filament and Gltfio native libraries loaded")
+            } catch (e: UnsatisfiedLinkError) {
+                throw IllegalStateException(
+                    "Stage=NATIVE_INIT: Failed loading Filament/Gltfio native library (${e.message})",
+                    e,
+                )
+            }
+        }
+    }
+
+    internal fun resetForTesting() {
+        synchronized(this) {
+            loaded = false
+        }
+    }
+}
 
 /**
  * Production Google Filament `1.75.0` real 3D VRM/GLB humanoid renderer wrapped inside Compose.
@@ -598,191 +632,230 @@ private class FilamentSceneHolder private constructor(
             onError: (String) -> Unit,
         ): CreateResult {
             val totalT0 = android.os.SystemClock.elapsedRealtime()
-            Filament.init()
-            val engine = Engine.create()
-            val renderer = engine.createRenderer().apply {
-                clearOptions = clearOptions.apply {
-                    clear = true
-                    clearColor = doubleArrayOf(0.0, 0.0, 0.0, 0.0)
+            FilamentNativeRuntime.ensureLoaded()
+
+            var engine: Engine? = null
+            var renderer: Renderer? = null
+            var scene: Scene? = null
+            var view: View? = null
+            var cameraEntity = 0
+            val lightEntities = mutableListOf<Int>()
+            var materialProvider: UbershaderProvider? = null
+            var assetLoader: AssetLoader? = null
+            var resourceLoader: ResourceLoader? = null
+            var asset: FilamentAsset? = null
+
+            try {
+                val eng = Engine.create().also { engine = it }
+                val ren = eng.createRenderer().apply {
+                    clearOptions = clearOptions.apply {
+                        clear = true
+                        clearColor = doubleArrayOf(0.0, 0.0, 0.0, 0.0)
+                    }
+                }.also { renderer = it }
+                val scn = eng.createScene().also { scene = it }
+                val vw = eng.createView().apply {
+                    this.scene = scn
+                    blendMode = View.BlendMode.TRANSLUCENT
+                    setPostProcessingEnabled(!lowMemoryDevice)
+                    antiAliasing = if (lowMemoryDevice) View.AntiAliasing.NONE else View.AntiAliasing.FXAA
+                }.also { view = it }
+
+                cameraEntity = EntityManager.get().create()
+                val camera = eng.createCamera(cameraEntity)
+                vw.camera = camera
+
+                val keyLight = createDirectionalLight(
+                    engine = eng,
+                    scene = scn,
+                    intensity = 95_000f,
+                    dir = floatArrayOf(0.35f, -0.55f, -0.75f),
+                    r = 1.0f,
+                    g = 0.96f,
+                    b = 0.92f,
+                    castShadows = !lowMemoryDevice,
+                ).also { lightEntities += it }
+                val fillLight = createDirectionalLight(
+                    engine = eng,
+                    scene = scn,
+                    intensity = 42_000f,
+                    dir = floatArrayOf(-0.65f, -0.20f, -0.60f),
+                    r = 0.80f,
+                    g = 0.88f,
+                    b = 1.0f,
+                    castShadows = false,
+                ).also { lightEntities += it }
+                val rimLight = createDirectionalLight(
+                    engine = eng,
+                    scene = scn,
+                    intensity = 38_000f,
+                    dir = floatArrayOf(0.0f, 0.35f, 0.90f),
+                    r = 0.94f,
+                    g = 0.86f,
+                    b = 1.0f,
+                    castShadows = false,
+                ).also { lightEntities += it }
+
+                val matProvider = UbershaderProvider(eng).also { materialProvider = it }
+                val aLoader = AssetLoader(eng, matProvider, EntityManager.get()).also { assetLoader = it }
+
+                val gltfT0 = android.os.SystemClock.elapsedRealtime()
+                directBuf.rewind()
+                val parsedAsset = aLoader.createAsset(directBuf)
+                    ?: throw IllegalStateException(
+                        "Stage=GLTF_PARSE: Filament gltfio could not parse ${data.sourceLabel} (remaining=${directBuf.remaining()})",
+                    )
+                asset = parsedAsset
+                val gltfCreateMs = android.os.SystemClock.elapsedRealtime() - gltfT0
+
+                onStageUpdate(0.88f, VrmLoadStage.UploadingGpuResources)
+                val resT0 = android.os.SystemClock.elapsedRealtime()
+                val rLoader = ResourceLoader(eng).also { resourceLoader = it }
+                rLoader.loadResources(parsedAsset)
+                parsedAsset.releaseSourceData()
+                scn.addEntities(parsedAsset.entities)
+                val resourceUploadMs = android.os.SystemClock.elapsedRealtime() - resT0
+
+                val tm = eng.transformManager
+                val rm = eng.renderableManager
+                val scratch = FloatArray(16)
+                fun captureRest(entity: Int): JointRestTransform? {
+                    val inst = tm.getInstance(entity)
+                    if (inst == 0) return null
+                    tm.getTransform(inst, scratch)
+                    return JointRestTransform(
+                        entity = entity,
+                        translation = Mat4.translationOf(scratch),
+                        rotation = Mat4.rotationOf(scratch),
+                        scale = Mat4.scaleOf(scratch),
+                    )
                 }
-            }
-            val scene = engine.createScene()
-            val view = engine.createView().apply {
-                this.scene = scene
-                blendMode = View.BlendMode.TRANSLUCENT
-                setPostProcessingEnabled(!lowMemoryDevice)
-                antiAliasing = if (lowMemoryDevice) View.AntiAliasing.NONE else View.AntiAliasing.FXAA
-            }
 
-            val cameraEntity = EntityManager.get().create()
-            val camera = engine.createCamera(cameraEntity)
-            view.camera = camera
-
-            val keyLight = createDirectionalLight(
-                engine = engine,
-                scene = scene,
-                intensity = 95_000f,
-                dir = floatArrayOf(0.35f, -0.55f, -0.75f),
-                r = 1.0f,
-                g = 0.96f,
-                b = 0.92f,
-                castShadows = !lowMemoryDevice,
-            )
-            val fillLight = createDirectionalLight(
-                engine = engine,
-                scene = scene,
-                intensity = 42_000f,
-                dir = floatArrayOf(-0.65f, -0.20f, -0.60f),
-                r = 0.80f,
-                g = 0.88f,
-                b = 1.0f,
-                castShadows = false,
-            )
-            val rimLight = createDirectionalLight(
-                engine = engine,
-                scene = scene,
-                intensity = 38_000f,
-                dir = floatArrayOf(0.0f, 0.35f, 0.90f),
-                r = 0.94f,
-                g = 0.86f,
-                b = 1.0f,
-                castShadows = false,
-            )
-
-            val materialProvider = UbershaderProvider(engine)
-            val assetLoader = AssetLoader(engine, materialProvider, EntityManager.get())
-
-            val gltfT0 = android.os.SystemClock.elapsedRealtime()
-            directBuf.rewind()
-            val asset = assetLoader.createAsset(directBuf)
-                ?: throw IllegalStateException("Filament gltfio could not parse ${data.sourceLabel} (remaining=${directBuf.remaining()})")
-            val gltfCreateMs = android.os.SystemClock.elapsedRealtime() - gltfT0
-
-            onStageUpdate(0.88f, VrmLoadStage.UploadingGpuResources)
-            val resT0 = android.os.SystemClock.elapsedRealtime()
-            val resourceLoader = ResourceLoader(engine)
-            resourceLoader.loadResources(asset)
-            asset.releaseSourceData()
-            scene.addEntities(asset.entities)
-            val resourceUploadMs = android.os.SystemClock.elapsedRealtime() - resT0
-
-            val tm = engine.transformManager
-            val rm = engine.renderableManager
-            val scratch = FloatArray(16)
-            fun captureRest(entity: Int): JointRestTransform? {
-                val inst = tm.getInstance(entity)
-                if (inst == 0) return null
-                tm.getTransform(inst, scratch)
-                return JointRestTransform(
-                    entity = entity,
-                    translation = Mat4.translationOf(scratch),
-                    rotation = Mat4.rotationOf(scratch),
-                    scale = Mat4.scaleOf(scratch),
-                )
-            }
-
-            val boneRest = HashMap<VrmBone, JointRestTransform>()
-            val unboundBones = mutableListOf<String>()
-            data.metadata.boneToNodeIndex.forEach { (bone, nodeIdx) ->
-                val nodeName = data.metadata.nodeNames.getOrNull(nodeIdx)
-                val entity = if (nodeName != null) asset.getFirstEntityByName(nodeName) else 0
-                val rest = if (entity != 0) captureRest(entity) else null
-                if (rest != null) {
-                    boneRest[bone] = rest
-                } else {
-                    unboundBones += "${bone.vrmName}($nodeName)"
+                val boneRest = HashMap<VrmBone, JointRestTransform>()
+                val unboundBones = mutableListOf<String>()
+                data.metadata.boneToNodeIndex.forEach { (bone, nodeIdx) ->
+                    val nodeName = data.metadata.nodeNames.getOrNull(nodeIdx)
+                    val entity = if (nodeName != null) parsedAsset.getFirstEntityByName(nodeName) else 0
+                    val rest = if (entity != 0) captureRest(entity) else null
+                    if (rest != null) {
+                        boneRest[bone] = rest
+                    } else {
+                        unboundBones += "${bone.vrmName}($nodeName)"
+                    }
                 }
-            }
 
-            val springRest = HashMap<Int, JointRestTransform>()
-            var totalSpringJoints = 0
-            data.metadata.springChains.forEach { chain ->
-                chain.jointNodeIndices.forEach { nodeIdx ->
-                    totalSpringJoints++
-                    if (nodeIdx in springRest) return@forEach
-                    val nodeName = data.metadata.nodeNames.getOrNull(nodeIdx) ?: return@forEach
-                    val entity = asset.getFirstEntityByName(nodeName)
+                val springRest = HashMap<Int, JointRestTransform>()
+                var totalSpringJoints = 0
+                data.metadata.springChains.forEach { chain ->
+                    chain.jointNodeIndices.forEach { nodeIdx ->
+                        totalSpringJoints++
+                        if (nodeIdx in springRest) return@forEach
+                        val nodeName = data.metadata.nodeNames.getOrNull(nodeIdx) ?: return@forEach
+                        val entity = parsedAsset.getFirstEntityByName(nodeName)
+                        if (entity != 0) {
+                            captureRest(entity)?.let { springRest[nodeIdx] = it }
+                        }
+                    }
+                }
+
+                val morphEntities = HashMap<Int, Int>()
+                var maxMorphTargets = 0
+                data.metadata.expressionBindings.values.flatten().forEach { bind ->
+                    if (bind.nodeIndex in morphEntities) return@forEach
+                    val nodeName = data.metadata.nodeNames.getOrNull(bind.nodeIndex) ?: return@forEach
+                    val entity = parsedAsset.getFirstEntityByName(nodeName)
                     if (entity != 0) {
-                        captureRest(entity)?.let { springRest[nodeIdx] = it }
+                        morphEntities[bind.nodeIndex] = entity
+                        val inst = rm.getInstance(entity)
+                        if (inst != 0) {
+                            val targetCount = rm.getMorphTargetCount(inst)
+                            maxMorphTargets = max(maxMorphTargets, targetCount)
+                            VrmDiagnosticLog.info("Filament bound morph node '$nodeName' (targets=$targetCount)")
+                        }
                     }
                 }
-            }
 
-            val morphEntities = HashMap<Int, Int>()
-            var maxMorphTargets = 0
-            data.metadata.expressionBindings.values.flatten().forEach { bind ->
-                if (bind.nodeIndex in morphEntities) return@forEach
-                val nodeName = data.metadata.nodeNames.getOrNull(bind.nodeIndex) ?: return@forEach
-                val entity = asset.getFirstEntityByName(nodeName)
-                if (entity != 0) {
-                    morphEntities[bind.nodeIndex] = entity
-                    val inst = rm.getInstance(entity)
-                    if (inst != 0) {
-                        val targetCount = rm.getMorphTargetCount(inst)
-                        maxMorphTargets = max(maxMorphTargets, targetCount)
-                        VrmDiagnosticLog.info("Filament bound morph node '$nodeName' (targets=$targetCount)")
-                    }
+                val rootEntity = parsedAsset.root
+                val rootRest = captureRest(rootEntity) ?: JointRestTransform(rootEntity, Vec3.ZERO, Quat.IDENTITY, Vec3(1f, 1f, 1f))
+                val box = parsedAsset.boundingBox
+                val centerY = box.center[1]
+                val height = (box.halfExtent[1] * 2f).takeIf { it > 0.2f } ?: data.heightMeters
+                val minY = centerY - height * 0.5f
+
+                val holder = FilamentSceneHolder(
+                    engine = eng,
+                    renderer = ren,
+                    scene = scn,
+                    view = vw,
+                    camera = camera,
+                    cameraEntity = cameraEntity,
+                    keyLightEntity = keyLight,
+                    fillLightEntity = fillLight,
+                    rimLightEntity = rimLight,
+                    materialProvider = matProvider,
+                    assetLoader = aLoader,
+                    resourceLoader = rLoader,
+                    asset = parsedAsset,
+                    facesNegativeZ = data.metadata.facesNegativeZ,
+                    boneRestTransforms = boneRest,
+                    springRestTransforms = springRest,
+                    morphNodeEntities = morphEntities,
+                    rootEntity = rootEntity,
+                    rootRestTransform = rootRest,
+                    modelMinY = minY,
+                    modelCenterY = centerY,
+                    modelHeight = height,
+                    onSwapChainError = onError,
+                ).also {
+                    it.exprBindings = data.metadata.expressionBindings
                 }
+
+                val totalLoadMs = ioStreamMs + (android.os.SystemClock.elapsedRealtime() - totalT0)
+                val stats = VrmSceneRuntimeStats(
+                    characterId = data.characterId,
+                    sourceLabel = data.sourceLabel,
+                    fileSizeMb = data.source.byteSize / (1024f * 1024f),
+                    formatLabel = data.metadata.format.name,
+                    mappedBones = data.metadata.boneToNodeIndex.size,
+                    boundFilamentBones = boneRest.size,
+                    boundFingerBones = boneRest.keys.count { it.isFinger },
+                    unboundBoneNames = unboundBones,
+                    springChainCount = data.metadata.springChains.size,
+                    totalSpringJoints = totalSpringJoints,
+                    boundSpringJoints = springRest.size,
+                    morphEntityCount = morphEntities.size,
+                    maxMorphTargetCount = maxMorphTargets,
+                    boundingHeightMeters = height,
+                    ioStreamMs = ioStreamMs,
+                    gltfCreateMs = gltfCreateMs,
+                    resourceUploadMs = resourceUploadMs,
+                    totalLoadMs = totalLoadMs,
+                    memoryAfterLoad = VrmMemorySnapshot.capture(context),
+                )
+                return CreateResult(holder = holder, stats = stats)
+            } catch (t: Throwable) {
+                asset?.let { a ->
+                    runCatching { scene?.removeEntities(a.entities) }
+                    runCatching { assetLoader?.destroyAsset(a) }
+                }
+                runCatching { resourceLoader?.destroy() }
+                runCatching { assetLoader?.destroy() }
+                runCatching { materialProvider?.destroy() }
+                lightEntities.forEach { light ->
+                    runCatching { scene?.removeEntity(light) }
+                    runCatching { engine?.destroyEntity(light) }
+                    runCatching { EntityManager.get().destroy(light) }
+                }
+                if (cameraEntity != 0) {
+                    runCatching { engine?.destroyCameraComponent(cameraEntity) }
+                    runCatching { EntityManager.get().destroy(cameraEntity) }
+                }
+                runCatching { renderer?.let { engine?.destroyRenderer(it) } }
+                runCatching { view?.let { engine?.destroyView(it) } }
+                runCatching { scene?.let { engine?.destroyScene(it) } }
+                runCatching { engine?.destroy() }
+                throw t
             }
-
-            val rootEntity = asset.root
-            val rootRest = captureRest(rootEntity) ?: JointRestTransform(rootEntity, Vec3.ZERO, Quat.IDENTITY, Vec3(1f, 1f, 1f))
-            val box = asset.boundingBox
-            val centerY = box.center[1]
-            val height = (box.halfExtent[1] * 2f).takeIf { it > 0.2f } ?: data.heightMeters
-            val minY = centerY - height * 0.5f
-
-            val holder = FilamentSceneHolder(
-                engine = engine,
-                renderer = renderer,
-                scene = scene,
-                view = view,
-                camera = camera,
-                cameraEntity = cameraEntity,
-                keyLightEntity = keyLight,
-                fillLightEntity = fillLight,
-                rimLightEntity = rimLight,
-                materialProvider = materialProvider,
-                assetLoader = assetLoader,
-                resourceLoader = resourceLoader,
-                asset = asset,
-                facesNegativeZ = data.metadata.facesNegativeZ,
-                boneRestTransforms = boneRest,
-                springRestTransforms = springRest,
-                morphNodeEntities = morphEntities,
-                rootEntity = rootEntity,
-                rootRestTransform = rootRest,
-                modelMinY = minY,
-                modelCenterY = centerY,
-                modelHeight = height,
-                onSwapChainError = onError,
-            ).also {
-                it.exprBindings = data.metadata.expressionBindings
-            }
-
-            val totalLoadMs = ioStreamMs + (android.os.SystemClock.elapsedRealtime() - totalT0)
-            val stats = VrmSceneRuntimeStats(
-                characterId = data.characterId,
-                sourceLabel = data.sourceLabel,
-                fileSizeMb = data.source.byteSize / (1024f * 1024f),
-                formatLabel = data.metadata.format.name,
-                mappedBones = data.metadata.boneToNodeIndex.size,
-                boundFilamentBones = boneRest.size,
-                boundFingerBones = boneRest.keys.count { it.isFinger },
-                unboundBoneNames = unboundBones,
-                springChainCount = data.metadata.springChains.size,
-                totalSpringJoints = totalSpringJoints,
-                boundSpringJoints = springRest.size,
-                morphEntityCount = morphEntities.size,
-                maxMorphTargetCount = maxMorphTargets,
-                boundingHeightMeters = height,
-                ioStreamMs = ioStreamMs,
-                gltfCreateMs = gltfCreateMs,
-                resourceUploadMs = resourceUploadMs,
-                totalLoadMs = totalLoadMs,
-                memoryAfterLoad = VrmMemorySnapshot.capture(context),
-            )
-            return CreateResult(holder = holder, stats = stats)
         }
 
         private fun createDirectionalLight(
