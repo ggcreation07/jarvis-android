@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import android.view.Surface
 import android.view.TextureView
+import android.view.View as AndroidUiView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -25,16 +26,19 @@ import app.shilex.android.audio.SpeechSignal
 import app.shilex.android.ui.AnimeCharacterSpec
 import app.shilex.android.ui.AnimeEmotion
 import app.shilex.android.ui.StageMotionStyle
+import com.google.android.filament.Box
 import com.google.android.filament.Camera
 import com.google.android.filament.Colors
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
 import com.google.android.filament.Filament
 import com.google.android.filament.LightManager
+import com.google.android.filament.Material
 import com.google.android.filament.RenderableManager
 import com.google.android.filament.Renderer
 import com.google.android.filament.Scene
 import com.google.android.filament.SwapChain
+import com.google.android.filament.VertexBuffer
 import com.google.android.filament.View
 import com.google.android.filament.Viewport
 import com.google.android.filament.android.UiHelper
@@ -43,12 +47,10 @@ import com.google.android.filament.gltfio.FilamentAsset
 import com.google.android.filament.gltfio.Gltfio
 import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
-import kotlinx.coroutines.CancellationException
 import java.nio.ByteBuffer
 import java.util.Locale
-import kotlin.math.cos
 import kotlin.math.max
-import kotlin.math.sin
+import kotlin.math.min
 
 /** Cached local rest transform of a glTF/VRM joint entity (prevents mesh stretching). */
 private data class JointRestTransform(
@@ -97,8 +99,8 @@ internal object FilamentNativeRuntime {
  * - Streams 43+ MB VRM assets off the Main thread on `Dispatchers.IO` with live progress & memory checks.
  * - True 3D skeletal hierarchy (up to 55 bones incl. 30 fingers), 2-bone IK, root 360° yaw,
  *   blendshape facial expressions + audio-driven lip-sync visemes, and damped SpringBone physics.
- * - Supports optional developer-lab camera orbit/zoom, lighting presets, and live diagnostic callbacks
- *   with zero overhead or visual change for normal companion surfaces.
+ * - Supports optional developer-lab camera orbit/zoom, lighting presets, diagnostic wireframe + axis gizmo
+ *   mode, and live render telemetry with zero overhead or visual change for normal companion surfaces.
  * - Never fakes 3D: on low-RAM guards, OOM, or GPU/EGL SwapChain error, logs details and invokes
  *   [onRenderError] so `AnimeTalkingAvatar` falls back cleanly to the 2D cutout.
  */
@@ -118,10 +120,12 @@ fun FilamentVrmView(
     cameraOverride: VrmCameraOverride? = null,
     lightingOverride: VrmLightingOverride? = null,
     devOverride: VrmDevTestOverride? = null,
+    diagnosticMode: Boolean = false,
     forceLowMemoryFallback: Boolean = false,
     reloadKey: Int = 0,
     onLoadProgress: ((Float, VrmLoadStage) -> Unit)? = null,
     onRuntimeStats: ((VrmSceneRuntimeStats) -> Unit)? = null,
+    onRenderTelemetry: ((VrmRenderTelemetry) -> Unit)? = null,
     onMotionPose: ((VrmHumanoidPose) -> Unit)? = null,
     onRenderError: (String) -> Unit = {},
 ) {
@@ -140,8 +144,10 @@ fun FilamentVrmView(
     val latestCameraOverride by rememberUpdatedState(cameraOverride)
     val latestLightingOverride by rememberUpdatedState(lightingOverride)
     val latestDevOverride by rememberUpdatedState(devOverride)
+    val latestDiagnosticMode by rememberUpdatedState(diagnosticMode)
     val latestOnLoadProgress by rememberUpdatedState(onLoadProgress)
     val latestOnRuntimeStats by rememberUpdatedState(onRuntimeStats)
+    val latestOnRenderTelemetry by rememberUpdatedState(onRenderTelemetry)
     val latestOnMotionPose by rememberUpdatedState(onMotionPose)
     val latestOnError by rememberUpdatedState(onRenderError)
 
@@ -216,6 +222,7 @@ fun FilamentVrmView(
                 holder?.destroy()
                 holder = created
                 latestOnRuntimeStats?.invoke(outcome.stats)
+                latestOnRenderTelemetry?.invoke(created.snapshotTelemetry(lastError = null))
                 VrmDiagnosticLog.info(
                     "Scene uploaded ${assetData.characterId} (waiting for first SwapChain frame): " +
                         "total=${outcome.stats.totalLoadMs}ms gltf=${outcome.stats.gltfCreateMs}ms gpu=${outcome.stats.resourceUploadMs}ms " +
@@ -234,13 +241,14 @@ fun FilamentVrmView(
     }
 
     // 3. Frame-synchronized real 3D skeletal + blendshape + SpringBone render loop (paused offscreen).
-    // Only transitions VrmLoadStage to Ready ("3D Active") AFTER the first real SwapChain frame completes!
+    // Only transitions VrmLoadStage to Ready ("3D Active") AFTER a real non-zero-viewport SwapChain frame renders!
     LaunchedEffect(lifecycleOwner, holder) {
         val sceneHolder = holder ?: return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var lastNs = 0L
             var firstFrameReported = false
             val surfaceWaitStartMs = SystemClock.elapsedRealtime()
+            var lastTelemetryEmitMs = 0L
 
             while (true) {
                 val frameNs = withFrameNanos { it }
@@ -271,32 +279,48 @@ fun FilamentVrmView(
                         showFullBody = latestFullBody,
                         cameraOverride = latestCameraOverride,
                         lightingOverride = latestLightingOverride,
+                        diagnosticMode = latestDiagnosticMode,
+                        frameTimestampNs = frameNs,
                     )
                 } catch (t: Throwable) {
                     val msg = t.message ?: "Filament frame render failed"
                     VrmDiagnosticLog.error("Stage=FRAME_RENDER: $msg", t)
+                    latestOnRenderTelemetry?.invoke(sceneHolder.snapshotTelemetry(lastError = msg))
                     latestOnLoadProgress?.invoke(0f, VrmLoadStage.Failed)
                     latestOnError("Stage=FRAME_RENDER: $msg")
                     break
                 }
 
+                val nowMs = SystemClock.elapsedRealtime()
                 if (rendered && !firstFrameReported) {
                     firstFrameReported = true
+                    lastTelemetryEmitMs = nowMs
+                    val snap = sceneHolder.snapshotTelemetry(lastError = null)
+                    latestOnRenderTelemetry?.invoke(snap)
                     VrmDiagnosticLog.info(
                         "Stage=RENDER_READY: First 3D frame rendered for ${assetData.characterId} " +
-                            "(viewport=${sceneHolder.viewportSummary()}, swapChain=true)",
+                            "(viewport=${sceneHolder.viewportSummary()}, renderables=${snap.renderableEntityCount}, " +
+                            "visible=${snap.visibleRenderableCount}, materials=${snap.materialCount}, textures=${snap.textureCount}, swapChain=true)",
                     )
                     latestOnLoadProgress?.invoke(1.0f, VrmLoadStage.Ready)
                 } else if (!firstFrameReported) {
-                    val waitMs = SystemClock.elapsedRealtime() - surfaceWaitStartMs
+                    if (nowMs - lastTelemetryEmitMs >= 160L) {
+                        lastTelemetryEmitMs = nowMs
+                        latestOnRenderTelemetry?.invoke(sceneHolder.snapshotTelemetry(lastError = null))
+                    }
+                    val waitMs = nowMs - surfaceWaitStartMs
                     if (waitMs > VrmLoadPipeline.DEFAULT_SURFACE_READY_TIMEOUT_MS) {
                         val msg = "Stage=SWAPCHAIN_TIMEOUT: No 3D SwapChain frame after ${waitMs}ms " +
                             "(${sceneHolder.surfaceDiagnosticSummary()})"
                         VrmDiagnosticLog.error(msg)
+                        latestOnRenderTelemetry?.invoke(sceneHolder.snapshotTelemetry(lastError = msg))
                         latestOnLoadProgress?.invoke(0f, VrmLoadStage.Failed)
                         latestOnError(msg)
                         break
                     }
+                } else if (nowMs - lastTelemetryEmitMs >= 160L) {
+                    lastTelemetryEmitMs = nowMs
+                    latestOnRenderTelemetry?.invoke(sceneHolder.snapshotTelemetry(lastError = null))
                 }
             }
         }
@@ -340,23 +364,52 @@ private class FilamentSceneHolder private constructor(
     private val morphNodeEntities: Map<Int, Int>,
     private val rootEntity: Int,
     private val rootRestTransform: JointRestTransform,
-    private val modelMinY: Float,
-    private val modelCenterY: Float,
-    private val modelHeight: Float,
+    private val modelBounds: VrmModelBounds,
+    private val assetRenderableCount: Int,
+    private val materialCount: Int,
+    private val textureCount: Int,
+    private val originalCullingModes: Map<Int, Material.CullingMode>,
+    private val debugGizmo: VrmDebugGizmo?,
     private val onSwapChainError: (String) -> Unit,
 ) {
     private var uiHelper: UiHelper? = null
     private var swapChain: SwapChain? = null
     private var attachedView: TextureView? = null
+    private var layoutListener: AndroidUiView.OnLayoutChangeListener? = null
     private val scratchMat = FloatArray(16)
+    private val worldScratch = FloatArray(16)
     private val morphWeightCache = HashMap<Int, FloatArray>()
+
     private var lastFullBodyFramed: Boolean? = null
     private var lastCameraOverride: VrmCameraOverride? = null
     private var lastLightingOverride: VrmLightingOverride? = null
+    private var lastDiagnosticMode: Boolean = false
+    private var lastViewportW: Int = 0
+    private var lastViewportH: Int = 0
     private var exprBindings: Map<VrmExpression, List<VrmMorphBinding>> = emptyMap()
 
+    // Live render telemetry tracking
+    private var currentCamPose = VrmCameraFraming.computeAutoFrame(
+        bounds = modelBounds,
+        aspectRatio = 1f,
+        showFullBody = true,
+        cameraOverride = null,
+    )
+    private var currentModelWorldPos = rootRestTransform.translation
+    private var currentModelWorldScale = rootRestTransform.scale
+    private var currentRootYawDeg = 0f
+    private var renderedFrameCount = 0L
+    private var fpsWindowFrames = 0
+    private var fpsWindowStartNs = 0L
+    private var measuredFps = 0f
+    private var lastVisibleRenderables = 0
+    private var lastLocalRenderError: String? = null
+
     fun attachTextureView(tv: TextureView) {
-        if (attachedView === tv) return
+        if (attachedView === tv) {
+            syncViewportFromTextureViewIfNeeded(tv)
+            return
+        }
         attachedView?.let { detachTextureView(it) }
         attachedView = tv
 
@@ -366,10 +419,15 @@ private class FilamentSceneHolder private constructor(
                 override fun onNativeWindowChanged(surface: Surface) {
                     runCatching {
                         swapChain?.let { engine.destroySwapChain(it) }
-                        swapChain = engine.createSwapChain(surface)
-                        VrmDiagnosticLog.info("Filament SwapChain created (surface valid=${surface.isValid})")
+                        // CRITICAL: forward helper.swapChainFlags (CONFIG_TRANSPARENT) for TextureView compositing!
+                        val flags = swapChainFlags
+                        swapChain = engine.createSwapChain(surface, flags)
+                        VrmDiagnosticLog.info(
+                            "Filament SwapChain created (surfaceValid=${surface.isValid}, flags=0x${flags.toString(16)}, opaque=${isOpaque})",
+                        )
                     }.onFailure { err ->
-                        onSwapChainError("EGL SwapChain creation failed: ${err.message}")
+                        lastLocalRenderError = "EGL SwapChain creation failed: ${err.message}"
+                        onSwapChainError(lastLocalRenderError!!)
                     }
                 }
 
@@ -385,130 +443,306 @@ private class FilamentSceneHolder private constructor(
                 }
 
                 override fun onResized(width: Int, height: Int) {
-                    if (width <= 0 || height <= 0) return
-                    view.viewport = Viewport(0, 0, width, height)
-                    val aspect = width.toDouble() / height.toDouble()
-                    camera.setProjection(28.0, aspect, 0.1, 24.0, Camera.Fov.VERTICAL)
-                    lastFullBodyFramed = null
-                    lastCameraOverride = null
-                    VrmDiagnosticLog.info("Filament viewport resized to ${width}x$height")
+                    updateViewportAndProjection(width, height, "onResized")
                 }
+            }
+            if (tv.width > 0 && tv.height > 0) {
+                setDesiredSize(tv.width, tv.height)
             }
             attachTo(tv)
         }
         uiHelper = helper
+
+        // Backup layout listener guarantees non-zero Viewport + Camera projection even if TextureView
+        // became available before UiHelper attached (when UiHelper fires onResized(0, 0)).
+        val listener = AndroidUiView.OnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+            val w = right - left
+            val h = bottom - top
+            if (w > 0 && h > 0) {
+                if (helper.desiredWidth != w || helper.desiredHeight != h) {
+                    helper.setDesiredSize(w, h)
+                }
+                updateViewportAndProjection(w, h, "onLayoutChange")
+            }
+        }
+        tv.addOnLayoutChangeListener(listener)
+        layoutListener = listener
+        syncViewportFromTextureViewIfNeeded(tv)
     }
 
     fun detachTextureView(tv: TextureView) {
         if (attachedView !== tv) return
+        layoutListener?.let { l -> runCatching { tv.removeOnLayoutChangeListener(l) } }
+        layoutListener = null
         runCatching { uiHelper?.detach() }
         uiHelper = null
         attachedView = null
+    }
+
+    private fun syncViewportFromTextureViewIfNeeded(tv: TextureView) {
+        val w = tv.width
+        val h = tv.height
+        if (w > 0 && h > 0 && (view.viewport.width != w || view.viewport.height != h)) {
+            uiHelper?.let {
+                if (it.desiredWidth != w || it.desiredHeight != h) {
+                    it.setDesiredSize(w, h)
+                }
+            }
+            updateViewportAndProjection(w, h, "syncTextureView")
+        }
+    }
+
+    private fun updateViewportAndProjection(width: Int, height: Int, source: String) {
+        if (width <= 0 || height <= 0) return
+        if (view.viewport.width == width && view.viewport.height == height) return
+        view.viewport = Viewport(0, 0, width, height)
+        val aspect = width.toDouble() / height.toDouble()
+        camera.setProjection(
+            VrmCameraFraming.DEFAULT_FOV_DEG.toDouble(),
+            aspect,
+            VrmCameraFraming.DEFAULT_NEAR.toDouble(),
+            VrmCameraFraming.DEFAULT_FAR.toDouble(),
+            Camera.Fov.VERTICAL,
+        )
+        lastFullBodyFramed = null
+        lastCameraOverride = null
+        VrmDiagnosticLog.info("Filament viewport resized to ${width}x$height via $source (aspect=${"%.2f".format(Locale.US, aspect)})")
     }
 
     fun viewportSummary(): String = "${view.viewport.width}x${view.viewport.height}"
 
     fun surfaceDiagnosticSummary(): String =
         "hasSwapChain=${swapChain != null}, uiHelperReady=${uiHelper?.isReadyToRender == true}, " +
-            "viewAttached=${attachedView != null}, textureAvailable=${attachedView?.isAvailable == true}, viewport=${viewportSummary()}"
+            "viewAttached=${attachedView != null}, textureAvailable=${attachedView?.isAvailable == true}, " +
+            "viewport=${viewportSummary()}, sceneEntities=${scene.entityCount}, renderables=${scene.renderableCount}"
+
+    fun snapshotTelemetry(lastError: String?): VrmRenderTelemetry = VrmRenderTelemetry(
+        sceneEntityCount = scene.entityCount,
+        renderableEntityCount = scene.renderableCount,
+        visibleRenderableCount = lastVisibleRenderables,
+        assetRenderableCount = assetRenderableCount,
+        materialCount = materialCount,
+        textureCount = textureCount,
+        morphNodeCount = morphNodeEntities.size,
+        modelBounds = modelBounds,
+        cameraPosition = currentCamPose.eye,
+        cameraTarget = currentCamPose.target,
+        cameraFovDeg = currentCamPose.fovDeg,
+        cameraNear = currentCamPose.nearPlane,
+        cameraFar = currentCamPose.farPlane,
+        modelWorldPosition = currentModelWorldPos,
+        modelWorldScale = currentModelWorldScale,
+        modelRootYawDeg = currentRootYawDeg,
+        viewportWidth = view.viewport.width,
+        viewportHeight = view.viewport.height,
+        hasSwapChain = swapChain != null,
+        uiHelperReady = uiHelper?.isReadyToRender == true,
+        blendModeLabel = view.blendMode.name,
+        diagnosticModeActive = lastDiagnosticMode,
+        frameCount = renderedFrameCount,
+        fps = measuredFps,
+        lastRenderError = lastError ?: lastLocalRenderError,
+    )
 
     fun applyPoseAndRender(
         pose: VrmHumanoidPose,
         showFullBody: Boolean,
         cameraOverride: VrmCameraOverride?,
         lightingOverride: VrmLightingOverride?,
+        diagnosticMode: Boolean,
+        frameTimestampNs: Long,
     ): Boolean {
-        val tm = engine.transformManager
-        val rm = engine.renderableManager
+        attachedView?.let { syncViewportFromTextureViewIfNeeded(it) }
+        val vp = view.viewport
+        val viewportValid = vp.width > 0 && vp.height > 0
 
-        // 1. Auto-frame camera smoothly based on bounding box (or developer orbit/zoom override).
+        // 1. Toggle developer-only Diagnostic Mode (bounding-box wireframe + RGB axes + solid opaque studio isolation).
+        if (diagnosticMode != lastDiagnosticMode) {
+            lastDiagnosticMode = diagnosticMode
+            applyDiagnosticModeState(diagnosticMode, lightingOverride)
+        }
+
+        // 2. Auto-frame camera smoothly based on true model bounding box & viewport aspect ratio.
+        val aspect = if (viewportValid) vp.width.toFloat() / vp.height.toFloat() else 1.0f
+        val viewportChanged = vp.width != lastViewportW || vp.height != lastViewportH
+        if (viewportChanged && viewportValid) {
+            lastViewportW = vp.width
+            lastViewportH = vp.height
+        }
         if (cameraOverride != null) {
-            if (cameraOverride != lastCameraOverride) {
-                frameCameraWithOverride(cameraOverride)
+            if (cameraOverride != lastCameraOverride || viewportChanged) {
+                frameCamera(aspect = aspect, showFullBody = showFullBody, cameraOverride = cameraOverride)
                 lastCameraOverride = cameraOverride
                 lastFullBodyFramed = null
             }
-        } else if (lastFullBodyFramed != showFullBody || lastCameraOverride != null) {
+        } else if (lastFullBodyFramed != showFullBody || lastCameraOverride != null || viewportChanged) {
             lastCameraOverride = null
-            frameCamera(showFullBody)
+            frameCamera(aspect = aspect, showFullBody = showFullBody, cameraOverride = null)
             lastFullBodyFramed = showFullBody
         }
 
-        // 1b. Update lighting live if changed in Developer Avatar Test Mode.
-        if (lightingOverride != null && lightingOverride != lastLightingOverride) {
+        // 3. Update lighting live if changed in Developer Avatar Test Mode (unless diagnostic test light active).
+        if (!diagnosticMode && lightingOverride != null && lightingOverride != lastLightingOverride) {
             applyLightingOverride(lightingOverride)
             lastLightingOverride = lightingOverride
         }
 
-        // 2. Orient model to face +Z camera (VRoid VRM 0.x and VRM 1.0 assets face -Z -> rotate 180° around Y).
-        val baseYaw = if (facesNegativeZ) 180f else 0f
-        val rootYaw = Quat.fromEulerDeg(0f, baseYaw + pose.rootYawDeg, 0f)
-        val rootInstance = tm.getInstance(rootEntity)
-        if (rootInstance != 0) {
-            Mat4.writeTrs(
-                out = scratchMat,
-                t = rootRestTransform.translation,
-                r = rootYaw * rootRestTransform.rotation,
-                s = rootRestTransform.scale,
-            )
-            tm.setTransform(rootInstance, scratchMat)
-        }
-
-        fun toAssetFrame(q: Quat): Quat =
-            if (facesNegativeZ) Quat(-q.x, -q.y, q.z, q.w) else q
-
-        val hipsDelta = if (facesNegativeZ) {
-            Vec3(pose.hipsOffset.x, pose.hipsOffset.y, -pose.hipsOffset.z)
-        } else {
-            pose.hipsOffset
-        }
-
-        // 3. Apply hierarchical bone rotations on top of rest pose (NEVER stretches limbs!).
-        pose.boneRotations.forEach { (bone, deltaRot) ->
-            val rest = boneRestTransforms[bone] ?: return@forEach
-            val inst = tm.getInstance(rest.entity)
-            if (inst == 0) return@forEach
-            val translation = if (bone == VrmBone.Hips) {
-                rest.translation + hipsDelta
-            } else {
-                rest.translation
+        // 4. Batched skeletal & SpringBone TransformManager transaction + MANDATORY Animator.updateBoneMatrices()!
+        val tm = engine.transformManager
+        val rm = engine.renderableManager
+        tm.openLocalTransformTransaction()
+        try {
+            val baseYaw = if (facesNegativeZ) 180f else 0f
+            val effectiveYawDeg = baseYaw + pose.rootYawDeg
+            currentRootYawDeg = effectiveYawDeg
+            val rootYaw = Quat.fromEulerDeg(0f, effectiveYawDeg, 0f)
+            val rootInstance = tm.getInstance(rootEntity)
+            if (rootInstance != 0) {
+                Mat4.writeTrs(
+                    out = scratchMat,
+                    t = rootRestTransform.translation,
+                    r = rootYaw * rootRestTransform.rotation,
+                    s = rootRestTransform.scale,
+                )
+                tm.setTransform(rootInstance, scratchMat)
             }
-            Mat4.writeTrs(
-                out = scratchMat,
-                t = translation,
-                r = toAssetFrame(deltaRot) * rest.rotation,
-                s = rest.scale,
-            )
-            tm.setTransform(inst, scratchMat)
+
+            fun toAssetFrame(q: Quat): Quat =
+                if (facesNegativeZ) Quat(-q.x, -q.y, q.z, q.w) else q
+
+            val hipsDelta = if (facesNegativeZ) {
+                Vec3(pose.hipsOffset.x, pose.hipsOffset.y, -pose.hipsOffset.z)
+            } else {
+                pose.hipsOffset
+            }
+
+            pose.boneRotations.forEach { (bone, deltaRot) ->
+                val rest = boneRestTransforms[bone] ?: return@forEach
+                val inst = tm.getInstance(rest.entity)
+                if (inst == 0) return@forEach
+                val translation = if (bone == VrmBone.Hips) {
+                    rest.translation + hipsDelta
+                } else {
+                    rest.translation
+                }
+                Mat4.writeTrs(
+                    out = scratchMat,
+                    t = translation,
+                    r = toAssetFrame(deltaRot) * rest.rotation,
+                    s = rest.scale,
+                )
+                tm.setTransform(inst, scratchMat)
+            }
+
+            pose.springNodeRotations.forEach { (nodeIdx, springDelta) ->
+                val rest = springRestTransforms[nodeIdx] ?: return@forEach
+                val inst = tm.getInstance(rest.entity)
+                if (inst == 0) return@forEach
+                Mat4.writeTrs(
+                    out = scratchMat,
+                    t = rest.translation,
+                    r = toAssetFrame(springDelta) * rest.rotation,
+                    s = rest.scale,
+                )
+                tm.setTransform(inst, scratchMat)
+            }
+        } finally {
+            tm.commitLocalTransformTransaction()
         }
 
-        // 4. Apply secondary SpringBone physics offsets onto hair, braids, ears, and skirt.
-        pose.springNodeRotations.forEach { (nodeIdx, springDelta) ->
-            val rest = springRestTransforms[nodeIdx] ?: return@forEach
-            val inst = tm.getInstance(rest.entity)
-            if (inst == 0) return@forEach
-            Mat4.writeTrs(
-                out = scratchMat,
-                t = rest.translation,
-                r = toAssetFrame(springDelta) * rest.rotation,
-                s = rest.scale,
-            )
-            tm.setTransform(inst, scratchMat)
+        // CRITICAL: Upload updated skeletal joint matrices to GPU skinning buffers for all 3 meshes!
+        asset.instance?.animator?.updateBoneMatrices()
+
+        val rootInst = tm.getInstance(rootEntity)
+        if (rootInst != 0) {
+            tm.getWorldTransform(rootInst, worldScratch)
+            currentModelWorldPos = Mat4.translationOf(worldScratch)
+            currentModelWorldScale = Mat4.scaleOf(worldScratch)
         }
 
         // 5. Apply facial blendshape weights (visemes `aa`/`ih`/`ou`/`ee`/`oh`, emotions, blinks, gaze).
         applyMorphWeights(pose, rm)
 
-        // 6. Render frame if native SwapChain is attached and ready.
+        // 6. Strict readiness gate: SwapChain + UiHelper + non-zero Viewport + active renderables!
         val sc = swapChain ?: return false
         val helper = uiHelper ?: return false
-        if (!helper.isReadyToRender) return false
-        if (renderer.beginFrame(sc, System.nanoTime())) {
+        if (!helper.isReadyToRender || !viewportValid || scene.renderableCount <= 0) return false
+
+        if (renderer.beginFrame(sc, frameTimestampNs)) {
             renderer.render(view)
             renderer.endFrame()
+            renderedFrameCount++
+            lastVisibleRenderables = runCatching { view.visibleRenderableCount }.getOrDefault(scene.renderableCount)
+            fpsWindowFrames++
+            if (fpsWindowStartNs == 0L) {
+                fpsWindowStartNs = frameTimestampNs
+            } else {
+                val elapsedSec = (frameTimestampNs - fpsWindowStartNs) / 1_000_000_000f
+                if (elapsedSec >= 0.5f) {
+                    measuredFps = fpsWindowFrames / elapsedSec
+                    fpsWindowFrames = 0
+                    fpsWindowStartNs = frameTimestampNs
+                }
+            }
             return true
         }
         return false
+    }
+
+    private fun applyDiagnosticModeState(
+        enabled: Boolean,
+        lightingOverride: VrmLightingOverride?,
+    ) {
+        debugGizmo?.setVisible(scene, enabled)
+        if (enabled) {
+            view.blendMode = View.BlendMode.OPAQUE
+            renderer.clearOptions = renderer.clearOptions.apply {
+                clear = true
+                discard = false
+                clearColor = doubleArrayOf(0.08, 0.11, 0.16, 1.0)
+            }
+            applySimpleDiagnosticLighting()
+            asset.instance?.materialInstances?.forEach { mi ->
+                runCatching { mi.setCullingMode(Material.CullingMode.NONE) }
+            }
+            VrmDiagnosticLog.info(
+                "Stage=DIAGNOSTIC_MODE: ON (bbox=${modelBounds.formatSummary()}, axisGizmo=true, blendMode=OPAQUE, testLighting=bright)",
+            )
+        } else {
+            view.blendMode = View.BlendMode.TRANSLUCENT
+            renderer.clearOptions = renderer.clearOptions.apply {
+                clear = true
+                discard = false
+                clearColor = doubleArrayOf(0.0, 0.0, 0.0, 0.0)
+            }
+            applyLightingOverride(lightingOverride ?: VrmLightingOverride())
+            lastLightingOverride = lightingOverride
+            asset.instance?.materialInstances?.forEachIndexed { idx, mi ->
+                val orig = originalCullingModes[idx] ?: Material.CullingMode.BACK
+                runCatching { mi.setCullingMode(orig) }
+            }
+            VrmDiagnosticLog.info("Stage=DIAGNOSTIC_MODE: OFF (restored blendMode=TRANSLUCENT & studio lighting)")
+        }
+    }
+
+    private fun applySimpleDiagnosticLighting() {
+        val lm = engine.lightManager
+        lm.getInstance(keyLightEntity).takeIf { it != 0 }?.let { inst ->
+            lm.setColor(inst, 1.0f, 1.0f, 1.0f)
+            lm.setIntensity(inst, 145_000f)
+            lm.setDirection(inst, 0.25f, -0.45f, -0.85f)
+            lm.setShadowCaster(inst, false)
+        }
+        lm.getInstance(fillLightEntity).takeIf { it != 0 }?.let { inst ->
+            lm.setColor(inst, 0.95f, 0.97f, 1.0f)
+            lm.setIntensity(inst, 95_000f)
+            lm.setDirection(inst, -0.55f, -0.25f, -0.78f)
+        }
+        lm.getInstance(rimLightEntity).takeIf { it != 0 }?.let { inst ->
+            lm.setColor(inst, 1.0f, 1.0f, 1.0f)
+            lm.setIntensity(inst, 85_000f)
+            lm.setDirection(inst, 0.0f, 0.30f, 0.95f)
+        }
     }
 
     private fun applyMorphWeights(pose: VrmHumanoidPose, rm: RenderableManager) {
@@ -537,36 +771,29 @@ private class FilamentSceneHolder private constructor(
         }
     }
 
-    private fun frameCamera(showFullBody: Boolean) {
-        val h = modelHeight.coerceIn(0.8f, 2.6f)
-        if (showFullBody) {
-            val targetY = modelCenterY
-            val dist = (h * 2.15f).coerceIn(2.6f, 5.2f)
-            camera.lookAt(0.0, (targetY + 0.06f).toDouble(), dist.toDouble(), 0.0, targetY.toDouble(), 0.0, 0.0, 1.0, 0.0)
-        } else {
-            val headY = modelCenterY + h * 0.31f
-            val dist = (h * 0.92f).coerceIn(1.1f, 2.4f)
-            camera.lookAt(0.0, (headY + 0.02f).toDouble(), dist.toDouble(), 0.0, headY.toDouble(), 0.0, 0.0, 1.0, 0.0)
-        }
-    }
-
-    private fun frameCameraWithOverride(override: VrmCameraOverride) {
-        val h = modelHeight.coerceIn(0.8f, 2.6f)
-        val baseDist = if (override.preset.showFullBody) {
-            (h * 2.15f).coerceIn(2.6f, 5.2f)
-        } else {
-            (h * 0.96f).coerceIn(1.05f, 2.5f)
-        }
-        val dist = (baseDist / override.zoomMultiplier.coerceIn(0.45f, 2.6f)).toDouble()
-        val targetY = (modelMinY + h * override.preset.focusHeightFraction).toDouble()
-        val yawRad = Math.toRadians(override.orbitYawDeg.toDouble())
-        val pitchRad = Math.toRadians(override.orbitPitchDeg.coerceIn(-45f, 60f).toDouble())
-
-        val horiz = dist * cos(pitchRad)
-        val camX = horiz * sin(yawRad)
-        val camY = targetY + dist * sin(pitchRad)
-        val camZ = horiz * cos(yawRad)
-        camera.lookAt(camX, camY, camZ, 0.0, targetY, 0.0, 0.0, 1.0, 0.0)
+    private fun frameCamera(
+        aspect: Float,
+        showFullBody: Boolean,
+        cameraOverride: VrmCameraOverride?,
+    ) {
+        val camPose = VrmCameraFraming.computeAutoFrame(
+            bounds = modelBounds,
+            aspectRatio = aspect,
+            showFullBody = showFullBody,
+            cameraOverride = cameraOverride,
+        )
+        currentCamPose = camPose
+        camera.lookAt(
+            camPose.eye.x.toDouble(),
+            camPose.eye.y.toDouble(),
+            camPose.eye.z.toDouble(),
+            camPose.target.x.toDouble(),
+            camPose.target.y.toDouble(),
+            camPose.target.z.toDouble(),
+            0.0,
+            1.0,
+            0.0,
+        )
     }
 
     private fun applyLightingOverride(override: VrmLightingOverride) {
@@ -597,10 +824,12 @@ private class FilamentSceneHolder private constructor(
     }
 
     fun destroy() {
+        attachedView?.let { detachTextureView(it) }
         runCatching { uiHelper?.detach() }
         uiHelper = null
         runCatching { swapChain?.let { engine.destroySwapChain(it) } }
         swapChain = null
+        runCatching { debugGizmo?.destroy(engine, scene) }
         runCatching {
             scene.removeEntities(asset.entities)
             assetLoader.destroyAsset(asset)
@@ -655,6 +884,7 @@ private class FilamentSceneHolder private constructor(
                 renderer = eng.createRenderer().apply {
                     clearOptions = clearOptions.apply {
                         clear = true
+                        discard = false
                         clearColor = doubleArrayOf(0.0, 0.0, 0.0, 0.0)
                     }
                 }
@@ -662,12 +892,21 @@ private class FilamentSceneHolder private constructor(
                 val vw = eng.createView().apply {
                     this.scene = scn
                     blendMode = View.BlendMode.TRANSLUCENT
+                    setVisibleLayers(0xFF, 0xFF)
                     setPostProcessingEnabled(!lowMemoryDevice)
                     antiAliasing = if (lowMemoryDevice) View.AntiAliasing.NONE else View.AntiAliasing.FXAA
                 }.also { view = it }
 
                 cameraEntity = EntityManager.get().create()
-                val cam = eng.createCamera(cameraEntity).also { camera = it }
+                val cam = eng.createCamera(cameraEntity).apply {
+                    setProjection(
+                        VrmCameraFraming.DEFAULT_FOV_DEG.toDouble(),
+                        1.0,
+                        VrmCameraFraming.DEFAULT_NEAR.toDouble(),
+                        VrmCameraFraming.DEFAULT_FAR.toDouble(),
+                        Camera.Fov.VERTICAL,
+                    )
+                }.also { camera = it }
                 vw.camera = cam
 
                 lightEntities += createDirectionalLight(
@@ -757,6 +996,7 @@ private class FilamentSceneHolder private constructor(
                 // Only release source GLB buffer AFTER async ResourceLoader finished decoding textures!
                 parsedAsset.releaseSourceData()
                 scn.addEntities(parsedAsset.entities)
+                parsedAsset.instance?.animator?.updateBoneMatrices()
 
                 val tm = eng.transformManager
                 val rm = eng.renderableManager
@@ -817,12 +1057,87 @@ private class FilamentSceneHolder private constructor(
                     }
                 }
 
+                // Audit all renderables (primitives, attributes, visibility layer mask, culling) & collect fallback AABB.
+                val renderables = parsedAsset.renderableEntities
+                var validMeshCount = 0
+                var totalPrimitiveCount = 0
+                var unionMinX = Float.POSITIVE_INFINITY
+                var unionMinY = Float.POSITIVE_INFINITY
+                var unionMinZ = Float.POSITIVE_INFINITY
+                var unionMaxX = Float.NEGATIVE_INFINITY
+                var unionMaxY = Float.NEGATIVE_INFINITY
+                var unionMaxZ = Float.NEGATIVE_INFINITY
+                val tempBox = Box()
+                renderables.forEach { entity ->
+                    val inst = rm.getInstance(entity)
+                    if (inst == 0) return@forEach
+                    val primCount = rm.getPrimitiveCount(inst)
+                    val attrs = if (primCount > 0) rm.getEnabledAttributesAt(inst, 0) else emptySet()
+                    if (primCount > 0 && VertexBuffer.VertexAttribute.POSITION in attrs) {
+                        validMeshCount++
+                        totalPrimitiveCount += primCount
+                    }
+                    rm.setLayerMask(inst, 0xFF, 0x01)
+                    // Skinned meshes deform significantly away from static rest bounds -> prevent false frustum culling.
+                    rm.setCulling(inst, false)
+                    rm.getAxisAlignedBoundingBox(inst, tempBox)
+                    val bc = tempBox.center
+                    val be = tempBox.halfExtent
+                    if (be[0].isFinite() && be[1].isFinite() && be[2].isFinite()) {
+                        unionMinX = min(unionMinX, bc[0] - be[0])
+                        unionMinY = min(unionMinY, bc[1] - be[1])
+                        unionMinZ = min(unionMinZ, bc[2] - be[2])
+                        unionMaxX = max(unionMaxX, bc[0] + be[0])
+                        unionMaxY = max(unionMaxY, bc[1] + be[1])
+                        unionMaxZ = max(unionMaxZ, bc[2] + be[2])
+                    }
+                }
+
+                // Audit material instances and cache original culling modes so Diagnostic Mode can safely toggle NONE/restore.
+                val matInstances = parsedAsset.instance?.materialInstances.orEmpty()
+                val origCulling = HashMap<Int, Material.CullingMode>(matInstances.size)
+                matInstances.forEachIndexed { idx, mi ->
+                    origCulling[idx] = runCatching { mi.cullingMode }.getOrDefault(Material.CullingMode.BACK)
+                }
+
                 val rootEntity = parsedAsset.root
                 val rootRest = captureRest(rootEntity) ?: JointRestTransform(rootEntity, Vec3.ZERO, Quat.IDENTITY, Vec3(1f, 1f, 1f))
-                val box = parsedAsset.boundingBox
-                val centerY = box.center[1]
-                val height = (box.halfExtent[1] * 2f).takeIf { it > 0.2f } ?: data.heightMeters
-                val minY = centerY - height * 0.5f
+                val assetBox = parsedAsset.boundingBox
+                val assetBounds = VrmModelBounds(
+                    min = Vec3(
+                        assetBox.center[0] - assetBox.halfExtent[0],
+                        assetBox.center[1] - assetBox.halfExtent[1],
+                        assetBox.center[2] - assetBox.halfExtent[2],
+                    ),
+                    max = Vec3(
+                        assetBox.center[0] + assetBox.halfExtent[0],
+                        assetBox.center[1] + assetBox.halfExtent[1],
+                        assetBox.center[2] + assetBox.halfExtent[2],
+                    ),
+                )
+                val unionBounds = if (unionMinX.isFinite() && unionMaxX > unionMinX) {
+                    VrmModelBounds(
+                        min = Vec3(unionMinX, unionMinY, unionMinZ),
+                        max = Vec3(unionMaxX, unionMaxY, unionMaxZ),
+                    )
+                } else {
+                    null
+                }
+                val resolvedBounds = when {
+                    assetBounds.isValid() -> assetBounds
+                    unionBounds != null && unionBounds.isValid() -> unionBounds
+                    else -> VrmModelBounds.fallbackFromHeight(data.heightMeters)
+                }
+
+                val matCount = if (matInstances.isNotEmpty()) matInstances.size else data.metadata.materialCount
+                val texCount = data.metadata.textureCount.takeIf { it > 0 } ?: parsedAsset.resourceUris.size
+                VrmDiagnosticLog.info(
+                    "Stage=RENDER_AUDIT: sceneEntities=${scn.entityCount}, sceneRenderables=${scn.renderableCount}, " +
+                        "validMeshes=$validMeshCount/${renderables.size}, prims=$totalPrimitiveCount, " +
+                        "materials=$matCount, textures=$texCount, bounds=${resolvedBounds.formatSummary()}",
+                )
+
+                val gizmo = VrmDebugGizmo.createOrNull(eng, matProvider, resolvedBounds)
 
                 val holder = FilamentSceneHolder(
                     engine = eng,
@@ -844,9 +1159,12 @@ private class FilamentSceneHolder private constructor(
                     morphNodeEntities = morphEntities,
                     rootEntity = rootEntity,
                     rootRestTransform = rootRest,
-                    modelMinY = minY,
-                    modelCenterY = centerY,
-                    modelHeight = height,
+                    modelBounds = resolvedBounds,
+                    assetRenderableCount = validMeshCount,
+                    materialCount = matCount,
+                    textureCount = texCount,
+                    originalCullingModes = origCulling,
+                    debugGizmo = gizmo,
                     onSwapChainError = onSwapChainError,
                 ).also {
                     it.exprBindings = data.metadata.expressionBindings
@@ -868,7 +1186,7 @@ private class FilamentSceneHolder private constructor(
                     boundSpringJoints = springRest.size,
                     morphEntityCount = morphEntities.size,
                     maxMorphTargetCount = maxMorphTargets,
-                    boundingHeightMeters = height,
+                    boundingHeightMeters = resolvedBounds.height,
                     ioStreamMs = ioStreamMs,
                     gltfCreateMs = gltfCreateMs,
                     resourceUploadMs = resourceUploadMs,

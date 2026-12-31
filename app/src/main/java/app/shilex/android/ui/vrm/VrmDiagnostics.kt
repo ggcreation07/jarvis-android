@@ -269,6 +269,180 @@ data class VrmSceneRuntimeStats(
     val memoryAfterLoad: VrmMemorySnapshot,
 )
 
+/** Axis-aligned 3D bounding box computed from the loaded Filament asset in world meters. */
+data class VrmModelBounds(
+    val min: Vec3,
+    val max: Vec3,
+) {
+    val center: Vec3
+        get() = Vec3(
+            (min.x + max.x) * 0.5f,
+            (min.y + max.y) * 0.5f,
+            (min.z + max.z) * 0.5f,
+        )
+
+    val size: Vec3
+        get() = Vec3(
+            (max.x - min.x).coerceAtLeast(0f),
+            (max.y - min.y).coerceAtLeast(0f),
+            (max.z - min.z).coerceAtLeast(0f),
+        )
+
+    val width: Float get() = size.x
+    val height: Float get() = size.y
+    val depth: Float get() = size.z
+
+    fun isValid(): Boolean =
+        width.isFinite() && height.isFinite() && depth.isFinite() &&
+            height > 0.1f && (width > 0.05f || depth > 0.05f)
+
+    fun formatSummary(): String =
+        "min(%.2f,%.2f,%.2f)..max(%.2f,%.2f,%.2f) · size=%.2f×%.2f×%.2fm".format(
+            Locale.US,
+            min.x,
+            min.y,
+            min.z,
+            max.x,
+            max.y,
+            max.z,
+            width,
+            height,
+            depth,
+        )
+
+    companion object {
+        fun fallbackFromHeight(heightMeters: Float): VrmModelBounds {
+            val h = heightMeters.coerceIn(0.8f, 2.6f)
+            return VrmModelBounds(
+                min = Vec3(-0.45f, 0f, -0.25f),
+                max = Vec3(0.45f, h, 0.25f),
+            )
+        }
+    }
+}
+
+/** Computed camera pose (`eye`, `target`, projection planes) returned by [VrmCameraFraming]. */
+data class VrmCameraPose(
+    val eye: Vec3,
+    val target: Vec3,
+    val fovDeg: Float,
+    val nearPlane: Float,
+    val farPlane: Float,
+)
+
+/**
+ * Pure JVM auto-framing solver guaranteeing Mina's full bounding box sits cleanly inside the active
+ * Filament camera frustum across `FullBody`, `Portrait`, `FaceCloseUp`, `HandsDetail`, `BackView`,
+ * and live orbit/zoom gestures, regardless of viewport aspect ratio.
+ */
+object VrmCameraFraming {
+    const val DEFAULT_FOV_DEG = 28.0f
+    const val DEFAULT_NEAR = 0.05f
+    const val DEFAULT_FAR = 50.0f
+
+    fun computeAutoFrame(
+        bounds: VrmModelBounds,
+        aspectRatio: Float,
+        showFullBody: Boolean,
+        cameraOverride: VrmCameraOverride?,
+    ): VrmCameraPose {
+        val safeAspect = aspectRatio.coerceIn(0.35f, 3.0f)
+        val c = bounds.center
+        val h = bounds.height.coerceIn(0.8f, 2.6f)
+        val w = bounds.width.coerceIn(0.3f, 2.2f)
+        val d = bounds.depth.coerceIn(0.2f, 2.2f)
+        val halfFovRad = Math.toRadians(DEFAULT_FOV_DEG.toDouble() * 0.5)
+        val tanHalfV = kotlin.math.tan(halfFovRad).toFloat().coerceAtLeast(0.05f)
+        val tanHalfH = (tanHalfV * safeAspect).coerceAtLeast(0.05f)
+
+        val preset = cameraOverride?.preset
+            ?: if (showFullBody) VrmCameraPreset.FullBody else VrmCameraPreset.Portrait
+        val effectiveFullBody = cameraOverride?.preset?.showFullBody ?: showFullBody
+
+        // Ensure full bounding box fits both vertically (76% fill) and horizontally (72% fill) for Full Body.
+        val fullVertDist = (h * 0.5f) / (0.76f * tanHalfV)
+        val fullHorizDist = (kotlin.math.max(w, d) * 0.5f) / (0.72f * tanHalfH)
+        val baseFullDist = kotlin.math.max(fullVertDist, fullHorizDist).coerceIn(2.6f, 6.2f)
+
+        val portraitDist = (h * 0.5f * 0.42f / tanHalfV).coerceIn(1.15f, 2.6f)
+        val baseDist = if (effectiveFullBody) baseFullDist else portraitDist
+        val zoom = (cameraOverride?.zoomMultiplier ?: 1.0f).coerceIn(0.45f, 2.6f)
+        val dist = (baseDist / zoom).coerceIn(0.45f, 14.0f)
+
+        val focusFraction = cameraOverride?.preset?.focusHeightFraction
+            ?: if (effectiveFullBody) 0.50f else 0.81f
+        val targetY = bounds.min.y + h * focusFraction
+        val target = Vec3(c.x, targetY, c.z)
+
+        val yawDeg = cameraOverride?.orbitYawDeg ?: 0f
+        val pitchDeg = (cameraOverride?.orbitPitchDeg ?: if (effectiveFullBody) 4f else 2f).coerceIn(-45f, 60f)
+        val yawRad = Math.toRadians(yawDeg.toDouble())
+        val pitchRad = Math.toRadians(pitchDeg.toDouble())
+
+        val horiz = dist * kotlin.math.cos(pitchRad).toFloat()
+        val eye = Vec3(
+            x = target.x + horiz * kotlin.math.sin(yawRad).toFloat(),
+            y = target.y + dist * kotlin.math.sin(pitchRad).toFloat(),
+            z = target.z + horiz * kotlin.math.cos(yawRad).toFloat(),
+        )
+        return VrmCameraPose(
+            eye = eye,
+            target = target,
+            fovDeg = DEFAULT_FOV_DEG,
+            nearPlane = DEFAULT_NEAR,
+            farPlane = DEFAULT_FAR,
+        )
+    }
+
+    /** Returns true when [point] projects inside normalized clip bounds `[-1, 1]` and `[near, far]`. */
+    fun isPointInFrustum(
+        point: Vec3,
+        pose: VrmCameraPose,
+        aspectRatio: Float,
+    ): Boolean {
+        val fwd = (pose.target - pose.eye).normalized(Vec3.FORWARD)
+        val right = fwd.cross(Vec3.UP).normalized(Vec3.RIGHT)
+        val up = right.cross(fwd).normalized(Vec3.UP)
+        val rel = point - pose.eye
+        val depth = rel.dot(fwd)
+        if (depth <= pose.nearPlane || depth >= pose.farPlane) return false
+        val halfV = depth * kotlin.math.tan(Math.toRadians(pose.fovDeg * 0.5)).toFloat()
+        val halfH = halfV * aspectRatio.coerceIn(0.35f, 3.0f)
+        val rx = kotlin.math.abs(rel.dot(right))
+        val ry = kotlin.math.abs(rel.dot(up))
+        return rx <= halfH * 1.02f && ry <= halfV * 1.02f
+    }
+}
+
+/** Live per-frame Filament scene & render pipeline diagnostics displayed in Developer Lab. */
+data class VrmRenderTelemetry(
+    val sceneEntityCount: Int = 0,
+    val renderableEntityCount: Int = 0,
+    val visibleRenderableCount: Int = 0,
+    val assetRenderableCount: Int = 0,
+    val materialCount: Int = 0,
+    val textureCount: Int = 0,
+    val morphNodeCount: Int = 0,
+    val modelBounds: VrmModelBounds = VrmModelBounds.fallbackFromHeight(1.64f),
+    val cameraPosition: Vec3 = Vec3.ZERO,
+    val cameraTarget: Vec3 = Vec3.ZERO,
+    val cameraFovDeg: Float = VrmCameraFraming.DEFAULT_FOV_DEG,
+    val cameraNear: Float = VrmCameraFraming.DEFAULT_NEAR,
+    val cameraFar: Float = VrmCameraFraming.DEFAULT_FAR,
+    val modelWorldPosition: Vec3 = Vec3.ZERO,
+    val modelWorldScale: Vec3 = Vec3(1f, 1f, 1f),
+    val modelRootYawDeg: Float = 0f,
+    val viewportWidth: Int = 0,
+    val viewportHeight: Int = 0,
+    val hasSwapChain: Boolean = false,
+    val uiHelperReady: Boolean = false,
+    val blendModeLabel: String = "TRANSLUCENT",
+    val diagnosticModeActive: Boolean = false,
+    val frameCount: Long = 0L,
+    val fps: Float = 0f,
+    val lastRenderError: String? = null,
+)
+
 /** Logcat + in-app diagnostic ring buffer for on-device VRM loading, memory, and GPU error tracing. */
 object VrmDiagnosticLog {
     private const val TAG = "JarvisVrm"

@@ -122,8 +122,10 @@ fun VrmDeveloperTestScreen(
     var loadProgress by remember { mutableFloatStateOf(0f) }
     var loadStage by remember { mutableStateOf(VrmLoadStage.ValidatingHeader) }
     var runtimeStats by remember { mutableStateOf<VrmSceneRuntimeStats?>(null) }
+    var renderTelemetry by remember { mutableStateOf<VrmRenderTelemetry?>(null) }
     var livePose by remember { mutableStateOf<VrmHumanoidPose?>(null) }
     var renderError by remember { mutableStateOf<String?>(null) }
+    var diagnosticModeEnabled by remember { mutableStateOf(false) }
     var forceLowMemoryFallback by remember { mutableStateOf(false) }
     var reloadNonce by remember { mutableIntStateOf(0) }
     var memorySnapshot by remember { mutableStateOf(VrmMemorySnapshot.capture(appContext)) }
@@ -170,6 +172,7 @@ fun VrmDeveloperTestScreen(
         livePose = null
         renderError = null
         runtimeStats = null
+        renderTelemetry = null
         loadProgress = 0.02f
         loadStage = VrmLoadStage.ValidatingHeader
         VrmDiagnosticLog.info("Developer Lab: resolving Mina VRM ('f_cloud', reload=$reloadNonce) via applicationContext...")
@@ -370,6 +373,7 @@ fun VrmDeveloperTestScreen(
                         cameraOverride = cameraOverride,
                         lightingOverride = lightingOverride,
                         devOverride = devOverride,
+                        diagnosticMode = diagnosticModeEnabled,
                         forceLowMemoryFallback = forceLowMemoryFallback,
                         reloadKey = reloadNonce,
                         onLoadProgress = { pct, stage ->
@@ -380,6 +384,7 @@ fun VrmDeveloperTestScreen(
                             runtimeStats = stats
                             memorySnapshot = stats.memoryAfterLoad
                         },
+                        onRenderTelemetry = { telem -> renderTelemetry = telem },
                         onMotionPose = { pose -> livePose = pose },
                         onRenderError = { err ->
                             renderError = err
@@ -437,7 +442,7 @@ fun VrmDeveloperTestScreen(
                     )
                 }
 
-                // Drag hint & RAM chip
+                // Quick FPS / Visible-mesh telemetry badge + RAM chip
                 Surface(
                     color = Color.Black.copy(alpha = 0.54f),
                     shape = RoundedCornerShape(999.dp),
@@ -445,13 +450,33 @@ fun VrmDeveloperTestScreen(
                         .align(Alignment.BottomEnd)
                         .padding(10.dp),
                 ) {
+                    val fpsLabel = renderTelemetry?.let { t ->
+                        " · ${t.fps.roundToInt()}fps (${t.visibleRenderableCount}/${t.renderableEntityCount})"
+                    }.orEmpty()
                     Text(
-                        text = "Drag/Pinch · Free ${memorySnapshot.deviceAvailMb} MB",
+                        text = "Drag/Pinch$fpsLabel · ${memorySnapshot.deviceAvailMb} MB",
                         color = Color.White.copy(alpha = 0.9f),
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
+
+                // Developer Diagnostic Mode stage quick toggle
+                FilterChip(
+                    selected = diagnosticModeEnabled,
+                    onClick = { diagnosticModeEnabled = !diagnosticModeEnabled },
+                    label = {
+                        Text(
+                            text = if (diagnosticModeEnabled) "Diag ON" else "Diag",
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .heightIn(min = 48.dp)
+                        .testTag("vrm_dev_stage_diag_chip"),
+                )
 
                 // Loading progress bar while streaming/uploading 43.17 MB VRM
                 androidx.compose.animation.AnimatedVisibility(
@@ -683,6 +708,32 @@ fun VrmDeveloperTestScreen(
                             Text("Key directional shadows", style = MaterialTheme.typography.bodyMedium)
                             Switch(checked = shadowsEnabled, onCheckedChange = { shadowsEnabled = it })
                         }
+
+                        HorizontalDivider()
+                        SectionTitle("Developer Render Diagnostic Mode")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "Bounding Box + RGB Axes + Opaque Test Light",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    "Renders wireframe AABB, X/Y/Z origin axes, opaque slate backdrop & double-sided bright lighting to isolate camera vs geometry vs material/alpha issues.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = diagnosticModeEnabled,
+                                onCheckedChange = { diagnosticModeEnabled = it },
+                                modifier = Modifier.testTag("vrm_dev_diagnostic_mode_switch"),
+                            )
+                        }
                     }
 
                     DevLabTab.Face -> {
@@ -869,6 +920,67 @@ fun VrmDeveloperTestScreen(
                             }
                         }
 
+                        ElevatedCard(Modifier.fillMaxWidth().testTag("vrm_dev_render_telemetry_card")) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("3D Render Pipeline Telemetry", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                val telem = renderTelemetry
+                                if (telem != null) {
+                                    Text(
+                                        "Entities: scene=${telem.sceneEntityCount} · renderables=${telem.renderableEntityCount} · visible=${telem.visibleRenderableCount} (asset=${telem.assetRenderableCount})",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                    Text(
+                                        "Assets: materials=${telem.materialCount} · textures=${telem.textureCount} · morphNodes=${telem.morphNodeCount}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                    Text(
+                                        "Bounds: ${telem.modelBounds.formatSummary()}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                    Text(
+                                        "Camera eye(%.2f,%.2f,%.2f) -> target(%.2f,%.2f,%.2f) · fov=%.0f° [%.2f..%.1f]".format(
+                                            Locale.US,
+                                            telem.cameraPosition.x, telem.cameraPosition.y, telem.cameraPosition.z,
+                                            telem.cameraTarget.x, telem.cameraTarget.y, telem.cameraTarget.z,
+                                            telem.cameraFovDeg, telem.cameraNear, telem.cameraFar,
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                    Text(
+                                        "World: pos(%.2f,%.2f,%.2f) scale(%.2f,%.2f,%.2f) yaw=%.1f°".format(
+                                            Locale.US,
+                                            telem.modelWorldPosition.x, telem.modelWorldPosition.y, telem.modelWorldPosition.z,
+                                            telem.modelWorldScale.x, telem.modelWorldScale.y, telem.modelWorldScale.z,
+                                            telem.modelRootYawDeg,
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                    Text(
+                                        "Surface: viewport=${telem.viewportWidth}x${telem.viewportHeight} · swapChain=${telem.hasSwapChain} · blend=${telem.blendModeLabel} · diag=${telem.diagnosticModeActive}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                    Text(
+                                        "Frames: ${telem.frameCount} (${"%.1f".format(Locale.US, telem.fps)} FPS) · Error: ${telem.lastRenderError ?: "None"}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = if (telem.lastRenderError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                } else {
+                                    Text(
+                                        "Waiting for active Filament render telemetry...",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+
                         // Honest 55-Bone Verification Matrix
                         if (meta != null) {
                             ElevatedCard(Modifier.fillMaxWidth()) {
@@ -924,6 +1036,14 @@ fun VrmDeveloperTestScreen(
                                                 appendLine("Bones: ${st.boundFilamentBones}/${st.mappedBones} (fingers=${st.boundFingerBones}/30)")
                                                 appendLine("Springs: ${st.boundSpringJoints}/${st.totalSpringJoints} across ${st.springChainCount} chains")
                                                 appendLine("Morph targets: ${st.maxMorphTargetCount}")
+                                            }
+                                            renderTelemetry?.let { t ->
+                                                appendLine("Render: frames=${t.frameCount}, fps=${"%.1f".format(Locale.US, t.fps)}, viewport=${t.viewportWidth}x${t.viewportHeight}, swapChain=${t.hasSwapChain}, blend=${t.blendModeLabel}, diag=${t.diagnosticModeActive}")
+                                                appendLine("Scene: entities=${t.sceneEntityCount}, renderables=${t.renderableEntityCount}, visible=${t.visibleRenderableCount}, assetMeshes=${t.assetRenderableCount}, materials=${t.materialCount}, textures=${t.textureCount}")
+                                                appendLine("Bounds: ${t.modelBounds.formatSummary()}")
+                                                appendLine("Camera: eye=${t.cameraPosition}, target=${t.cameraTarget}, fov=${t.cameraFovDeg}")
+                                                appendLine("World: pos=${t.modelWorldPosition}, scale=${t.modelWorldScale}, yaw=${t.modelRootYawDeg}")
+                                                appendLine("RenderError: ${t.lastRenderError ?: "None"}")
                                             }
                                             appendLine("--- Recent Logs ---")
                                             logEntries.forEach { appendLine("[${it.timestamp} ${it.level}] ${it.message}") }

@@ -209,6 +209,8 @@ data class VrmModelMetadata(
     val facesNegativeZ: Boolean = true,
     val meshMorphTargetNames: List<String> = emptyList(),
     val unmappedBlendShapeGroups: List<String> = emptyList(),
+    val materialCount: Int = 0,
+    val textureCount: Int = 0,
 )
 
 /** Explicit validation verdict ensuring missing/corrupt/unrigged models fail cleanly to 2D fallback. */

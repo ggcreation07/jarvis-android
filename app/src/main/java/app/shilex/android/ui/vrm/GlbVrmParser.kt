@@ -102,6 +102,7 @@ object GlbVrmParser {
         }
         val meshes = root.optJSONArray("meshes") ?: JSONArray()
         val materials = root.optJSONArray("materials") ?: JSONArray()
+        val textures = root.optJSONArray("textures") ?: JSONArray()
         val extensionsRequired = root.optJSONArray("extensionsRequired") ?: JSONArray()
         val extensions = root.optJSONObject("extensions")
         val vrm1 = extensions?.optJSONObject("VRMC_vrm")
@@ -248,6 +249,8 @@ object GlbVrmParser {
             facesNegativeZ = facesNegativeZ,
             meshMorphTargetNames = meshMorphTargets,
             unmappedBlendShapeGroups = unmappedGroups,
+            materialCount = materials.length(),
+            textureCount = textures.length(),
         )
     }
 
