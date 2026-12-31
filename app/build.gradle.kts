@@ -95,6 +95,9 @@ android {
         compose = true
         buildConfig = true
     }
+    androidResources {
+        noCompress += listOf("vrm", "glb")
+    }
     packaging {
         resources {
             excludes += setOf(
@@ -131,6 +134,9 @@ dependencies {
     implementation(libs.onnxruntime.android)
     // Offline speech for local commands (Vosk, Apache 2.0); the model comes from fetchVoskModel.
     implementation(libs.vosk.android)
+    // Real 3D PBR VRM/GLB humanoid renderer (Google Filament, Apache 2.0).
+    implementation(libs.filament.android)
+    implementation(libs.filament.gltfio)
     debugImplementation(libs.androidx.compose.ui.tooling)
     // Usage statistics (opt-in, allowlisted events only; see data/UsageStats).
     implementation(platform(libs.firebase.bom))

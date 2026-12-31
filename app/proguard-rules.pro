@@ -25,3 +25,6 @@
 -dontwarn org.apache.logging.log4j.**
 -dontwarn org.newsclub.net.unix.**
 -dontwarn org.slf4j.**
+
+# Google Filament 3D renderer & gltfio call Java classes directly from native JNI.
+-keep class com.google.android.filament.** { *; }

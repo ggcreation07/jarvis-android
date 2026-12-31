@@ -32,9 +32,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
 import app.shilex.android.assistant.Phase
 import app.shilex.android.data.AssistantCategory
 import app.shilex.android.data.AvatarStyle
+import app.shilex.android.ui.vrm.VrmAssetRepository
 import kotlinx.coroutines.delay
 
 /**
@@ -51,6 +53,7 @@ internal fun AvatarStylePicker(
     onSelectCharacter: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     var previewTalking by remember { mutableStateOf(false) }
     val previewPhase = if (previewTalking) Phase.Speaking else Phase.Off
     val characters = remember(category) { AnimeCharacterCatalog.forCategory(category) }
@@ -201,6 +204,9 @@ internal fun AvatarStylePicker(
                 items(characters, key = { it.id }) { spec ->
                     val chosen = spec.id == activeSpec.id
                     val visualTheme = remember(spec.id) { AvatarConfigRegistry.themeFor(spec) }
+                    val isReal3D = remember(spec.id) {
+                        VrmAssetRepository.hasReal3DModel(context.applicationContext, spec.id)
+                    }
                     val tileShape = RoundedCornerShape(14.dp)
                     Column(
                         modifier = Modifier
@@ -244,6 +250,7 @@ internal fun AvatarStylePicker(
                             phase = if (chosen) previewPhase else Phase.Off,
                             level = if (chosen && previewTalking) 0.52f else 0f,
                             speechSignal = app.shilex.android.audio.SpeechSignal(),
+                            allow3D = false,
                             contentDescription = "${spec.name}, ${spec.styleTag} style",
                             modifier = Modifier.size(76.dp),
                         )
@@ -257,7 +264,7 @@ internal fun AvatarStylePicker(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            spec.styleTag,
+                            if (isReal3D) "${spec.styleTag} · 3D" else "${spec.styleTag} · 2D",
                             style = MaterialTheme.typography.labelSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

@@ -12,6 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -932,7 +933,32 @@ private fun AboutContent(context: Context, assistantName: String) {
             modifier = Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)),
         )
         Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        var aboutTapCount by remember { mutableIntStateOf(0) }
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null,
+                ) {
+                    aboutTapCount++
+                    if (aboutTapCount in 5..6) {
+                        val remaining = 7 - aboutTapCount
+                        android.widget.Toast.makeText(
+                            context,
+                            "$remaining more tap(s) for Developer Avatar Test Lab",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    } else if (aboutTapCount >= 7) {
+                        aboutTapCount = 0
+                        app.shilex.android.ui.vrm.VrmDeveloperNavigator.open()
+                    }
+                }
+                .padding(vertical = 4.dp)
+                .testTag("about_version_dev_trigger"),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             val code = remember { app.shilex.android.update.AppUpdater.currentVersionCode(context) }
             Text(
                 "$assistantName v${versionName(context)} (build $code)",
@@ -1200,6 +1226,15 @@ private fun DeveloperAccessContent(
                 modifier = Modifier.heightIn(min = 48.dp).testTag("clear_developer_button"),
                 onClick = { assistant.clearDeveloperVerification() },
             ) { Text("Lock") }
+        }
+        InfoRow(
+            "3D VRM Avatar Test Lab",
+            "Hidden on-device Filament 3D renderer, camera, lighting, lip-sync, SpringBone & bone verification for Mina.",
+        ) {
+            TextButton(
+                modifier = Modifier.heightIn(min = 48.dp).testTag("open_vrm_dev_lab_button"),
+                onClick = { app.shilex.android.ui.vrm.VrmDeveloperNavigator.open() },
+            ) { Text("Open Lab") }
         }
     } else {
         Column(

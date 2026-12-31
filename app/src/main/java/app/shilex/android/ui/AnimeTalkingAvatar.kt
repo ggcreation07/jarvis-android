@@ -43,6 +43,9 @@ import app.shilex.android.assistant.Phase
 import app.shilex.android.audio.SpeechExpressionBus
 import app.shilex.android.audio.SpeechSignal
 import app.shilex.android.data.AssistantCategory
+import app.shilex.android.ui.vrm.FilamentVrmView
+import app.shilex.android.ui.vrm.VrmAssetRepository
+import app.shilex.android.ui.vrm.VrmAssetResolution
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -269,6 +272,7 @@ fun AnimeTalkingAvatar(
     stageBodyLeanY: Float = 0f,
     stageShoulderPopL: Float = 0f,
     stageShoulderPopR: Float = 0f,
+    allow3D: Boolean = true,
     contentDescription: String? = null,
 ) {
     val context = LocalContext.current
@@ -281,9 +285,29 @@ fun AnimeTalkingAvatar(
     val personality = avatarConfig.personality
     val visualTheme = avatarConfig.visualTheme
 
+    var vrmResolution by remember(spec.id, allow3D) { mutableStateOf<VrmAssetResolution?>(null) }
+    var vrmRenderError by remember(spec.id, allow3D) { mutableStateOf<String?>(null) }
+    LaunchedEffect(spec.id, allow3D) {
+        vrmRenderError = null
+        vrmResolution = if (allow3D) {
+            withContext(Dispatchers.IO) {
+                VrmAssetRepository.loadAndValidate(context.applicationContext, spec.id)
+            }
+        } else {
+            null
+        }
+    }
+    val activeVrm = (vrmResolution as? VrmAssetResolution.Available)?.takeIf { allow3D && vrmRenderError == null }
+
     var portraitAssets by remember(spec.id, showFullBody) { mutableStateOf<FuturisticPortraitAssets?>(null) }
     var fullBodyAssets by remember(spec.id, showFullBody) { mutableStateOf<FullBodyCutoutAssets?>(null) }
-    LaunchedEffect(spec.id, showFullBody) {
+    LaunchedEffect(spec.id, showFullBody, vrmResolution, vrmRenderError, allow3D) {
+        if (allow3D) {
+            val currentRes = vrmResolution ?: return@LaunchedEffect
+            if (currentRes is VrmAssetResolution.Available && vrmRenderError == null) {
+                return@LaunchedEffect
+            }
+        }
         if (showFullBody) {
             fullBodyAssets = withContext(Dispatchers.Default) {
                 AnimeCutoutProcessor.getOrProcessFullBodyAssets(
@@ -380,8 +404,9 @@ fun AnimeTalkingAvatar(
         )
     }
 
-    // Smooth frame-synchronized procedural rig & real-time lip-sync loop paused automatically when backgrounded.
-    LaunchedEffect(lifecycleOwner, portraitDecisionEngine) {
+    // Smooth frame-synchronized 2D fallback rig loop (skipped when real 3D FilamentVrmView is active).
+    LaunchedEffect(lifecycleOwner, portraitDecisionEngine, activeVrm) {
+        if (activeVrm != null) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var lastNs = 0L
             var decisionTimer = 0f
@@ -514,6 +539,24 @@ fun AnimeTalkingAvatar(
         modifier = semanticsMod.aspectRatio(boxAspect),
         contentAlignment = Alignment.Center,
     ) {
+        if (activeVrm != null) {
+            FilamentVrmView(
+                assetData = activeVrm,
+                spec = spec,
+                phase = phase,
+                emotion = emotion,
+                signal = effectiveSignal,
+                fallbackLevel = level,
+                latestUserMessage = latestUserMessage,
+                latestReply = latestReply,
+                showFullBody = showFullBody,
+                stageMotionStyle = stageMotionStyle,
+                modifier = Modifier.fillMaxSize(),
+                onRenderError = { reason -> vrmRenderError = reason },
+            )
+            return@Box
+        }
+
         val primaryColor = glowPalette.primary
         val meshPaint = remember(spec.id, visualTheme) {
             android.graphics.Paint(

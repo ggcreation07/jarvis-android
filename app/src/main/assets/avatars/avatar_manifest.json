@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "pilotCharacterId": "f_cloud",
+  "note": "Place real rigged VRM 1.0 / VRM 0.x / GLB 2.0 humanoid models under app/src/main/assets/avatars/<assetPath> or runtime app filesDir/avatars/<characterId>.vrm. Validate exports with scripts/validate_vrm_asset.py before import. Missing models honestly fall back to the existing 2D cutout illustration without fake 3D primitives.",
+  "characters": [
+    { "id": "f_cloud",  "name": "Mina",   "category": "Female", "isPilot": true,  "assetPath": "avatars/f_cloud.vrm",  "fallbackAssetPath": "avatars/f_cloud.glb",  "heightMeters": 1.64, "expectedFormat": "VRM_0_X_OR_1_0", "modelTitle": "Jade R6 Green (Mina Pilot)", "sizeBytes": 45269136, "specPath": "docs/MINA_VRM_PRODUCTION_SPEC.md" },
+    { "id": "f_cyber",  "name": "Nova",   "category": "Female", "isPilot": false, "assetPath": "avatars/f_cyber.vrm",  "fallbackAssetPath": "avatars/f_cyber.glb",  "heightMeters": 1.63, "expectedFormat": "VRM_1_0_OR_GLB" },
+    { "id": "f_sakura", "name": "Sakura", "category": "Female", "isPilot": false, "assetPath": "avatars/f_sakura.vrm", "fallbackAssetPath": "avatars/f_sakura.glb", "heightMeters": 1.59, "expectedFormat": "VRM_1_0_OR_GLB" },
+    { "id": "f_star",   "name": "Astra",  "category": "Female", "isPilot": false, "assetPath": "avatars/f_star.vrm",   "fallbackAssetPath": "avatars/f_star.glb",   "heightMeters": 1.62, "expectedFormat": "VRM_1_0_OR_GLB" },
+    { "id": "f_diya",   "name": "Diya",   "category": "Female", "isPilot": false, "assetPath": "avatars/f_diya.vrm",   "fallbackAssetPath": "avatars/f_diya.glb",   "heightMeters": 1.61, "expectedFormat": "VRM_1_0_OR_GLB" },
+    { "id": "f_yuki",   "name": "Yuki",   "category": "Female", "isPilot": false, "assetPath": "avatars/f_yuki.vrm",   "fallbackAssetPath": "avatars/f_yuki.glb",   "heightMeters": 1.57, "expectedFormat": "VRM_1_0_OR_GLB" },
+    { "id": "m_cyber",  "name": "Kai",    "category": "Male",   "isPilot": false, "assetPath": "avatars/m_cyber.vrm",  "fallbackAssetPath": "avatars/m_cyber.glb",  "heightMeters": 1.76, "expectedFormat": "VRM_1_0_OR_GLB" },
+    { "id": "m_kaze",   "name": "Kaze",   "category": "Male",   "isPilot": false, "assetPath": "avatars/m_kaze.vrm",   "fallbackAssetPath": "avatars/m_kaze.glb",   "heightMeters": 1.75, "expectedFormat": "VRM_1_0_OR_GLB" },
+    { "id": "m_haru",   "name": "Haru",   "category": "Male",   "isPilot": false, "assetPath": "avatars/m_haru.vrm",   "fallbackAssetPath": "avatars/m_haru.glb",   "heightMeters": 1.74, "expectedFormat": "VRM_1_0_OR_GLB" },
+    { "id": "m_ren",    "name": "Ren",    "category": "Male",   "isPilot": false, "assetPath": "avatars/m_ren.vrm",    "fallbackAssetPath": "avatars/m_ren.glb",    "heightMeters": 1.78, "expectedFormat": "VRM_1_0_OR_GLB" },
+    { "id": "m_aarav",  "name": "Aarav",  "category": "Male",   "isPilot": false, "assetPath": "avatars/m_aarav.vrm",  "fallbackAssetPath": "avatars/m_aarav.glb",  "heightMeters": 1.75, "expectedFormat": "VRM_1_0_OR_GLB" },
+    { "id": "m_dev",    "name": "Dev",    "category": "Male",   "isPilot": false, "assetPath": "avatars/m_dev.vrm",    "fallbackAssetPath": "avatars/m_dev.glb",    "heightMeters": 1.77, "expectedFormat": "VRM_1_0_OR_GLB" }
+  ]
+}

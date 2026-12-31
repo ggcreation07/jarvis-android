@@ -180,6 +180,7 @@ private fun Content(
     val updateState by UpdateCoordinator.state.collectAsStateWithLifecycle()
     val bugBountyOpen by app.shilex.android.bugbounty.BugBountyNavigator.dashboardOpen.collectAsStateWithLifecycle()
     val bedOpen by app.shilex.android.bed.BedNavigator.dashboardOpen.collectAsStateWithLifecycle()
+    val vrmDevOpen by app.shilex.android.ui.vrm.VrmDeveloperNavigator.open.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) {
         UpdateCoordinator.autoCheckOnOpen(context)
     }
@@ -314,6 +315,11 @@ private fun Content(
         }
         if (bedOpen) {
             BedLessonPlannerScreen(onBack = { app.shilex.android.bed.BedNavigator.closeDashboard() })
+        }
+        if (vrmDevOpen) {
+            app.shilex.android.ui.vrm.VrmDeveloperTestScreen(
+                onBack = { app.shilex.android.ui.vrm.VrmDeveloperNavigator.close() },
+            )
         }
     }
 }

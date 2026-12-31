@@ -69,7 +69,9 @@ import app.shilex.android.Branding
 import app.shilex.android.R
 import app.shilex.android.assistant.Phase
 import app.shilex.android.audio.SpeechExpressionBus
+import androidx.compose.ui.platform.LocalContext
 import app.shilex.android.data.AssistantCategory
+import app.shilex.android.ui.vrm.VrmAssetRepository
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -102,8 +104,12 @@ fun FullScreenAnimeStage(
 ) {
     BackHandler(enabled = true) { onExitFullScreen() }
 
+    val context = LocalContext.current
     val spec = remember(category, characterId) {
         AnimeCharacterCatalog.resolve(category, characterId)
+    }
+    val hasReal3DModel = remember(spec.id) {
+        VrmAssetRepository.hasReal3DModel(context.applicationContext, spec.id)
     }
 
     val liveSignal by SpeechExpressionBus.signal.collectAsStateWithLifecycle()
@@ -384,7 +390,7 @@ fun FullScreenAnimeStage(
                             ),
                     )
                     Text(
-                        text = "${spec.name} · $livePhaseLabel",
+                        text = "${spec.name} · $livePhaseLabel · ${if (hasReal3DModel) "3D VRM" else "2D Fallback"}",
                         color = Color.White,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
