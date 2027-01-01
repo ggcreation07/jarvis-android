@@ -541,4 +541,51 @@ class VrmUpgradeRegressionTest {
         repeat(paddedLen - rawJson.size) { buf.put(0x20.toByte()) }
         return buf.array()
     }
+
+    @Test
+    fun relaxedFingersCurlPalmInwardAndKeepFriendlyRestingMouth() {
+        val controller = VrmMotionController()
+        val mina = AnimeCharacterCatalog.resolve(AssistantCategory.Female, "f_cloud")
+        var lastPose: VrmHumanoidPose? = null
+        repeat(60) {
+            lastPose = controller.step(
+                dtSeconds = 1f / 60f,
+                phase = Phase.Off,
+                spec = mina,
+                emotion = AnimeEmotion.Neutral,
+                signal = SpeechSignal(),
+            )
+        }
+        val pose = lastPose!!
+        // Matches FilamentVrmView.toAssetFrame for VRM 0.x facing -Z.
+        fun toAssetFrame(q: Quat): Quat = Quat(-q.x, -q.y, q.z, q.w)
+
+        val leftIndexQ = toAssetFrame(pose.boneRotations.getValue(VrmBone.LeftIndexProximal))
+        val leftIndexDir = leftIndexQ.rotate(Vec3(-1f, 0f, 0f))
+        assertTrue(
+            "Left index finger must curl DOWN toward palm (-Y), got $leftIndexDir",
+            leftIndexDir.y < -0.15f,
+        )
+        assertTrue(
+            "Left index splay must remain soft and natural, got z=${leftIndexDir.z}",
+            abs(leftIndexDir.z) < 0.12f,
+        )
+
+        val rightIndexQ = toAssetFrame(pose.boneRotations.getValue(VrmBone.RightIndexProximal))
+        val rightIndexDir = rightIndexQ.rotate(Vec3(1f, 0f, 0f))
+        assertTrue(
+            "Right index finger must curl DOWN toward palm (-Y), got $rightIndexDir",
+            rightIndexDir.y < -0.15f,
+        )
+        assertTrue(
+            "Right index splay must remain soft and natural, got z=${rightIndexDir.z}",
+            abs(rightIndexDir.z) < 0.12f,
+        )
+
+        val relaxedWeight = pose.expressions[VrmExpression.Relaxed] ?: 0f
+        assertTrue(
+            "Neutral standing pose should keep a gentle friendly mouth curve (Relaxed >= 0.18f), got $relaxedWeight",
+            relaxedWeight >= 0.18f,
+        )
+    }
 }

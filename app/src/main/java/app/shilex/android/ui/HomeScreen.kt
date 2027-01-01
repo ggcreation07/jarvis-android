@@ -51,6 +51,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -278,19 +279,44 @@ fun HomeScreen(
                     val visualTheme = remember(spec.id) {
                         AvatarConfigRegistry.themeFor(spec)
                     }
+                    var roamEnabled by remember { mutableStateOf(homePrefs.companionRoamEnabled) }
+                    androidx.compose.runtime.DisposableEffect(homePrefs) {
+                        val l = homePrefs.watch { roamEnabled = homePrefs.companionRoamEnabled }
+                        onDispose { homePrefs.unwatch(l) }
+                    }
                     Box(
-                        modifier = orbModifier.background(
-                            brush = androidx.compose.ui.graphics.Brush.radialGradient(
-                                colors = listOf(
-                                    visualTheme.glowTop.copy(alpha = if (now.orb != Phase.Off) 0.22f else 0.13f),
-                                    visualTheme.glowBottom.copy(alpha = 0.08f),
-                                    androidx.compose.ui.graphics.Color.Transparent,
+                        modifier = orbModifier
+                            .border(
+                                width = 1.dp,
+                                brush = androidx.compose.ui.graphics.Brush.linearGradient(
+                                    colors = listOf(
+                                        spec.glowPrimary.copy(alpha = 0.48f),
+                                        visualTheme.accentAura.copy(alpha = 0.35f),
+                                        spec.glowSecondary.copy(alpha = 0.42f),
+                                    ),
                                 ),
+                                shape = RoundedCornerShape(32.dp),
                             ),
-                            shape = RoundedCornerShape(32.dp),
-                        ),
                         contentAlignment = Alignment.Center,
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(32.dp)),
+                        ) {
+                            AnimeGlowBackdrop(
+                                primaryGlow = spec.glowPrimary,
+                                secondaryGlow = spec.glowSecondary,
+                                accentGlow = visualTheme.accentAura,
+                                gradientTop = visualTheme.gradientTop,
+                                gradientMid = visualTheme.gradientMid,
+                                gradientBottom = visualTheme.gradientBottom,
+                                phase = now.orb,
+                                transparentOverlay = false,
+                                showFloorShadow = !hasChat,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
                         AnimeTalkingAvatar(
                             category = assistantCategory,
                             characterId = avatarCharacterId,
@@ -301,6 +327,91 @@ fun HomeScreen(
                             contentDescription = "$assistantName: ${now.title}",
                             modifier = Modifier.fillMaxSize(),
                         )
+                        if (!hasChat) {
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 10.dp)
+                                    .background(
+                                        androidx.compose.ui.graphics.Color(0xFF0A0F1E).copy(alpha = 0.72f),
+                                        RoundedCornerShape(999.dp),
+                                    )
+                                    .border(
+                                        1.dp,
+                                        spec.glowPrimary.copy(alpha = 0.42f),
+                                        RoundedCornerShape(999.dp),
+                                    )
+                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(
+                                                android.content.Intent(context, app.shilex.android.AssistActivity::class.java)
+                                                    .putExtra(app.shilex.android.AssistActivity.EXTRA_START_FULLSCREEN, true)
+                                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .testTag("home_fullscreen_button")
+                                        .semantics { contentDescription = "Open full screen anime" },
+                                ) {
+                                    Icon(
+                                        painter = androidx.compose.ui.res.painterResource(app.shilex.android.R.drawable.ic_fullscreen),
+                                        contentDescription = null,
+                                        tint = androidx.compose.ui.graphics.Color.White,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.size(4.dp))
+                                    Text(
+                                        text = "Full",
+                                        color = androidx.compose.ui.graphics.Color.White,
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        if (!roamEnabled && !app.shilex.android.orb.FloatingOrb.allowed(context)) {
+                                            runCatching {
+                                                context.startActivity(
+                                                    android.content.Intent(
+                                                        android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                                        android.net.Uri.parse("package:${context.packageName}"),
+                                                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                )
+                                            }
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                "Allow Display over other apps to let ${spec.name} roam!",
+                                                android.widget.Toast.LENGTH_SHORT,
+                                            ).show()
+                                        } else {
+                                            val next = !roamEnabled
+                                            homePrefs.companionRoamEnabled = next
+                                            roamEnabled = next
+                                            app.shilex.android.orb.FloatingOrb.sync(context)
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                if (next) "Roam ON — exit app to watch ${spec.name} play!" else "Roam OFF",
+                                                android.widget.Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .testTag("home_roam_toggle_button")
+                                        .semantics { contentDescription = if (roamEnabled) "Disable roaming over apps" else "Enable roaming over apps" },
+                                ) {
+                                    Text(
+                                        text = if (roamEnabled) "Roam ON" else "Roam",
+                                        color = if (roamEnabled) spec.glowPrimary else androidx.compose.ui.graphics.Color.White,
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                }
+                            }
+                        }
                     }
                 } else {
                     Orb(

@@ -101,10 +101,17 @@ fun FullScreenAnimeStage(
     onAvatarTap: () -> Unit,
     onStopAndClose: () -> Unit,
     onExitFullScreen: () -> Unit,
+    onRequestOverlayPermission: (() -> Unit)? = null,
 ) {
     BackHandler(enabled = true) { onExitFullScreen() }
 
     val context = LocalContext.current
+    val prefs = remember { app.shilex.android.data.Settings(context) }
+    var roamEnabled by remember { mutableStateOf(prefs.companionRoamEnabled) }
+    androidx.compose.runtime.DisposableEffect(prefs) {
+        val listener = prefs.watch { roamEnabled = prefs.companionRoamEnabled }
+        onDispose { prefs.unwatch(listener) }
+    }
     val spec = remember(category, characterId) {
         AnimeCharacterCatalog.resolve(category, characterId)
     }
@@ -214,73 +221,21 @@ fun FullScreenAnimeStage(
                 onAvatarTap()
             },
     ) {
-        // 1. Character-matched animated dual-tone studio gradient backdrop (no busy/nature background).
-        Canvas(Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.0f to visualTheme.gradientTop,
-                        0.52f to visualTheme.gradientMid,
-                        1.0f to visualTheme.gradientBottom,
-                    ),
-                ),
-            )
-            // Soft drifting studio glow pools keyed to character's dual-tone palette.
-            val topPool = Offset(
-                x = w * (0.28f + 0.14f * sin(drift)),
-                y = h * (0.24f + 0.06f * cos(drift * 0.7f)),
-            )
-            val botPool = Offset(
-                x = w * (0.72f + 0.12f * cos(drift * 0.8f)),
-                y = h * (0.66f + 0.05f * sin(drift)),
-            )
-            val poolR = maxOf(w, h) * 0.56f
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.0f to visualTheme.glowTop.copy(alpha = 0.24f),
-                        0.50f to visualTheme.glowTop.copy(alpha = 0.07f),
-                        1.0f to Color.Transparent,
-                    ),
-                    center = topPool,
-                    radius = poolR,
-                ),
-                radius = poolR,
-                center = topPool,
-                blendMode = BlendMode.Screen,
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.0f to visualTheme.glowBottom.copy(alpha = 0.22f),
-                        0.52f to visualTheme.accentAura.copy(alpha = 0.06f),
-                        1.0f to Color.Transparent,
-                    ),
-                    center = botPool,
-                    radius = poolR * 0.92f,
-                ),
-                radius = poolR * 0.92f,
-                center = botPool,
-                blendMode = BlendMode.Screen,
-            )
-            // Subtle floor contact vignette so the character feels grounded in studio space.
-            val floorCenter = Offset(w * 0.5f, h * 0.83f)
-            drawOval(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.0f to Color.Black.copy(alpha = 0.36f * camState.shadowAlpha),
-                        0.55f to visualTheme.glowTop.copy(alpha = 0.14f * camState.shadowAlpha),
-                        1.0f to Color.Transparent,
-                    ),
-                    center = floorCenter,
-                    radius = w * 0.36f * camState.shadowScale,
-                ),
-                topLeft = Offset(floorCenter.x - w * 0.34f, floorCenter.y - 32f),
-                size = Size(w * 0.68f, 64f),
-            )
-        }
+        // 1. Character-matched animated colorful gradient backdrop with aura ring & sparkle motes.
+        AnimeGlowBackdrop(
+            primaryGlow = spec.glowPrimary,
+            secondaryGlow = spec.glowSecondary,
+            accentGlow = visualTheme.accentAura,
+            gradientTop = visualTheme.gradientTop,
+            gradientMid = visualTheme.gradientMid,
+            gradientBottom = visualTheme.gradientBottom,
+            phase = phase,
+            transparentOverlay = false,
+            showFloorShadow = true,
+            floorShadowScale = camState.shadowScale,
+            floorShadowAlpha = camState.shadowAlpha,
+            modifier = Modifier.fillMaxSize(),
+        )
 
         // 2. High-budget HD full-body anime cutout + dual-tone silhouette glow + live facial sync.
         BoxWithConstraints(
@@ -405,22 +360,81 @@ fun FullScreenAnimeStage(
                 }
             }
 
-            FilledIconButton(
-                onClick = onExitFullScreen,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("assist_exit_fullscreen_button")
-                    .semantics { contentDescription = "Exit full screen" },
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = Color.Black.copy(alpha = 0.48f),
-                    contentColor = Color.White,
-                ),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_fullscreen_exit),
-                    contentDescription = "Exit full screen",
-                    modifier = Modifier.size(22.dp),
-                )
+                M3Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (roamEnabled) spec.glowPrimary.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.48f),
+                    modifier = Modifier
+                        .border(
+                            1.dp,
+                            if (roamEnabled) spec.glowPrimary.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.26f),
+                            RoundedCornerShape(999.dp),
+                        ),
+                ) {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            if (!roamEnabled && !app.shilex.android.orb.FloatingOrb.allowed(context)) {
+                                if (onRequestOverlayPermission != null) {
+                                    onRequestOverlayPermission()
+                                } else {
+                                    runCatching {
+                                        context.startActivity(
+                                            android.content.Intent(
+                                                android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                                android.net.Uri.parse("package:${context.packageName}"),
+                                            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                                        )
+                                    }
+                                }
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Allow Display over other apps to let ${spec.name} roam!",
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                            } else {
+                                val next = !roamEnabled
+                                prefs.companionRoamEnabled = next
+                                roamEnabled = next
+                                app.shilex.android.orb.FloatingOrb.sync(context)
+                                android.widget.Toast.makeText(
+                                    context,
+                                    if (next) "Roam ON — exit app to watch ${spec.name} play!" else "Roam OFF",
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                        modifier = Modifier
+                            .testTag("fullscreen_roam_toggle")
+                            .semantics { contentDescription = if (roamEnabled) "Disable roaming over apps" else "Enable roaming over apps" },
+                    ) {
+                        Text(
+                            text = if (roamEnabled) "Roam ON" else "Roam",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                FilledIconButton(
+                    onClick = onExitFullScreen,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("assist_exit_fullscreen_button")
+                        .semantics { contentDescription = "Exit full screen" },
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = Color.Black.copy(alpha = 0.48f),
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_fullscreen_exit),
+                        contentDescription = "Exit full screen",
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
         }
 

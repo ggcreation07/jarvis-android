@@ -110,6 +110,7 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
     val assistantName by assistant.assistantName.collectAsStateWithLifecycle()
     val assistantVoice by assistant.assistantVoice.collectAsStateWithLifecycle()
     val avatarStyle by assistant.avatarStyle.collectAsStateWithLifecycle()
+    val companionRoamEnabled by assistant.companionRoamEnabled.collectAsStateWithLifecycle()
     val userName by assistant.userName.collectAsStateWithLifecycle()
     val isDeveloperVerified by assistant.isDeveloperVerified.collectAsStateWithLifecycle()
     val busyCallMode by assistant.busyCallMode.collectAsStateWithLifecycle()
@@ -527,6 +528,27 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
                             context = context,
                             assistantName = assistantName,
                             overlayOn = overlayOn,
+                            roamOn = companionRoamEnabled,
+                            isAnimeAvatar = avatarStyle == app.shilex.android.data.AvatarStyle.Anime,
+                            onToggleRoam = { enabled ->
+                                if (enabled && !overlayOn) {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(
+                                                AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                                Uri.parse("package:${context.packageName}"),
+                                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                        )
+                                    }
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "Allow Display over other apps first, then turn Roam ON.",
+                                        android.widget.Toast.LENGTH_SHORT,
+                                    ).show()
+                                } else {
+                                    assistant.setCompanionRoamEnabled(enabled)
+                                }
+                            },
                         )
                     }
                 }
@@ -896,6 +918,9 @@ private fun HomeAnimationContent(
     context: Context,
     assistantName: String,
     overlayOn: Boolean,
+    roamOn: Boolean,
+    isAnimeAvatar: Boolean,
+    onToggleRoam: (Boolean) -> Unit,
 ) {
     InfoRow(
         "Show animation on Home button",
@@ -912,6 +937,30 @@ private fun HomeAnimationContent(
                 )
             }
         }) { Text(if (overlayOn) "Change" else "Allow") }
+    }
+    if (isAnimeAvatar) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Roam over apps", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "Keeps $assistantName playfully walking, sitting on edges & peeking from screen borders over other apps with auto-size.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Muted,
+                )
+            }
+            androidx.compose.material3.Switch(
+                checked = roamOn && overlayOn,
+                onCheckedChange = onToggleRoam,
+                modifier = Modifier.testTag("settings_roam_over_apps_switch"),
+            )
+        }
     }
 }
 

@@ -226,12 +226,14 @@ private fun AssistBottomDock(
     var assistantCategory by remember { mutableStateOf(prefs.assistantCategory) }
     var avatarCharacterId by remember { mutableStateOf(prefs.activeAvatarCharacterId()) }
     var assistantAvatarSize by remember { mutableStateOf(prefs.assistantAvatarSize) }
+    var roamEnabled by remember { mutableStateOf(prefs.companionRoamEnabled) }
     androidx.compose.runtime.DisposableEffect(prefs) {
         val listener = prefs.watch {
             avatarStyle = prefs.avatarStyle
             assistantCategory = prefs.assistantCategory
             avatarCharacterId = prefs.activeAvatarCharacterId()
             assistantAvatarSize = prefs.assistantAvatarSize
+            roamEnabled = prefs.companionRoamEnabled
         }
         onDispose { prefs.unwatch(listener) }
     }
@@ -279,6 +281,7 @@ private fun AssistBottomDock(
             onAvatarTap = onAvatarTap,
             onStopAndClose = onStopAndClose,
             onExitFullScreen = { isFullScreen = false },
+            onRequestOverlayPermission = onRequestOverlay,
         )
         return
     }
@@ -342,19 +345,20 @@ private fun AssistBottomDock(
                                     horizontal = frameSpec.safeMarginHorizontalDp.dp,
                                     vertical = frameSpec.safeMarginBottomDp.dp,
                                 )
-                                .size(width = frameSpec.widthDp.dp, height = frameSpec.heightDp.dp)
-                                .background(
-                                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
-                                        colors = listOf(
-                                            visualTheme.glowTop.copy(alpha = if (phase != Phase.Off) 0.22f else 0.13f),
-                                            visualTheme.glowBottom.copy(alpha = 0.08f),
-                                            androidx.compose.ui.graphics.Color.Transparent,
-                                        ),
-                                    ),
-                                    shape = RoundedCornerShape(28.dp),
-                                ),
+                                .size(width = frameSpec.widthDp.dp, height = frameSpec.heightDp.dp),
                             contentAlignment = Alignment.Center,
                         ) {
+                            app.shilex.android.ui.AnimeGlowBackdrop(
+                                primaryGlow = activeSpec.glowPrimary,
+                                secondaryGlow = activeSpec.glowSecondary,
+                                accentGlow = visualTheme.accentAura,
+                                gradientTop = visualTheme.gradientTop,
+                                gradientMid = visualTheme.gradientMid,
+                                gradientBottom = visualTheme.gradientBottom,
+                                phase = phase,
+                                transparentOverlay = true,
+                                modifier = Modifier.fillMaxSize(),
+                            )
                             app.shilex.android.ui.AnimeTalkingAvatar(
                                 category = assistantCategory,
                                 characterId = avatarCharacterId,
@@ -386,7 +390,7 @@ private fun AssistBottomDock(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    androidx.compose.material3.TextButton(
+                                    TextButton(
                                         onClick = {
                                             showAnimeActions = false
                                             isFullScreen = true
@@ -402,10 +406,33 @@ private fun AssistBottomDock(
                                             tint = androidx.compose.ui.graphics.Color.White,
                                             modifier = Modifier.size(18.dp),
                                         )
-                                        Spacer(Modifier.size(6.dp))
+                                        Spacer(Modifier.size(4.dp))
                                         Text(
-                                            text = "Full Screen",
+                                            text = "Full",
                                             color = androidx.compose.ui.graphics.Color.White,
+                                            style = MaterialTheme.typography.labelLarge,
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            showAnimeActions = false
+                                            if (!roamEnabled && !FloatingOrb.allowed(context)) {
+                                                onRequestOverlay()
+                                            } else {
+                                                val next = !roamEnabled
+                                                prefs.companionRoamEnabled = next
+                                                roamEnabled = next
+                                                FloatingOrb.sync(context)
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("assist_roam_toggle_button")
+                                            .semantics { contentDescription = if (roamEnabled) "Turn off roam over apps" else "Roam over apps" },
+                                    ) {
+                                        Text(
+                                            text = if (roamEnabled) "Roam ON" else "Roam",
+                                            color = if (roamEnabled) activeSpec.glowPrimary else androidx.compose.ui.graphics.Color.White,
                                             style = MaterialTheme.typography.labelLarge,
                                         )
                                     }

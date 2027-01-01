@@ -177,6 +177,11 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("floating_orb", false)
         set(value) = prefs.edit().putBoolean("floating_orb", value).apply()
 
+    /** Keeps the anime companion playfully roaming over other apps even when voice chat is idle. */
+    var companionRoamEnabled: Boolean
+        get() = prefs.getBoolean("companion_roam_enabled", false)
+        set(value) = prefs.edit().putBoolean("companion_roam_enabled", value).apply()
+
     /** Where the user last left the floating orb, in screen pixels; -1 = not moved yet. */
     var orbX: Int
         get() = prefs.getInt("orb_x", -1)

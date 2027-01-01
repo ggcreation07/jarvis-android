@@ -44,6 +44,7 @@ import app.shilex.android.audio.SpeechExpressionBus
 import app.shilex.android.audio.SpeechSignal
 import app.shilex.android.data.AssistantCategory
 import app.shilex.android.ui.vrm.FilamentVrmView
+import app.shilex.android.ui.vrm.VrmActionMode
 import app.shilex.android.ui.vrm.VrmAssetRepository
 import app.shilex.android.ui.vrm.VrmAssetResolution
 import kotlinx.coroutines.Dispatchers
@@ -272,6 +273,7 @@ fun AnimeTalkingAvatar(
     stageBodyLeanY: Float = 0f,
     stageShoulderPopL: Float = 0f,
     stageShoulderPopR: Float = 0f,
+    explicitActionOverride: VrmActionMode? = null,
     allow3D: Boolean = true,
     contentDescription: String? = null,
 ) {
@@ -550,6 +552,7 @@ fun AnimeTalkingAvatar(
                 latestReply = latestReply,
                 showFullBody = showFullBody,
                 stageMotionStyle = stageMotionStyle,
+                explicitActionOverride = explicitActionOverride,
                 modifier = Modifier.fillMaxSize(),
                 onRenderError = { reason -> vrmRenderError = reason },
             )

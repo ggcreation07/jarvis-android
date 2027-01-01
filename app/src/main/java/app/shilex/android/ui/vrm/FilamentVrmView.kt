@@ -28,16 +28,19 @@ import app.shilex.android.ui.AnimeEmotion
 import app.shilex.android.ui.StageMotionStyle
 import com.google.android.filament.Box
 import com.google.android.filament.Camera
+import com.google.android.filament.ColorGrading
 import com.google.android.filament.Colors
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
 import com.google.android.filament.Filament
+import com.google.android.filament.IndirectLight
 import com.google.android.filament.LightManager
 import com.google.android.filament.Material
 import com.google.android.filament.RenderableManager
 import com.google.android.filament.Renderer
 import com.google.android.filament.Scene
 import com.google.android.filament.SwapChain
+import com.google.android.filament.ToneMapper
 import com.google.android.filament.VertexBuffer
 import com.google.android.filament.View
 import com.google.android.filament.Viewport
@@ -117,6 +120,7 @@ fun FilamentVrmView(
     showFullBody: Boolean,
     stageMotionStyle: StageMotionStyle,
     modifier: Modifier = Modifier,
+    explicitActionOverride: VrmActionMode? = null,
     cameraOverride: VrmCameraOverride? = null,
     lightingOverride: VrmLightingOverride? = null,
     devOverride: VrmDevTestOverride? = null,
@@ -141,6 +145,7 @@ fun FilamentVrmView(
     val latestReplyText by rememberUpdatedState(latestReply)
     val latestFullBody by rememberUpdatedState(showFullBody)
     val latestStageStyle by rememberUpdatedState(stageMotionStyle)
+    val latestExplicitAction by rememberUpdatedState(explicitActionOverride)
     val latestCameraOverride by rememberUpdatedState(cameraOverride)
     val latestLightingOverride by rememberUpdatedState(lightingOverride)
     val latestDevOverride by rememberUpdatedState(devOverride)
@@ -269,6 +274,7 @@ fun FilamentVrmView(
                     userMessage = latestUser,
                     reply = latestReplyText,
                     explicitStageStyle = latestStageStyle,
+                    explicitActionOverride = latestExplicitAction,
                     springChains = assetData.metadata.springChains,
                     devOverride = latestDevOverride,
                 )
@@ -354,6 +360,8 @@ private class FilamentSceneHolder private constructor(
     private val keyLightEntity: Int,
     private val fillLightEntity: Int,
     private val rimLightEntity: Int,
+    private val indirectLight: IndirectLight?,
+    private val colorGrading: ColorGrading?,
     private val materialProvider: UbershaderProvider,
     private val assetLoader: AssetLoader,
     private val resourceLoader: ResourceLoader,
@@ -850,6 +858,8 @@ private class FilamentSceneHolder private constructor(
         }
         runCatching { engine.destroyRenderer(renderer) }
         runCatching { engine.destroyView(view) }
+        runCatching { colorGrading?.let { engine.destroyColorGrading(it) } }
+        runCatching { indirectLight?.let { engine.destroyIndirectLight(it) } }
         runCatching { engine.destroyScene(scene) }
         runCatching { engine.destroy() }
     }
@@ -872,6 +882,8 @@ private class FilamentSceneHolder private constructor(
             private var camera: Camera? = null
             private var cameraEntity = 0
             private val lightEntities = mutableListOf<Int>()
+            private var indirectLight: IndirectLight? = null
+            private var colorGrading: ColorGrading? = null
             private var materialProvider: UbershaderProvider? = null
             private var assetLoader: AssetLoader? = null
             private var resourceLoader: ResourceLoader? = null
@@ -889,11 +901,45 @@ private class FilamentSceneHolder private constructor(
                     }
                 }
                 val scn = eng.createScene().also { scene = it }
+                // Vivid anime ColorGrading: sharpens mouth/nose linework & lifts outfit colors without washing out skin tones.
+                val cg = if (!lowMemoryDevice) {
+                    runCatching {
+                        ColorGrading.Builder()
+                            .toneMapper(ToneMapper.Generic(1.06f, 0.18f, 0.19f, 1.38f))
+                            .contrast(1.15f)
+                            .saturation(1.22f)
+                            .vibrance(1.14f)
+                            .exposure(-0.04f)
+                            .build(eng)
+                    }.getOrNull()
+                } else {
+                    null
+                }.also { colorGrading = it }
+                // Soft 3-band spherical harmonic studio ambience for richer face/nose/chin bounce on PBR & mixed assets.
+                val ibl = runCatching {
+                    val sh = floatArrayOf(
+                        0.46f, 0.45f, 0.50f,  // L00 soft neutral-lavender studio ambient
+                        0.08f, 0.07f, 0.09f,  // L1-1 gentle ground/sky gradient
+                        0.12f, 0.11f, 0.14f,  // L10 upper key bounce
+                        0.14f, 0.12f, 0.13f,  // L11 warm front fill for nose & mouth readability
+                        0.0f, 0.0f, 0.0f,
+                        0.0f, 0.0f, 0.0f,
+                        0.0f, 0.0f, 0.0f,
+                        0.0f, 0.0f, 0.0f,
+                        0.0f, 0.0f, 0.0f,
+                    )
+                    IndirectLight.Builder()
+                        .irradiance(3, sh)
+                        .intensity(24_000f)
+                        .build(eng)
+                }.getOrNull().also { indirectLight = it }
+                if (ibl != null) scn.indirectLight = ibl
                 val vw = eng.createView().apply {
                     this.scene = scn
                     blendMode = View.BlendMode.TRANSLUCENT
                     setVisibleLayers(0xFF, 0xFF)
                     setPostProcessingEnabled(!lowMemoryDevice)
+                    if (cg != null) this.colorGrading = cg
                     antiAliasing = if (lowMemoryDevice) View.AntiAliasing.NONE else View.AntiAliasing.FXAA
                 }.also { view = it }
 
@@ -1149,6 +1195,8 @@ private class FilamentSceneHolder private constructor(
                     keyLightEntity = lightEntities[0],
                     fillLightEntity = lightEntities[1],
                     rimLightEntity = lightEntities[2],
+                    indirectLight = indirectLight,
+                    colorGrading = colorGrading,
                     materialProvider = matProvider,
                     assetLoader = aLoader,
                     resourceLoader = rLoader,
@@ -1216,6 +1264,8 @@ private class FilamentSceneHolder private constructor(
                 }
                 runCatching { renderer?.let { engine?.destroyRenderer(it) } }
                 runCatching { view?.let { engine?.destroyView(it) } }
+                runCatching { colorGrading?.let { engine?.destroyColorGrading(it) } }
+                runCatching { indirectLight?.let { engine?.destroyIndirectLight(it) } }
                 runCatching { scene?.let { engine?.destroyScene(it) } }
                 runCatching { engine?.destroy() }
             }

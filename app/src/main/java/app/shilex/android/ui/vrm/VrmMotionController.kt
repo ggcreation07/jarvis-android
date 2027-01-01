@@ -262,8 +262,8 @@ class VrmExpressionSolver {
                 targets[VrmExpression.Happy.ordinal] = 0.14f
             }
             else -> {
-                targets[VrmExpression.Neutral.ordinal] = 0.82f
-                targets[VrmExpression.Relaxed.ordinal] = 0.12f
+                targets[VrmExpression.Neutral.ordinal] = 0.72f
+                targets[VrmExpression.Relaxed.ordinal] = 0.24f
             }
         }
 
@@ -1312,68 +1312,83 @@ class VrmMotionController internal constructor(
         clock: Float,
     ) {
         val sign = if (isLeft) 1f else -1f
-        val waveMicro = sin(clock * 4.2f) * flutter * 7f
+        val waveMicro = sin(clock * 4.2f) * flutter * 5f
         val (thumb, index, middle, ring, little) = when (pose) {
             FingerPose.Relaxed -> FingerTuple(
-                curl = Triple(10f, 12f, 8f),
-                index = Triple(16f + waveMicro * 0.3f, 20f, 14f),
-                middle = Triple(22f, 24f, 16f),
-                ring = Triple(28f, 30f, 20f),
-                little = Triple(34f, 34f, 24f),
+                curl = Triple(12f, 14f, 10f),
+                index = Triple(18f + waveMicro * 0.25f, 22f, 16f),
+                middle = Triple(22f, 26f, 18f),
+                ring = Triple(26f, 30f, 22f),
+                little = Triple(32f, 34f, 24f),
             )
             FingerPose.OpenSpread, FingerPose.Wave -> FingerTuple(
-                curl = Triple(-6f, 0f, 2f),
-                index = Triple(2f + waveMicro * 0.4f, 4f, 4f),
-                middle = Triple(2f - waveMicro * 0.3f, 4f, 4f),
-                ring = Triple(4f + waveMicro * 0.25f, 6f, 4f),
-                little = Triple(8f, 6f, 6f),
+                curl = Triple(6f, 8f, 6f),
+                index = Triple(4f + waveMicro * 0.35f, 6f, 4f),
+                middle = Triple(4f - waveMicro * 0.25f, 6f, 4f),
+                ring = Triple(6f + waveMicro * 0.20f, 8f, 6f),
+                little = Triple(10f, 10f, 8f),
             )
             FingerPose.PointIndex -> FingerTuple(
                 curl = Triple(28f, 26f, 18f),
-                index = Triple(-2f, 0f, 0f),
-                middle = Triple(78f, 84f, 52f),
-                ring = Triple(82f, 88f, 56f),
-                little = Triple(84f, 88f, 58f),
+                index = Triple(2f, 2f, 0f),
+                middle = Triple(76f, 82f, 52f),
+                ring = Triple(80f, 86f, 56f),
+                little = Triple(82f, 86f, 58f),
             )
             FingerPose.GentleFist -> FingerTuple(
-                curl = Triple(36f, 42f, 30f),
-                index = Triple(70f, 76f, 50f),
-                middle = Triple(74f, 80f, 54f),
-                ring = Triple(76f, 82f, 56f),
-                little = Triple(78f, 84f, 58f),
+                curl = Triple(32f, 38f, 26f),
+                index = Triple(68f, 74f, 48f),
+                middle = Triple(72f, 78f, 52f),
+                ring = Triple(74f, 80f, 54f),
+                little = Triple(76f, 82f, 56f),
             )
             FingerPose.Peace -> FingerTuple(
-                curl = Triple(34f, 28f, 20f),
-                index = Triple(-4f, 0f, 0f),
-                middle = Triple(-2f, 0f, 0f),
-                ring = Triple(80f, 84f, 52f),
-                little = Triple(82f, 86f, 54f),
+                curl = Triple(30f, 26f, 18f),
+                index = Triple(2f, 2f, 0f),
+                middle = Triple(2f, 2f, 0f),
+                ring = Triple(78f, 82f, 52f),
+                little = Triple(80f, 84f, 54f),
             )
             FingerPose.CheekCurl -> FingerTuple(
                 curl = Triple(14f, 16f, 12f),
-                index = Triple(24f + waveMicro * 0.4f, 28f, 20f),
-                middle = Triple(28f - waveMicro * 0.3f, 32f, 22f),
+                index = Triple(24f + waveMicro * 0.30f, 28f, 20f),
+                middle = Triple(28f - waveMicro * 0.25f, 32f, 22f),
                 ring = Triple(32f, 34f, 24f),
                 little = Triple(36f, 38f, 26f),
             )
         }
+        val (splayIdx, splayMid, splayRing, splayLit) = when (pose) {
+            FingerPose.GentleFist -> listOf(0f, 0f, 0f, 0f)
+            FingerPose.Peace -> listOf(5.5f, -3.5f, 0f, 0f)
+            FingerPose.OpenSpread, FingerPose.Wave -> listOf(3.0f, 0f, -2.5f, -4.5f)
+            else -> listOf(1.8f, 0f, -1.5f, -2.8f)
+        }
+
+        // Thumb rests forward (-Z) and dips palmward (-Y, toward +Z center): negative Y yaw swings inward!
+        val thumbMetaQ = Quat.fromEulerDeg(
+            pitchX = thumb.first * 0.20f,
+            yawY = -(10f + thumb.first * 0.42f) * sign,
+            rollZ = thumb.first * 0.55f * sign,
+        )
+        val thumbProxQ = Quat.fromEulerDeg(0f, -thumb.second * 0.45f * sign, thumb.second * 0.65f * sign)
+        val thumbDistQ = Quat.fromEulerDeg(0f, -thumb.third * 0.35f * sign, thumb.third * 0.70f * sign)
 
         if (isLeft) {
-            out[VrmBone.LeftThumbMetacarpal] = Quat.fromEulerDeg(thumb.first * 0.5f, 14f, thumb.first * 0.4f * sign)
-            out[VrmBone.LeftThumbProximal] = Quat.fromEulerDeg(0f, thumb.second * sign, 0f)
-            out[VrmBone.LeftThumbDistal] = Quat.fromEulerDeg(0f, thumb.third * sign, 0f)
-            writeFinger(out, VrmBone.LeftIndexProximal, VrmBone.LeftIndexIntermediate, VrmBone.LeftIndexDistal, index, sign, 6f)
-            writeFinger(out, VrmBone.LeftMiddleProximal, VrmBone.LeftMiddleIntermediate, VrmBone.LeftMiddleDistal, middle, sign, 0f)
-            writeFinger(out, VrmBone.LeftRingProximal, VrmBone.LeftRingIntermediate, VrmBone.LeftRingDistal, ring, sign, -5f)
-            writeFinger(out, VrmBone.LeftLittleProximal, VrmBone.LeftLittleIntermediate, VrmBone.LeftLittleDistal, little, sign, -10f)
+            out[VrmBone.LeftThumbMetacarpal] = thumbMetaQ
+            out[VrmBone.LeftThumbProximal] = thumbProxQ
+            out[VrmBone.LeftThumbDistal] = thumbDistQ
+            writeFinger(out, VrmBone.LeftIndexProximal, VrmBone.LeftIndexIntermediate, VrmBone.LeftIndexDistal, index, sign, splayIdx)
+            writeFinger(out, VrmBone.LeftMiddleProximal, VrmBone.LeftMiddleIntermediate, VrmBone.LeftMiddleDistal, middle, sign, splayMid)
+            writeFinger(out, VrmBone.LeftRingProximal, VrmBone.LeftRingIntermediate, VrmBone.LeftRingDistal, ring, sign, splayRing)
+            writeFinger(out, VrmBone.LeftLittleProximal, VrmBone.LeftLittleIntermediate, VrmBone.LeftLittleDistal, little, sign, splayLit)
         } else {
-            out[VrmBone.RightThumbMetacarpal] = Quat.fromEulerDeg(thumb.first * 0.5f, -14f, thumb.first * 0.4f * sign)
-            out[VrmBone.RightThumbProximal] = Quat.fromEulerDeg(0f, thumb.second * sign, 0f)
-            out[VrmBone.RightThumbDistal] = Quat.fromEulerDeg(0f, thumb.third * sign, 0f)
-            writeFinger(out, VrmBone.RightIndexProximal, VrmBone.RightIndexIntermediate, VrmBone.RightIndexDistal, index, sign, -6f)
-            writeFinger(out, VrmBone.RightMiddleProximal, VrmBone.RightMiddleIntermediate, VrmBone.RightMiddleDistal, middle, sign, 0f)
-            writeFinger(out, VrmBone.RightRingProximal, VrmBone.RightRingIntermediate, VrmBone.RightRingDistal, ring, sign, 5f)
-            writeFinger(out, VrmBone.RightLittleProximal, VrmBone.RightLittleIntermediate, VrmBone.RightLittleDistal, little, sign, 10f)
+            out[VrmBone.RightThumbMetacarpal] = thumbMetaQ
+            out[VrmBone.RightThumbProximal] = thumbProxQ
+            out[VrmBone.RightThumbDistal] = thumbDistQ
+            writeFinger(out, VrmBone.RightIndexProximal, VrmBone.RightIndexIntermediate, VrmBone.RightIndexDistal, index, sign, -splayIdx)
+            writeFinger(out, VrmBone.RightMiddleProximal, VrmBone.RightMiddleIntermediate, VrmBone.RightMiddleDistal, middle, sign, -splayMid)
+            writeFinger(out, VrmBone.RightRingProximal, VrmBone.RightRingIntermediate, VrmBone.RightRingDistal, ring, sign, -splayRing)
+            writeFinger(out, VrmBone.RightLittleProximal, VrmBone.RightLittleIntermediate, VrmBone.RightLittleDistal, little, sign, -splayLit)
         }
     }
 
@@ -1386,9 +1401,11 @@ class VrmMotionController internal constructor(
         sign: Float,
         splayDeg: Float,
     ) {
-        out[prox] = Quat.fromEulerDeg(0f, splayDeg, -curl.first * sign)
-        out[inter] = Quat.fromEulerDeg(0f, 0f, -curl.second * sign)
-        out[dist] = Quat.fromEulerDeg(0f, 0f, -curl.third * sign)
+        // POSITIVE curl * sign rotates glTF T-pose fingers (-X left, +X right) DOWN into palm (-Y).
+        // Previous negative sign bent fingers UP/BACKWARD causing stretched splayed hands.
+        out[prox] = Quat.fromEulerDeg(0f, splayDeg, curl.first * sign)
+        out[inter] = Quat.fromEulerDeg(0f, 0f, curl.second * sign)
+        out[dist] = Quat.fromEulerDeg(0f, 0f, curl.third * sign)
     }
 
     private data class FingerTuple(

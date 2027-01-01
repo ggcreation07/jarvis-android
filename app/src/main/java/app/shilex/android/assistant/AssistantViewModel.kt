@@ -91,6 +91,11 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     /** Display size preset for the anime assistant on overlays and Home stage. */
     val assistantAvatarSize: StateFlow<app.shilex.android.data.AssistantAvatarSize> = _assistantAvatarSize.asStateFlow()
 
+    private val _companionRoamEnabled = MutableStateFlow(settings.companionRoamEnabled)
+
+    /** Keeps the anime companion playfully roaming over other apps even when voice chat is idle. */
+    val companionRoamEnabled: StateFlow<Boolean> = _companionRoamEnabled.asStateFlow()
+
     private val _busyCallMode = MutableStateFlow(settings.busyCallMode)
     val busyCallMode: StateFlow<Boolean> = _busyCallMode.asStateFlow()
 
@@ -116,6 +121,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         _avatarStyle.value = settings.avatarStyle
         _avatarCharacterId.value = settings.activeAvatarCharacterId()
         _assistantAvatarSize.value = settings.assistantAvatarSize
+        _companionRoamEnabled.value = settings.companionRoamEnabled
         _busyCallMode.value = settings.busyCallMode
         _busyAutoAnswer.value = settings.busyAutoAnswer
         _busyCallReason.value = settings.busyCallReason
@@ -290,6 +296,12 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     fun setAssistantAvatarSize(size: app.shilex.android.data.AssistantAvatarSize) {
         settings.assistantAvatarSize = size
         _assistantAvatarSize.value = size
+    }
+
+    fun setCompanionRoamEnabled(enabled: Boolean) {
+        settings.companionRoamEnabled = enabled
+        _companionRoamEnabled.value = enabled
+        app.shilex.android.orb.FloatingOrb.sync(getApplication())
     }
 
     fun setBusyCallMode(on: Boolean) {

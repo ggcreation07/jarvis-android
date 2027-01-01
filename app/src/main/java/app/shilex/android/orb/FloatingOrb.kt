@@ -59,7 +59,9 @@ import app.shilex.android.data.AvatarStyle
 import app.shilex.android.data.Settings
 import app.shilex.android.local.LocalPhase
 import app.shilex.android.local.LocalTurn
+import app.shilex.android.ui.AnimeGlowBackdrop
 import app.shilex.android.ui.ShilexTheme
+import app.shilex.android.ui.vrm.VrmActionMode
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -79,6 +81,7 @@ object FloatingOrb {
     @Volatile private var anchoredBottomCenter = true
     @Volatile private var currentWidthPx = 0
     @Volatile private var currentHeightPx = 0
+    private val roamController = CompanionRoamController()
 
     /** True while MainActivity is in front (which already displays the in-app orb). */
     @Volatile var appVisible = false
@@ -112,21 +115,23 @@ object FloatingOrb {
         hide(app)
     }
 
-    /** Keeps the Home-button orb in sync with the active session; never shows it for app-started sessions. */
+    /** Keeps the Home-button or roaming companion overlay in sync with live state and settings. */
     fun sync(context: Context) {
         val app = context.applicationContext
         main.post { applySync(app) }
     }
 
     private fun applySync(app: Context) {
+        val settings = Settings(app)
         val sessionActive = VoiceSession.get(app).active || LocalTurn.get(app).active
+        val roamWanted = settings.companionRoamEnabled && settings.avatarStyle == AvatarStyle.Anime
         if (!sessionActive) homeAssistVisible = false
-        val want = homeAssistVisible && sessionActive && allowed(app) && !appVisible
+        val want = (homeAssistVisible && sessionActive || roamWanted) && allowed(app) && !appVisible
         if (want && host == null) {
-            show(app, sessionActive)
+            show(app, startActive = sessionActive, startRoaming = roamWanted && !sessionActive)
         } else if (!want && host != null) {
             hide(app)
-        } else if (want && host != null) {
+        } else if (want && host != null && !roamWanted) {
             applySize(app, active = sessionActive, forceBottomCenter = false)
         }
     }
@@ -181,7 +186,7 @@ object FloatingOrb {
         update(context, p)
     }
 
-    private fun show(context: Context, startActive: Boolean) {
+    private fun show(context: Context, startActive: Boolean, startRoaming: Boolean = false) {
         val windows = context.getSystemService(WindowManager::class.java)
         val dm = context.resources.displayMetrics
         val density = dm.density.coerceAtLeast(1f)
@@ -199,6 +204,20 @@ object FloatingOrb {
         val useDefault = anchoredBottomCenter || startActive || settings.orbX < 0 || settings.orbY < 0
         currentWidthPx = widthPx
         currentHeightPx = heightPx
+        val startX = if (useDefault) defaultX else settings.orbX.coerceIn(minMarginX, (dm.widthPixels - widthPx - minMarginX).coerceAtLeast(minMarginX))
+        val startY = if (useDefault) defaultY else settings.orbY.coerceIn(minMarginTop, (dm.heightPixels - heightPx - bottomMargin).coerceAtLeast(minMarginTop))
+        if (startRoaming) {
+            roamController.initialize(
+                startX = startX.toFloat(),
+                startY = startY.toFloat(),
+                screenW = dm.widthPixels,
+                screenH = dm.heightPixels,
+                baseW = widthPx,
+                baseH = heightPx,
+                safeTopPx = minMarginTop,
+                safeBottomPx = bottomMargin,
+            )
+        }
         val p = WindowManager.LayoutParams(
             widthPx,
             heightPx,
@@ -212,8 +231,8 @@ object FloatingOrb {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             dimAmount = 0f
-            x = if (useDefault) defaultX else settings.orbX.coerceIn(minMarginX, (dm.widthPixels - widthPx - minMarginX).coerceAtLeast(minMarginX))
-            y = if (useDefault) defaultY else settings.orbY.coerceIn(minMarginTop, (dm.heightPixels - heightPx - bottomMargin).coerceAtLeast(minMarginTop))
+            x = startX
+            y = startY
         }
         val orb = OverlayHost(context, onBack = null)
         orb.open {
@@ -227,6 +246,8 @@ object FloatingOrb {
             var assistantCategory by remember { mutableStateOf(prefs.assistantCategory) }
             var avatarCharacterId by remember { mutableStateOf(prefs.activeAvatarCharacterId()) }
             var assistantAvatarSize by remember { mutableStateOf(prefs.assistantAvatarSize) }
+            var roamEnabled by remember { mutableStateOf(prefs.companionRoamEnabled) }
+            var roamActionOverride by remember { mutableStateOf<VrmActionMode?>(null) }
             var animeControlsVisible by remember { mutableStateOf(false) }
 
             androidx.compose.runtime.DisposableEffect(prefs) {
@@ -235,6 +256,7 @@ object FloatingOrb {
                     assistantCategory = prefs.assistantCategory
                     avatarCharacterId = prefs.activeAvatarCharacterId()
                     assistantAvatarSize = prefs.assistantAvatarSize
+                    roamEnabled = prefs.companionRoamEnabled
                 }
                 onDispose { prefs.unwatch(listener) }
             }
@@ -247,14 +269,56 @@ object FloatingOrb {
             }
             val isActive = phase != Phase.Off
             val isAnime = avatarStyle == AvatarStyle.Anime
-            LaunchedEffect(isActive, isAnime, assistantAvatarSize) {
-                applySize(
-                    context = context,
-                    active = isActive,
-                    forceBottomCenter = false,
-                    isAnime = isAnime,
-                    avatarSize = assistantAvatarSize,
-                )
+            val isRoaming = roamEnabled && isAnime
+            LaunchedEffect(isActive, isAnime, assistantAvatarSize, isRoaming) {
+                if (!isRoaming) {
+                    roamActionOverride = null
+                    applySize(
+                        context = context,
+                        active = isActive,
+                        forceBottomCenter = false,
+                        isAnime = isAnime,
+                        avatarSize = assistantAvatarSize,
+                    )
+                }
+            }
+            // Playful autonomous roam loop (edge perch, bezel peek, bent-knee stroll, hop, spin, adaptive size).
+            LaunchedEffect(isRoaming, isActive, assistantAvatarSize) {
+                if (!isRoaming) return@LaunchedEffect
+                var lastMs = android.os.SystemClock.elapsedRealtime()
+                while (true) {
+                    delay(33L)
+                    val nowMs = android.os.SystemClock.elapsedRealtime()
+                    val dt = ((nowMs - lastMs) / 1000f).coerceIn(0.01f, 0.12f)
+                    lastMs = nowMs
+                    val lp = params ?: continue
+                    val metrics = context.resources.displayMetrics
+                    val dens = metrics.density.coerceAtLeast(1f)
+                    val baseSpec = computeOverlaySpec(context, active = true, isAnime = true, avatarSize = assistantAvatarSize)
+                    val frame = roamController.step(
+                        dtSeconds = dt,
+                        isVoiceActive = isActive,
+                        screenW = metrics.widthPixels,
+                        screenH = metrics.heightPixels,
+                        baseW = baseSpec.widthPx(dens),
+                        baseH = baseSpec.heightPx(dens),
+                        safeTopPx = baseSpec.marginTopPx(dens),
+                        safeBottomPx = baseSpec.marginBottomPx(dens),
+                    )
+                    if (lp.x != frame.xPx || lp.y != frame.yPx || lp.width != frame.widthPx || lp.height != frame.heightPx) {
+                        lp.x = frame.xPx
+                        lp.y = frame.yPx
+                        lp.width = frame.widthPx
+                        lp.height = frame.heightPx
+                        currentWidthPx = frame.widthPx
+                        currentHeightPx = frame.heightPx
+                        update(context, lp)
+                    }
+                    val nextAction = if (isActive) null else frame.actionMode
+                    if (roamActionOverride != nextAction) {
+                        roamActionOverride = nextAction
+                    }
+                }
             }
             LaunchedEffect(animeControlsVisible) {
                 if (animeControlsVisible) {
@@ -287,13 +351,55 @@ object FloatingOrb {
                                 onDoubleTap = { TypeBox.show(context) },
                             )
                         }
-                        .pointerInput(Unit) {
+                        .pointerInput(isRoaming) {
                             detectDragGestures(
-                                onDragEnd = { settle(context) },
+                                onDragStart = {
+                                    if (isRoaming) roamController.onDragStart()
+                                },
+                                onDragEnd = {
+                                    if (isRoaming) {
+                                        val lp = params ?: return@detectDragGestures
+                                        val metrics = context.resources.displayMetrics
+                                        val dens = metrics.density.coerceAtLeast(1f)
+                                        val baseSpec = computeOverlaySpec(context, active = true, isAnime = true, avatarSize = assistantAvatarSize)
+                                        roamController.onDragEnd(
+                                            screenW = metrics.widthPixels,
+                                            screenH = metrics.heightPixels,
+                                            baseW = baseSpec.widthPx(dens),
+                                            baseH = baseSpec.heightPx(dens),
+                                            safeTopPx = baseSpec.marginTopPx(dens),
+                                            safeBottomPx = baseSpec.marginBottomPx(dens),
+                                        )
+                                        Settings(context).apply {
+                                            orbX = lp.x
+                                            orbY = lp.y
+                                        }
+                                    } else {
+                                        settle(context)
+                                    }
+                                },
+                                onDragCancel = {
+                                    if (isRoaming) {
+                                        val metrics = context.resources.displayMetrics
+                                        val dens = metrics.density.coerceAtLeast(1f)
+                                        val baseSpec = computeOverlaySpec(context, active = true, isAnime = true, avatarSize = assistantAvatarSize)
+                                        roamController.onDragEnd(
+                                            screenW = metrics.widthPixels,
+                                            screenH = metrics.heightPixels,
+                                            baseW = baseSpec.widthPx(dens),
+                                            baseH = baseSpec.heightPx(dens),
+                                            safeTopPx = baseSpec.marginTopPx(dens),
+                                            safeBottomPx = baseSpec.marginBottomPx(dens),
+                                        )
+                                    }
+                                },
                                 onDrag = { change, delta ->
                                     change.consume()
                                     anchoredBottomCenter = false
                                     move(context, delta.x.roundToInt(), delta.y.roundToInt())
+                                    if (isRoaming) {
+                                        params?.let { roamController.onDragMove(it.x, it.y) }
+                                    }
                                 },
                             )
                         },
@@ -309,20 +415,20 @@ object FloatingOrb {
                             app.shilex.android.ui.AvatarConfigRegistry.themeFor(activeSpec)
                         }
                         Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
-                                        colors = listOf(
-                                            visualTheme.glowTop.copy(alpha = if (isActive) 0.22f else 0.13f),
-                                            visualTheme.glowBottom.copy(alpha = if (isActive) 0.11f else 0.06f),
-                                            Color.Transparent,
-                                        ),
-                                    ),
-                                    shape = RoundedCornerShape(26.dp),
-                                ),
+                            modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center,
                         ) {
+                            AnimeGlowBackdrop(
+                                primaryGlow = activeSpec.glowPrimary,
+                                secondaryGlow = activeSpec.glowSecondary,
+                                accentGlow = visualTheme.accentAura,
+                                gradientTop = visualTheme.gradientTop,
+                                gradientMid = visualTheme.gradientMid,
+                                gradientBottom = visualTheme.gradientBottom,
+                                phase = phase,
+                                transparentOverlay = true,
+                                modifier = Modifier.fillMaxSize(),
+                            )
                             app.shilex.android.ui.AnimeTalkingAvatar(
                                 category = assistantCategory,
                                 characterId = avatarCharacterId,
@@ -331,6 +437,7 @@ object FloatingOrb {
                                 latestReply = lastAssistantReply,
                                 latestUserMessage = lastUserMessage,
                                 showAmbientMist = false,
+                                explicitActionOverride = if (isRoaming && !isActive) roamActionOverride else null,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -343,9 +450,9 @@ object FloatingOrb {
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .background(Color(0xFF0A0F1E).copy(alpha = 0.84f), RoundedCornerShape(999.dp))
-                                    .border(1.dp, visualTheme.glowTop.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    .background(Color(0xFF0A0F1E).copy(alpha = 0.86f), RoundedCornerShape(999.dp))
+                                    .border(1.dp, visualTheme.glowTop.copy(alpha = 0.50f), RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
@@ -367,10 +474,29 @@ object FloatingOrb {
                                     )
                                     Spacer(Modifier.size(4.dp))
                                     Text(
-                                        text = "Full Screen",
+                                        text = "Full",
                                         color = Color.White,
                                         style = MaterialTheme.typography.labelLarge,
                                     )
+                                }
+                                if (isRoaming) {
+                                    TextButton(
+                                        onClick = {
+                                            animeControlsVisible = false
+                                            Settings(context).companionRoamEnabled = false
+                                            sync(context)
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("floating_stop_roam_button")
+                                            .semantics { contentDescription = "Stop roaming over apps" },
+                                    ) {
+                                        Text(
+                                            text = "Hide",
+                                            color = Color(0xFFFFB4D6),
+                                            style = MaterialTheme.typography.labelLarge,
+                                        )
+                                    }
                                 }
                                 FilledIconButton(
                                     onClick = {
