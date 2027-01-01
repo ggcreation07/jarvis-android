@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.shilex.android.assistant.AssistantViewModel
 import app.shilex.android.audio.PreviewStatus
+import app.shilex.android.data.AssistantAvatarSize
 import app.shilex.android.data.AssistantCatalog
 import app.shilex.android.data.AssistantCategory
 
@@ -75,6 +76,7 @@ internal fun JarvisModificationContent(assistant: AssistantViewModel) {
     val savedVoice by assistant.assistantVoice.collectAsStateWithLifecycle()
     val savedAvatarStyle by assistant.avatarStyle.collectAsStateWithLifecycle()
     val savedCharacterId by assistant.avatarCharacterId.collectAsStateWithLifecycle()
+    val savedAvatarSize by assistant.assistantAvatarSize.collectAsStateWithLifecycle()
     val previewState by assistant.voicePreviewState.collectAsStateWithLifecycle()
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -86,6 +88,7 @@ internal fun JarvisModificationContent(assistant: AssistantViewModel) {
     var draftName by remember(savedName) { mutableStateOf(savedName) }
     var draftVoice by remember(savedVoice) { mutableStateOf(savedVoice) }
     var draftAvatarStyle by remember(savedAvatarStyle) { mutableStateOf(savedAvatarStyle) }
+    var draftAvatarSize by remember(savedAvatarSize) { mutableStateOf(savedAvatarSize) }
     var draftFemaleCharId by remember(savedCategory, savedCharacterId) {
         mutableStateOf(
             if (savedCategory == AssistantCategory.Female) savedCharacterId
@@ -107,6 +110,7 @@ internal fun JarvisModificationContent(assistant: AssistantViewModel) {
         AssistantCatalog.normalizeName(draftName, draftCategory) != savedName ||
         !draftVoice.equals(savedVoice, ignoreCase = true) ||
         draftAvatarStyle != savedAvatarStyle ||
+        draftAvatarSize != savedAvatarSize ||
         draftCharacterId != savedCharacterId
 
     val selectCategory: (AssistantCategory) -> Unit = { target ->
@@ -135,6 +139,7 @@ internal fun JarvisModificationContent(assistant: AssistantViewModel) {
             voice = validVoice,
             avatarStyle = draftAvatarStyle,
             characterId = selectedChar,
+            avatarSize = draftAvatarSize,
         )
         keyboard?.hide()
         justSaved = true
@@ -393,6 +398,7 @@ internal fun JarvisModificationContent(assistant: AssistantViewModel) {
             selectedStyle = draftAvatarStyle,
             category = draftCategory,
             selectedCharacterId = draftCharacterId,
+            selectedAvatarSize = draftAvatarSize,
             onSelect = { style ->
                 draftAvatarStyle = style
                 justSaved = false
@@ -400,6 +406,10 @@ internal fun JarvisModificationContent(assistant: AssistantViewModel) {
             onSelectCharacter = { charId ->
                 if (draftCategory == AssistantCategory.Female) draftFemaleCharId = charId
                 else draftMaleCharId = charId
+                justSaved = false
+            },
+            onSelectAvatarSize = { size ->
+                draftAvatarSize = size
                 justSaved = false
             },
         )

@@ -65,6 +65,11 @@ class Settings(context: Context) {
         if (category == AssistantCategory.Female) femaleAvatarId = id else maleAvatarId = id
     }
 
+    /** Responsive framing scale for the anime assistant on Home and system overlays (defaults to Medium). */
+    var assistantAvatarSize: AssistantAvatarSize
+        get() = AssistantAvatarSize.fromId(prefs.getString("assistant_avatar_size", null))
+        set(value) = prefs.edit().putString("assistant_avatar_size", value.id).apply()
+
     /** "auto", "hinglish" or a language code (assistant/Languages), as on desktop. Old values
      *  "english"/"hindi" read as "en"/"hi"; unknown ones as "auto". */
     var replyLanguage: String
@@ -250,5 +255,17 @@ enum class AvatarStyle(val id: String, val label: String) {
     companion object {
         fun fromId(id: String?): AvatarStyle =
             entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: Orb
+    }
+}
+
+/** Comfortable portrait display size for the anime assistant overlay and Home stage. */
+enum class AssistantAvatarSize(val id: String, val label: String, val scaleFactor: Float) {
+    Compact("compact", "Small", 0.84f),
+    Medium("medium", "Medium", 1.0f),
+    Large("large", "Large", 1.18f);
+
+    companion object {
+        fun fromId(id: String?): AssistantAvatarSize =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: Medium
     }
 }

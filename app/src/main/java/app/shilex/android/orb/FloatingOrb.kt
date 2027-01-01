@@ -77,7 +77,8 @@ object FloatingOrb {
 
     @Volatile private var homeAssistVisible = false
     @Volatile private var anchoredBottomCenter = true
-    @Volatile private var currentSizePx = 0
+    @Volatile private var currentWidthPx = 0
+    @Volatile private var currentHeightPx = 0
 
     /** True while MainActivity is in front (which already displays the in-app orb). */
     @Volatile var appVisible = false
@@ -130,13 +131,21 @@ object FloatingOrb {
         }
     }
 
-    private fun sizePx(context: Context, active: Boolean, isAnime: Boolean = Settings(context).avatarStyle == AvatarStyle.Anime): Int {
-        val dp = when {
-            !active -> IDLE_ORB_DP
-            isAnime -> ACTIVE_ANIME_DP
-            else -> ACTIVE_ORB_DP
-        }
-        return (dp * context.resources.displayMetrics.density).roundToInt()
+    private fun computeOverlaySpec(
+        context: Context,
+        active: Boolean,
+        isAnime: Boolean = Settings(context).avatarStyle == AvatarStyle.Anime,
+        avatarSize: app.shilex.android.data.AssistantAvatarSize = Settings(context).assistantAvatarSize,
+    ): app.shilex.android.ui.AssistantOverlayFraming.OverlayFrameDp {
+        val dm = context.resources.displayMetrics
+        val density = dm.density.coerceAtLeast(1f)
+        return app.shilex.android.ui.AssistantOverlayFraming.computeFloatingOverlay(
+            screenWidthDp = dm.widthPixels / density,
+            screenHeightDp = dm.heightPixels / density,
+            avatarSize = avatarSize,
+            isAnime = isAnime,
+            isActive = active,
+        )
     }
 
     private fun applySize(
@@ -144,41 +153,55 @@ object FloatingOrb {
         active: Boolean,
         forceBottomCenter: Boolean,
         isAnime: Boolean = Settings(context).avatarStyle == AvatarStyle.Anime,
+        avatarSize: app.shilex.android.data.AssistantAvatarSize = Settings(context).assistantAvatarSize,
     ) {
         val p = params ?: return
-        val density = context.resources.displayMetrics.density
-        val screen = context.resources.displayMetrics
-        val nextSize = sizePx(context, active, isAnime)
-        if (nextSize == currentSizePx && !forceBottomCenter) return
+        val dm = context.resources.displayMetrics
+        val density = dm.density.coerceAtLeast(1f)
+        val spec = computeOverlaySpec(context, active, isAnime, avatarSize)
+        val nextW = spec.widthPx(density)
+        val nextH = spec.heightPx(density)
+        if (nextW == currentWidthPx && nextH == currentHeightPx && !forceBottomCenter) return
         val centerX = p.x + p.width / 2
         val centerY = p.y + p.height / 2
-        p.width = nextSize
-        p.height = nextSize
+        val minMarginX = spec.marginHorizontalPx(density)
+        val minMarginTop = spec.marginTopPx(density)
+        val bottomMargin = spec.marginBottomPx(density)
+        p.width = nextW
+        p.height = nextH
         if (forceBottomCenter || anchoredBottomCenter) {
-            p.x = (screen.widthPixels - nextSize) / 2
-            p.y = (screen.heightPixels - nextSize - (BOTTOM_MARGIN_DP * density).roundToInt()).coerceAtLeast(0)
+            p.x = ((dm.widthPixels - nextW) / 2).coerceAtLeast(minMarginX)
+            p.y = (dm.heightPixels - nextH - bottomMargin).coerceAtLeast(minMarginTop)
         } else {
-            p.x = (centerX - nextSize / 2).coerceIn(0, (screen.widthPixels - nextSize).coerceAtLeast(0))
-            p.y = (centerY - nextSize / 2).coerceIn(0, (screen.heightPixels - nextSize).coerceAtLeast(0))
+            p.x = (centerX - nextW / 2).coerceIn(minMarginX, (dm.widthPixels - nextW - minMarginX).coerceAtLeast(minMarginX))
+            p.y = (centerY - nextH / 2).coerceIn(minMarginTop, (dm.heightPixels - nextH - bottomMargin).coerceAtLeast(minMarginTop))
         }
-        currentSizePx = nextSize
+        currentWidthPx = nextW
+        currentHeightPx = nextH
         update(context, p)
     }
 
     private fun show(context: Context, startActive: Boolean) {
         val windows = context.getSystemService(WindowManager::class.java)
-        val density = context.resources.displayMetrics.density
+        val dm = context.resources.displayMetrics
+        val density = dm.density.coerceAtLeast(1f)
         val settings = Settings(context)
         val startAnime = settings.avatarStyle == AvatarStyle.Anime
-        val size = sizePx(context, startActive, startAnime)
-        val screen = context.resources.displayMetrics
-        val defaultX = (screen.widthPixels - size) / 2
-        val defaultY = (screen.heightPixels - size - (BOTTOM_MARGIN_DP * density).roundToInt()).coerceAtLeast(0)
+        val startSize = settings.assistantAvatarSize
+        val frameSpec = computeOverlaySpec(context, startActive, startAnime, startSize)
+        val widthPx = frameSpec.widthPx(density)
+        val heightPx = frameSpec.heightPx(density)
+        val minMarginX = frameSpec.marginHorizontalPx(density)
+        val minMarginTop = frameSpec.marginTopPx(density)
+        val bottomMargin = frameSpec.marginBottomPx(density)
+        val defaultX = ((dm.widthPixels - widthPx) / 2).coerceAtLeast(minMarginX)
+        val defaultY = (dm.heightPixels - heightPx - bottomMargin).coerceAtLeast(minMarginTop)
         val useDefault = anchoredBottomCenter || startActive || settings.orbX < 0 || settings.orbY < 0
-        currentSizePx = size
+        currentWidthPx = widthPx
+        currentHeightPx = heightPx
         val p = WindowManager.LayoutParams(
-            size,
-            size,
+            widthPx,
+            heightPx,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             // Non-focusable so underlying apps keep window focus, Back presses, and soft keyboard (IME).
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -189,8 +212,8 @@ object FloatingOrb {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             dimAmount = 0f
-            x = if (useDefault) defaultX else settings.orbX.coerceIn(0, (screen.widthPixels - size).coerceAtLeast(0))
-            y = if (useDefault) defaultY else settings.orbY.coerceIn(0, (screen.heightPixels - size).coerceAtLeast(0))
+            x = if (useDefault) defaultX else settings.orbX.coerceIn(minMarginX, (dm.widthPixels - widthPx - minMarginX).coerceAtLeast(minMarginX))
+            y = if (useDefault) defaultY else settings.orbY.coerceIn(minMarginTop, (dm.heightPixels - heightPx - bottomMargin).coerceAtLeast(minMarginTop))
         }
         val orb = OverlayHost(context, onBack = null)
         orb.open {
@@ -203,6 +226,7 @@ object FloatingOrb {
             var avatarStyle by remember { mutableStateOf(prefs.avatarStyle) }
             var assistantCategory by remember { mutableStateOf(prefs.assistantCategory) }
             var avatarCharacterId by remember { mutableStateOf(prefs.activeAvatarCharacterId()) }
+            var assistantAvatarSize by remember { mutableStateOf(prefs.assistantAvatarSize) }
             var animeControlsVisible by remember { mutableStateOf(false) }
 
             androidx.compose.runtime.DisposableEffect(prefs) {
@@ -210,6 +234,7 @@ object FloatingOrb {
                     avatarStyle = prefs.avatarStyle
                     assistantCategory = prefs.assistantCategory
                     avatarCharacterId = prefs.activeAvatarCharacterId()
+                    assistantAvatarSize = prefs.assistantAvatarSize
                 }
                 onDispose { prefs.unwatch(listener) }
             }
@@ -222,8 +247,14 @@ object FloatingOrb {
             }
             val isActive = phase != Phase.Off
             val isAnime = avatarStyle == AvatarStyle.Anime
-            LaunchedEffect(isActive, isAnime) {
-                applySize(context, active = isActive, forceBottomCenter = false, isAnime = isAnime)
+            LaunchedEffect(isActive, isAnime, assistantAvatarSize) {
+                applySize(
+                    context = context,
+                    active = isActive,
+                    forceBottomCenter = false,
+                    isAnime = isAnime,
+                    avatarSize = assistantAvatarSize,
+                )
             }
             LaunchedEffect(animeControlsVisible) {
                 if (animeControlsVisible) {
@@ -236,7 +267,7 @@ object FloatingOrb {
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .aspectRatio(1f)
+                        .then(if (isAnime) Modifier else Modifier.aspectRatio(1f))
                         .semantics {
                             contentDescription = if (isAnime) {
                                 "${Branding.ASSISTANT_NAME}: tap for Full Screen, double-tap to type"
@@ -283,12 +314,12 @@ object FloatingOrb {
                                 .background(
                                     brush = androidx.compose.ui.graphics.Brush.radialGradient(
                                         colors = listOf(
-                                            visualTheme.glowTop.copy(alpha = if (isActive) 0.24f else 0.14f),
-                                            visualTheme.glowBottom.copy(alpha = if (isActive) 0.12f else 0.06f),
+                                            visualTheme.glowTop.copy(alpha = if (isActive) 0.22f else 0.13f),
+                                            visualTheme.glowBottom.copy(alpha = if (isActive) 0.11f else 0.06f),
                                             Color.Transparent,
                                         ),
                                     ),
-                                    shape = androidx.compose.foundation.shape.CircleShape,
+                                    shape = RoundedCornerShape(26.dp),
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -372,7 +403,7 @@ object FloatingOrb {
             .onSuccess {
                 host = orb
                 params = p
-                Diag.i("orb: shown (active=$startActive, size=${if (startActive) if (startAnime) ACTIVE_ANIME_DP else ACTIVE_ORB_DP else IDLE_ORB_DP}dp)")
+                Diag.i("orb: shown (active=$startActive, anime=$startAnime, size=${frameSpec.widthDp.roundToInt()}x${frameSpec.heightDp.roundToInt()}dp)")
             }
             .onFailure { Diag.w("orb: couldn't show (${it.javaClass.simpleName})") }
     }
@@ -451,9 +482,4 @@ object FloatingOrb {
     fun openApp(context: Context) {
         context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
-
-    private const val ACTIVE_ORB_DP = 196
-    private const val ACTIVE_ANIME_DP = 240
-    private const val IDLE_ORB_DP = 88
-    private const val BOTTOM_MARGIN_DP = 32f
 }

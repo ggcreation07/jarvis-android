@@ -179,6 +179,14 @@ data class VrmMorphBinding(
     val weightMultiplier: Float = 1.0f,
 )
 
+/** Classifies a secondary spring chain so garments (skirt) and hair react accurately without fighting body joints. */
+enum class VrmSpringRole {
+    Hair,
+    Fringe,
+    Skirt,
+    Accessory,
+}
+
 /** Describes a secondary physics spring chain (hair, braids, ribbons, hoodie cords, skirt). */
 data class VrmSpringChain(
     val name: String,
@@ -187,7 +195,24 @@ data class VrmSpringChain(
     val gravityPower: Float = 0.25f,
     val dragForce: Float = 0.40f,
     val hitRadius: Float = 0.02f,
-)
+    val role: VrmSpringRole = inferRole(name),
+    /** Unit outward radial X direction in controller frame (`-X` left, `+X` right). */
+    val radialDirX: Float = 0f,
+    /** Unit outward radial Z direction in controller frame (`+Z` forward, `-Z` back). */
+    val radialDirZ: Float = 0f,
+) {
+    companion object {
+        fun inferRole(name: String): VrmSpringRole {
+            val low = name.trim().lowercase()
+            return when {
+                "skirt" in low || "dress" in low || "coat" in low || "robe" in low || "スカート" in low -> VrmSpringRole.Skirt
+                "fringe" in low || "bang" in low -> VrmSpringRole.Fringe
+                "ear" in low || "ribbon" in low || "cord" in low || "tie" in low || "cape" in low -> VrmSpringRole.Accessory
+                else -> VrmSpringRole.Hair
+            }
+        }
+    }
+}
 
 /** Detected model format inside a binary glTF 2.0 container. */
 enum class VrmModelFormat {

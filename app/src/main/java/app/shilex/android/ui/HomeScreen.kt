@@ -242,15 +242,23 @@ fun HomeScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 val isAnime = avatarStyle == app.shilex.android.data.AvatarStyle.Anime
-                val orbModifier = Modifier
-                    .size(
-                        when {
-                            isAnime && hasChat -> 162.dp
-                            isAnime -> 272.dp
-                            hasChat -> 116.dp
-                            else -> 220.dp
-                        },
+                val homePrefs = remember { app.shilex.android.data.Settings(context) }
+                var assistantAvatarSize by remember { mutableStateOf(homePrefs.assistantAvatarSize) }
+                androidx.compose.runtime.DisposableEffect(homePrefs) {
+                    val listener = homePrefs.watch {
+                        assistantAvatarSize = homePrefs.assistantAvatarSize
+                    }
+                    onDispose { homePrefs.unwatch(listener) }
+                }
+                val homeFrame = remember(hasChat, assistantAvatarSize, isAnime) {
+                    AssistantOverlayFraming.computeHomeStage(
+                        hasChat = hasChat,
+                        avatarSize = assistantAvatarSize,
+                        isAnime = isAnime,
                     )
+                }
+                val orbModifier = Modifier
+                    .size(width = homeFrame.widthDp.dp, height = homeFrame.heightDp.dp)
                     .testTag("jarvis_orb")
                     .semantics { contentDescription = "$assistantName: ${now.title}" }
                     .clickable(remember { MutableInteractionSource() }, indication = null) {
@@ -274,12 +282,12 @@ fun HomeScreen(
                         modifier = orbModifier.background(
                             brush = androidx.compose.ui.graphics.Brush.radialGradient(
                                 colors = listOf(
-                                    visualTheme.glowTop.copy(alpha = if (now.orb != Phase.Off) 0.22f else 0.14f),
+                                    visualTheme.glowTop.copy(alpha = if (now.orb != Phase.Off) 0.22f else 0.13f),
                                     visualTheme.glowBottom.copy(alpha = 0.08f),
                                     androidx.compose.ui.graphics.Color.Transparent,
                                 ),
                             ),
-                            shape = androidx.compose.foundation.shape.CircleShape,
+                            shape = RoundedCornerShape(32.dp),
                         ),
                         contentAlignment = Alignment.Center,
                     ) {

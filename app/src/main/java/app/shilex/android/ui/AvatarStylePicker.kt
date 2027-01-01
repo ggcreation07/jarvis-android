@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import app.shilex.android.assistant.Phase
+import app.shilex.android.data.AssistantAvatarSize
 import app.shilex.android.data.AssistantCategory
 import app.shilex.android.data.AvatarStyle
 import app.shilex.android.ui.vrm.VrmAssetRepository
@@ -49,8 +50,10 @@ internal fun AvatarStylePicker(
     selectedStyle: AvatarStyle,
     category: AssistantCategory,
     selectedCharacterId: String,
+    selectedAvatarSize: AssistantAvatarSize = AssistantAvatarSize.Medium,
     onSelect: (AvatarStyle) -> Unit,
     onSelectCharacter: (String) -> Unit,
+    onSelectAvatarSize: (AssistantAvatarSize) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -270,6 +273,55 @@ internal fun AvatarStylePicker(
                             overflow = TextOverflow.Ellipsis,
                             color = if (chosen) spec.glowPrimary else Muted,
                         )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    "Display size",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AssistantAvatarSize.entries.forEach { sizeOption ->
+                        val chosen = sizeOption == selectedAvatarSize
+                        val chipShape = RoundedCornerShape(12.dp)
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(chipShape)
+                                .background(
+                                    color = if (chosen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                    shape = chipShape,
+                                )
+                                .border(
+                                    width = if (chosen) 1.5.dp else 1.dp,
+                                    color = if (chosen) Accent else MaterialTheme.colorScheme.outlineVariant,
+                                    shape = chipShape,
+                                )
+                                .testTag("assistant_size_${sizeOption.id}")
+                                .clickable { onSelectAvatarSize(sizeOption) }
+                                .padding(horizontal = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = sizeOption.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (chosen) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }

@@ -1,0 +1,369 @@
+package app.shilex.android.ui.vrm
+
+import app.shilex.android.assistant.Phase
+import app.shilex.android.audio.SpeechSignal
+import app.shilex.android.data.AssistantAvatarSize
+import app.shilex.android.data.AssistantCategory
+import app.shilex.android.ui.AnimeCharacterCatalog
+import app.shilex.android.ui.AnimeEmotion
+import app.shilex.android.ui.AnimePersonalityProfile
+import app.shilex.android.ui.AssistantOverlayFraming
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlin.math.sqrt
+
+class VrmUpgradeRegressionTest {
+
+    @Test
+    fun skirtSpringIgnoresHeadNodAndClearsForwardThighsWithoutNaN() {
+        val skirtFront = VrmSpringChain(
+            name = "Skirt_Front_L",
+            jointNodeIndices = listOf(10, 11),
+            stiffness = 0.6f,
+            gravityPower = 0.1f,
+            dragForce = 0.45f,
+            role = VrmSpringRole.Skirt,
+            radialDirX = -0.35f,
+            radialDirZ = 0.94f,
+        )
+
+        val physicsA = VrmSpringPhysics()
+        val physicsB = VrmSpringPhysics()
+        var rotA: Map<Int, Quat> = emptyMap()
+        var rotB: Map<Int, Quat> = emptyMap()
+        repeat(24) {
+            rotA = physicsA.step(
+                dtSeconds = 1f / 60f,
+                chains = listOf(skirtFront),
+                rootAccel = Vec3.ZERO,
+                bodyTurnAngularVel = 0f,
+                headYawDeg = 0f,
+                headPitchDeg = 0f,
+                bounceEnergy = 0f,
+                isFemale = true,
+            )
+            rotB = physicsB.step(
+                dtSeconds = 1f / 60f,
+                chains = listOf(skirtFront),
+                rootAccel = Vec3.ZERO,
+                bodyTurnAngularVel = 0f,
+                headYawDeg = 28f,
+                headPitchDeg = -25f,
+                bounceEnergy = 0f,
+                isFemale = true,
+            )
+        }
+        assertEquals(
+            "Skirt rotation must not react to head yaw/pitch nods",
+            rotA.getValue(10).x,
+            rotB.getValue(10).x,
+            0.0005f,
+        )
+        assertEquals(rotA.getValue(10).z, rotB.getValue(10).z, 0.0005f)
+
+        // Raising the left thigh forward (Sit/Walk) flares the front-left skirt panel outward (-pitchX).
+        val sitPhysics = VrmSpringPhysics()
+        var sitRot: Map<Int, Quat> = emptyMap()
+        repeat(36) {
+            sitRot = sitPhysics.step(
+                dtSeconds = 1f / 60f,
+                chains = listOf(skirtFront),
+                rootAccel = Vec3.ZERO,
+                bodyTurnAngularVel = 0f,
+                headYawDeg = 0f,
+                headPitchDeg = 0f,
+                bounceEnergy = 0f,
+                isFemale = true,
+                leftThighForwardDeg = 65f,
+                rightThighForwardDeg = 65f,
+                pelvisPitchDeg = 4f,
+            )
+        }
+        val sitQ = sitRot.getValue(11)
+        val idleQ = rotA.getValue(11)
+        assertTrue(
+            "Front skirt panel must pitch further outward when thighs lift forward (sit=${sitQ.x}, idle=${idleQ.x})",
+            sitQ.x < idleQ.x - 0.05f,
+        )
+
+        // Extreme frame spikes & huge acceleration must stay bounded and finite.
+        var spikeRot: Map<Int, Quat> = emptyMap()
+        repeat(20) {
+            spikeRot = sitPhysics.step(
+                dtSeconds = 5.0f,
+                chains = listOf(skirtFront),
+                rootAccel = Vec3(500f, -500f, 500f),
+                bodyTurnAngularVel = 12_000f,
+                headYawDeg = 90f,
+                headPitchDeg = 90f,
+                bounceEnergy = 10f,
+                isFemale = true,
+                leftThighForwardDeg = 120f,
+                rightThighForwardDeg = -90f,
+            )
+        }
+        spikeRot.values.forEach { q ->
+            assertFalse(q.x.isNaN() || q.y.isNaN() || q.z.isNaN() || q.w.isNaN())
+            val len = sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+            assertEquals(1f, len, 0.01f)
+        }
+    }
+
+    @Test
+    fun expressionSolverKeepsEyesOpenOnHappyFunnyAndBoundsAutoGaze() {
+        val solver = VrmExpressionSolver()
+        val mina = AnimeCharacterCatalog.resolve(AssistantCategory.Female, "f_cloud")
+        val personality = AnimePersonalityProfile.forSpec(mina)
+
+        val funnyBlinkSamples = mutableListOf<Float>()
+        repeat(180) {
+            val out = solver.solve(
+                dtSeconds = 1f / 60f,
+                phase = Phase.Speaking,
+                emotion = AnimeEmotion.Funny,
+                signal = SpeechSignal(hasLiveAudio = true, speakingEnvelope = 0.55f),
+                fallbackLevel = 0.55f,
+                userMessage = "koi joke sunao",
+                reply = "haha suno ek mast joke!",
+                personality = personality,
+            )
+            funnyBlinkSamples += (out.weights[VrmExpression.Blink] ?: 0f)
+            assertTrue(
+                "Funny Happy weight should remain balanced (< 0.70f), got ${out.weights[VrmExpression.Happy]}",
+                (out.weights[VrmExpression.Happy] ?: 0f) <= 0.70f,
+            )
+            assertTrue(
+                "Auto gaze yaw must stay bounded",
+                abs(out.eyeYawDeg) <= VrmExpressionSolver.MAX_AUTO_GAZE_YAW + 0.01f,
+            )
+            assertTrue(
+                "Auto gaze pitch must stay bounded",
+                abs(out.eyePitchDeg) <= VrmExpressionSolver.MAX_AUTO_GAZE_PITCH + 0.01f,
+            )
+        }
+        // Majority of frames on Funny must have eyes wide open (< 0.15f blink), never stuck >= 0.35f.
+        val openFrames = funnyBlinkSamples.count { it < 0.15f }
+        assertTrue("Eyes must remain open on most Funny frames ($openFrames/180)", openFrames >= 120)
+    }
+
+    @Test
+    fun glbParserCapsVrm0JoyEyeShutAndAssignsSkirtRadialDirection() {
+        val glb = buildSyntheticVrm0Glb()
+        val meta = GlbVrmParser.parseAndValidate(glb)
+        assertTrue("Synthetic VRM 0.x should validate cleanly: ${meta.validation.errorMessage}", meta.validation.isValid)
+        assertEquals(VrmModelFormat.Vrm0, meta.format)
+
+        val happyBindings = meta.expressionBindings[VrmExpression.Happy].orEmpty()
+        assertEquals("Expected both grin (0) and joy-eye-shut (1) binds", 2, happyBindings.size)
+        val grin = happyBindings.first { it.morphIndex == 0 }
+        val eyeShut = happyBindings.first { it.morphIndex == 1 }
+        assertEquals(1.0f, grin.weightMultiplier, 0.001f)
+        assertTrue(
+            "笑い / joy_eye_close inside multi-bind VRM0 Happy must be capped <= 0.34f, got ${eyeShut.weightMultiplier}",
+            eyeShut.weightMultiplier <= 0.341f,
+        )
+
+        val skirtChain = meta.springChains.firstOrNull { it.role == VrmSpringRole.Skirt }
+        assertTrue("Skirt spring chain must be classified as VrmSpringRole.Skirt", skirtChain != null)
+        // Node translation in VRM 0.x faces -Z, so model Z = -0.15 flips to controller +Z (front).
+        assertTrue(
+            "Front skirt chain on VRM 0.x (-Z face) must map to positive controller radialDirZ, got ${skirtChain!!.radialDirZ}",
+            skirtChain.radialDirZ > 0.5f,
+        )
+    }
+
+    @Test
+    fun motionControllerAlignsEyeBonePitchWithLookUpMorphAndTransitionsSmoothly() {
+        val controller = VrmMotionController()
+        val mina = AnimeCharacterCatalog.resolve(AssistantCategory.Female, "f_cloud")
+
+        // Verify gaze pitch sign: when LookUp morph > 0 (gaze up), LeftEye bone pitchX MUST be negative.
+        var sawLookUp = false
+        repeat(180) {
+            val pose = controller.step(
+                dtSeconds = 1f / 60f,
+                phase = Phase.Listening,
+                spec = mina,
+                emotion = AnimeEmotion.Thinking,
+                signal = SpeechSignal(),
+                userMessage = "soch ke batao",
+            )
+            val lookUp = pose.expressions[VrmExpression.LookUp] ?: 0f
+            val eyeQ = pose.boneRotations[VrmBone.LeftEye]
+            if (lookUp > 0.08f && eyeQ != null) {
+                sawLookUp = true
+                assertTrue(
+                    "LeftEye bone must pitch negative X when LookUp morph is positive (lookUp=$lookUp, q.x=${eyeQ.x})",
+                    eyeQ.x < 0f,
+                )
+            }
+        }
+        assertTrue("Expected Thinking pose to drive upward eye gaze", sawLookUp)
+
+        // Smooth transition continuity across full action sequence.
+        val actions = listOf(
+            VrmActionMode.Idle,
+            VrmActionMode.Walk,
+            VrmActionMode.Catwalk,
+            VrmActionMode.Wave,
+            VrmActionMode.Sit,
+            VrmActionMode.Stand,
+        )
+        var prevHips: Vec3? = null
+        var maxSingleFrameHipsStep = 0f
+        actions.forEach { action ->
+            repeat(45) {
+                val pose = controller.step(
+                    dtSeconds = 1f / 60f,
+                    phase = Phase.Speaking,
+                    spec = mina,
+                    emotion = AnimeEmotion.Happy,
+                    signal = SpeechSignal(hasLiveAudio = true, speakingEnvelope = 0.5f),
+                    explicitActionOverride = action,
+                )
+                prevHips?.let { prev ->
+                    val dx = pose.hipsOffset.x - prev.x
+                    val dy = pose.hipsOffset.y - prev.y
+                    val dz = pose.hipsOffset.z - prev.z
+                    val dist = sqrt(dx * dx + dy * dy + dz * dz)
+                    if (dist > maxSingleFrameHipsStep) maxSingleFrameHipsStep = dist
+                }
+                prevHips = pose.hipsOffset
+                pose.boneRotations.values.forEach { q ->
+                    assertFalse(q.x.isNaN() || q.y.isNaN() || q.z.isNaN() || q.w.isNaN())
+                    val len = sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+                    assertEquals(1f, len, 0.02f)
+                }
+            }
+        }
+        assertTrue(
+            "Hips transitions must remain smooth without teleports (max step=$maxSingleFrameHipsStep m)",
+            maxSingleFrameHipsStep < 0.08f,
+        )
+    }
+
+    @Test
+    fun assistantOverlayFramingUsesPortraitRatioAndSafeMarginsAcrossScreens() {
+        val screens = listOf(
+            360f to 640f,
+            412f to 915f,
+            840f to 390f,
+            1024f to 1366f,
+        )
+        screens.forEach { (w, h) ->
+            val small = AssistantOverlayFraming.computeFloatingOverlay(w, h, AssistantAvatarSize.Compact, isAnime = true, isActive = true)
+            val medium = AssistantOverlayFraming.computeFloatingOverlay(w, h, AssistantAvatarSize.Medium, isAnime = true, isActive = true)
+            val large = AssistantOverlayFraming.computeFloatingOverlay(w, h, AssistantAvatarSize.Large, isAnime = true, isActive = true)
+
+            listOf(small, medium, large).forEach { frame ->
+                assertEquals(AssistantOverlayFraming.ANIME_PORTRAIT_ASPECT, frame.widthDp / frame.heightDp, 0.01f)
+                assertTrue("Horizontal safe margin violated on ${w}x$h", frame.widthDp + frame.safeMarginHorizontalDp * 2f <= w + 0.5f)
+                assertTrue("Vertical safe margin violated on ${w}x$h", frame.heightDp + frame.safeMarginTopDp + frame.safeMarginBottomDp <= h + 0.5f)
+            }
+            assertTrue("Compact must be <= Medium on ${w}x$h", small.heightDp <= medium.heightDp + 0.1f)
+            assertTrue("Medium must be <= Large on ${w}x$h", medium.heightDp <= large.heightDp + 0.1f)
+
+            val dock = AssistantOverlayFraming.computeAssistDock(w, h, AssistantAvatarSize.Medium, isAnime = true)
+            assertEquals(AssistantOverlayFraming.ANIME_PORTRAIT_ASPECT, dock.widthDp / dock.heightDp, 0.01f)
+
+            val orb = AssistantOverlayFraming.computeFloatingOverlay(w, h, AssistantAvatarSize.Large, isAnime = false, isActive = true)
+            assertEquals("Classic 4:4 Orb must stay square", 1f, orb.widthDp / orb.heightDp, 0.001f)
+        }
+        assertTrue(
+            "Default camera near plane must be >= 0.12f for close eye depth precision",
+            VrmCameraFraming.DEFAULT_NEAR >= 0.12f,
+        )
+    }
+
+    private fun buildSyntheticVrm0Glb(): ByteArray {
+        val boneNames = listOf(
+            "hips", "spine", "chest", "neck", "head", "leftEye",
+            "leftUpperArm", "leftLowerArm", "leftHand",
+            "rightUpperArm", "rightLowerArm", "rightHand",
+            "leftUpperLeg", "leftLowerLeg", "leftFoot",
+            "rightUpperLeg", "rightLowerLeg", "rightFoot",
+        )
+        val nodesJson = StringBuilder("[")
+        boneNames.forEachIndexed { idx, name ->
+            if (idx > 0) nodesJson.append(",")
+            val tr = when (name) {
+                "head" -> ",\"translation\":[0.0,1.45,0.0]"
+                "leftEye" -> ",\"translation\":[-0.03,1.48,-0.04]"
+                else -> ""
+            }
+            nodesJson.append("{\"name\":\"$name\"$tr}")
+        }
+        // Node 18: mesh face node with 2 morph targets ("にやり", "笑い")
+        nodesJson.append(",{\"name\":\"Face\",\"mesh\":0}")
+        // Node 19..20: front skirt chain (VRM 0.x faces -Z, so z = -0.15 is FRONT)
+        nodesJson.append(",{\"name\":\"Skirt_Front_01\",\"translation\":[0.0,0.92,-0.15],\"children\":[20]}")
+        nodesJson.append(",{\"name\":\"Skirt_Front_02\",\"translation\":[0.0,-0.12,0.0]}")
+        nodesJson.append("]")
+
+        val humanBonesJson = boneNames.mapIndexed { idx, name ->
+            "{\"bone\":\"$name\",\"node\":$idx}"
+        }.joinToString(",")
+
+        val json = """
+            {
+              "asset": { "version": "2.0" },
+              "nodes": $nodesJson,
+              "meshes": [
+                {
+                  "name": "FaceMesh",
+                  "primitives": [ { "attributes": { "POSITION": 0 }, "targets": [ {}, {} ] } ],
+                  "extras": { "targetNames": ["にやり", "笑い"] }
+                }
+              ],
+              "extensions": {
+                "VRM": {
+                  "meta": { "title": "SyntheticMinaTest" },
+                  "humanoid": { "humanBones": [ $humanBonesJson ] },
+                  "blendShapeMaster": {
+                    "blendShapeGroups": [
+                      {
+                        "name": "Joy",
+                        "presetName": "joy",
+                        "binds": [
+                          { "mesh": 0, "index": 0, "weight": 100.0 },
+                          { "mesh": 0, "index": 1, "weight": 100.0 }
+                        ]
+                      }
+                    ]
+                  },
+                  "secondaryAnimation": {
+                    "boneGroups": [
+                      {
+                        "comment": "Skirt_Front",
+                        "stiffiness": 0.65,
+                        "gravityPower": 0.1,
+                        "dragForce": 0.45,
+                        "hitRadius": 0.02,
+                        "bones": [ 19, 20 ]
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val rawJson = json.toByteArray(Charsets.UTF_8)
+        val paddedLen = (rawJson.size + 3) and 3.inv()
+        val totalLen = 12 + 8 + paddedLen
+        val buf = ByteBuffer.allocate(totalLen).order(ByteOrder.LITTLE_ENDIAN)
+        buf.putInt(0x46546C67) // glTF magic
+        buf.putInt(2)          // version 2
+        buf.putInt(totalLen)
+        buf.putInt(paddedLen)
+        buf.putInt(0x4E4F534A) // JSON chunk
+        buf.put(rawJson)
+        repeat(paddedLen - rawJson.size) { buf.put(0x20.toByte()) }
+        return buf.array()
+    }
+}

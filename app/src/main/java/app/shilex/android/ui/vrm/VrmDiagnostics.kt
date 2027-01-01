@@ -337,7 +337,7 @@ data class VrmCameraPose(
  */
 object VrmCameraFraming {
     const val DEFAULT_FOV_DEG = 28.0f
-    const val DEFAULT_NEAR = 0.05f
+    const val DEFAULT_NEAR = 0.12f
     const val DEFAULT_FAR = 50.0f
 
     fun computeAutoFrame(
@@ -364,13 +364,23 @@ object VrmCameraFraming {
         val fullHorizDist = (kotlin.math.max(w, d) * 0.5f) / (0.72f * tanHalfH)
         val baseFullDist = kotlin.math.max(fullVertDist, fullHorizDist).coerceIn(2.6f, 6.2f)
 
-        val portraitDist = (h * 0.5f * 0.42f / tanHalfV).coerceIn(1.15f, 2.6f)
+        // Portrait frames chest-to-hair comfortably with horizontal margin so arms/twintails never clip narrow viewports.
+        val portraitHalfSpanV = h * 0.28f
+        val portraitHalfSpanH = (w * 0.42f).coerceAtLeast(0.36f)
+        val portraitVertDist = portraitHalfSpanV / (0.84f * tanHalfV)
+        val portraitHorizDist = portraitHalfSpanH / (0.82f * tanHalfH)
+        val portraitDist = kotlin.math.max(portraitVertDist, portraitHorizDist).coerceIn(1.35f, 3.1f)
+
         val baseDist = if (effectiveFullBody) baseFullDist else portraitDist
         val zoom = (cameraOverride?.zoomMultiplier ?: 1.0f).coerceIn(0.45f, 2.6f)
-        val dist = (baseDist / zoom).coerceIn(0.45f, 14.0f)
+        val dist = (baseDist / zoom).coerceIn(0.50f, 14.0f)
 
-        val focusFraction = cameraOverride?.preset?.focusHeightFraction
-            ?: if (effectiveFullBody) 0.50f else 0.81f
+        val focusFraction = when {
+            cameraOverride?.preset != null && cameraOverride.preset != VrmCameraPreset.Portrait ->
+                cameraOverride.preset.focusHeightFraction
+            effectiveFullBody -> 0.50f
+            else -> 0.77f
+        }
         val targetY = bounds.min.y + h * focusFraction
         val target = Vec3(c.x, targetY, c.z)
 

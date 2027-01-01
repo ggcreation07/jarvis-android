@@ -12,6 +12,7 @@ import app.shilex.android.ui.ConversationMode
 import app.shilex.android.ui.StageMotionStyle
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
@@ -37,7 +38,7 @@ enum class VrmActionMode {
     Point,
     HandsOnWaist,
     ArmsCrossed,
-    /** Female-only playful cheek-framing touch; remapped to thoughtful chin/neutral pose on males. */
+    /** Female-only playful cheek-framing touch; remapped to thoughtful neutral pose on males. */
     CheekTouch,
     NodYes,
     ShakeNo,
@@ -133,19 +134,27 @@ enum class FingerPose {
 /**
  * Pure JVM facial expression, blink, gaze, and multilingual audio-driven lip-sync solver mapping
  * live [SpeechSignal] acoustics + [AnimeEmotion] + AI mood intent directly to [VrmExpression] weights.
+ *
+ * Eye visibility guarantees:
+ * - Natural blink clusters (occasional realistic double-blink) instead of constant eye closure.
+ * - Joy/Happy/Funny keep smile weights balanced so VRM eyelid morphs never vanish eyes continuously.
+ * - Unified gaze convention: `eyeYawDeg > 0` looks right, `eyePitchDeg > 0` looks UP, clamped safely
+ *   inside the eye opening so the iris never slips behind sclera or eyelids.
  */
 class VrmExpressionSolver {
-    private var blinkTimer = 2.6f
+    private var blinkTimer = 2.4f
     private var blinkElapsed = -1f
     private var blinkDuration = 0.14f
-    private var smoothedWeights = EnumMapHolder()
+    private var doubleBlinkPending = false
+    private var saccadeTimer = 1.6f
+    private var saccadeYawTarget = 0f
+    private var saccadePitchTarget = 0f
+    private var curGazeYaw = 0f
+    private var curGazePitch = 0f
+    private var blinkSeq = 0
+    private var smoothedWeights = FloatArray(VrmExpression.entries.size)
+    private var targets = FloatArray(VrmExpression.entries.size)
     private var clock = 0f
-
-    private class EnumMapHolder {
-        val map = FloatArray(VrmExpression.entries.size)
-        operator fun get(e: VrmExpression): Float = map[e.ordinal]
-        operator fun set(e: VrmExpression, v: Float) { map[e.ordinal] = v }
-    }
 
     data class Output(
         val weights: Map<VrmExpression, Float>,
@@ -154,6 +163,20 @@ class VrmExpressionSolver {
         val moodLabel: String,
         val visemeLabel: String,
     )
+
+    fun reset() {
+        blinkTimer = 2.4f
+        blinkElapsed = -1f
+        doubleBlinkPending = false
+        saccadeTimer = 1.6f
+        saccadeYawTarget = 0f
+        saccadePitchTarget = 0f
+        curGazeYaw = 0f
+        curGazePitch = 0f
+        smoothedWeights.fill(0f)
+        targets.fill(0f)
+        clock = 0f
+    }
 
     fun solve(
         dtSeconds: Float,
@@ -167,68 +190,68 @@ class VrmExpressionSolver {
     ): Output {
         val dt = dtSeconds.coerceIn(0.001f, 0.05f)
         clock = (clock + dt) % 1000f
+        targets.fill(0f)
 
-        val targets = FloatArray(VrmExpression.entries.size)
-
-        // 1. Detect explicit angry mood cue alongside existing 13 AnimeEmotion states without breaking enums.
+        // 1. Detect explicit angry mood cue alongside existing 13 AnimeEmotion states.
         val isAngry = detectAngryMood(signal, userMessage, reply, phase)
         val moodLabel = if (isAngry) "Angry" else emotion.label
 
         when {
             isAngry -> {
-                targets[VrmExpression.Angry.ordinal] = 0.90f
+                targets[VrmExpression.Angry.ordinal] = 0.86f
             }
             emotion == AnimeEmotion.Happy -> {
-                targets[VrmExpression.Happy.ordinal] = 0.72f
+                targets[VrmExpression.Happy.ordinal] = 0.56f
+                targets[VrmExpression.Relaxed.ordinal] = 0.14f
             }
             emotion == AnimeEmotion.Excited -> {
-                targets[VrmExpression.Happy.ordinal] = 0.92f
-                targets[VrmExpression.Surprised.ordinal] = 0.20f
+                targets[VrmExpression.Happy.ordinal] = 0.64f
+                targets[VrmExpression.Surprised.ordinal] = 0.18f
             }
             emotion == AnimeEmotion.Funny -> {
-                targets[VrmExpression.Happy.ordinal] = 0.95f
-                targets[VrmExpression.Relaxed.ordinal] = 0.28f
+                targets[VrmExpression.Happy.ordinal] = 0.62f
+                targets[VrmExpression.Relaxed.ordinal] = 0.22f
             }
             emotion == AnimeEmotion.Playful -> {
-                targets[VrmExpression.Happy.ordinal] = 0.56f
-                targets[VrmExpression.Relaxed.ordinal] = 0.34f
+                targets[VrmExpression.Happy.ordinal] = 0.44f
+                targets[VrmExpression.Relaxed.ordinal] = 0.24f
             }
             emotion == AnimeEmotion.Sad -> {
-                targets[VrmExpression.Sad.ordinal] = 0.78f
+                targets[VrmExpression.Sad.ordinal] = 0.72f
             }
             emotion == AnimeEmotion.Crying -> {
-                targets[VrmExpression.Sad.ordinal] = 1.0f
+                targets[VrmExpression.Sad.ordinal] = 0.92f
             }
             emotion == AnimeEmotion.Surprised -> {
-                targets[VrmExpression.Surprised.ordinal] = 0.92f
+                targets[VrmExpression.Surprised.ordinal] = 0.88f
             }
             emotion == AnimeEmotion.Confusion -> {
-                targets[VrmExpression.Surprised.ordinal] = 0.30f
-                targets[VrmExpression.Sad.ordinal] = 0.22f
+                targets[VrmExpression.Surprised.ordinal] = 0.26f
+                targets[VrmExpression.Sad.ordinal] = 0.20f
             }
             emotion == AnimeEmotion.Curiosity -> {
-                targets[VrmExpression.Surprised.ordinal] = 0.28f
-                targets[VrmExpression.Happy.ordinal] = 0.22f
+                targets[VrmExpression.Surprised.ordinal] = 0.24f
+                targets[VrmExpression.Happy.ordinal] = 0.20f
             }
             emotion == AnimeEmotion.Thinking -> {
-                targets[VrmExpression.Neutral.ordinal] = 0.65f
-                targets[VrmExpression.Relaxed.ordinal] = 0.18f
+                targets[VrmExpression.Neutral.ordinal] = 0.68f
+                targets[VrmExpression.Relaxed.ordinal] = 0.16f
             }
             emotion == AnimeEmotion.Serious -> {
-                targets[VrmExpression.Neutral.ordinal] = 0.85f
-                targets[VrmExpression.Angry.ordinal] = 0.16f
+                targets[VrmExpression.Neutral.ordinal] = 0.82f
+                targets[VrmExpression.Angry.ordinal] = 0.14f
             }
             emotion == AnimeEmotion.Listening -> {
-                targets[VrmExpression.Relaxed.ordinal] = 0.28f
-                targets[VrmExpression.Happy.ordinal] = 0.15f
+                targets[VrmExpression.Relaxed.ordinal] = 0.22f
+                targets[VrmExpression.Happy.ordinal] = 0.14f
             }
             else -> {
-                targets[VrmExpression.Neutral.ordinal] = 0.80f
-                targets[VrmExpression.Relaxed.ordinal] = 0.16f
+                targets[VrmExpression.Neutral.ordinal] = 0.82f
+                targets[VrmExpression.Relaxed.ordinal] = 0.12f
             }
         }
 
-        // 2. Real-time audio-driven lip-sync visemes (`aa`, `ih`, `ou`, `ee`, `oh`) for Hindi/Marathi/Hinglish/English.
+        // 2. Real-time audio-driven lip-sync visemes (`aa`, `ih`, `ou`, `ee`, `oh`).
         var activeVisemeLabel = "REST"
         if (phase == Phase.Speaking) {
             val env = if (signal.hasLiveAudio) {
@@ -256,7 +279,6 @@ class VrmExpressionSolver {
                 if (viseme != null) {
                     targets[viseme.ordinal] = articulation
                     activeVisemeLabel = viseme.presetName.uppercase()
-                    // Gentle vowel co-articulation blend makes mouth transitions feel human instead of robotic.
                     if (viseme == VrmExpression.Aa) {
                         targets[VrmExpression.Oh.ordinal] = articulation * 0.14f
                     } else if (viseme == VrmExpression.Ee) {
@@ -270,13 +292,28 @@ class VrmExpressionSolver {
             }
         }
 
-        // 3. Natural blinking + playful winks (never blink continuously while crying tightly or wide surprised).
+        // 3. Organic blink rhythm with occasional double-blink clusters (never chronically shut).
         blinkTimer -= dt
         if (blinkElapsed < 0f && blinkTimer <= 0f) {
             blinkElapsed = 0f
-            blinkDuration = if (emotion == AnimeEmotion.Listening || emotion == AnimeEmotion.Sad) 0.18f else (0.12f + (sin(clock * 3.7f) * 0.5f + 0.5f) * 0.05f)
-            val baseInterval = if (emotion == AnimeEmotion.Surprised) 4.4f else (2.4f + (1f - personality.energyLevel) * 1.1f)
-            blinkTimer = baseInterval + (sin(clock * 1.91f) * 0.5f + 0.5f) * 2.1f
+            blinkSeq++
+            val fastCluster = doubleBlinkPending
+            doubleBlinkPending = !fastCluster && (blinkSeq % 5 == 0)
+            blinkDuration = when {
+                fastCluster -> 0.11f
+                emotion == AnimeEmotion.Listening || emotion == AnimeEmotion.Sad -> 0.17f
+                else -> 0.12f + (sin(clock * 3.7f) * 0.5f + 0.5f) * 0.04f
+            }
+            val baseInterval = when {
+                doubleBlinkPending -> 0.19f
+                emotion == AnimeEmotion.Surprised -> 4.6f
+                else -> 2.7f + (1f - personality.energyLevel) * 1.1f
+            }
+            blinkTimer = if (doubleBlinkPending) {
+                baseInterval
+            } else {
+                baseInterval + (sin(clock * 1.91f) * 0.5f + 0.5f) * 2.2f
+            }
         }
         var blinkW = 0f
         if (blinkElapsed >= 0f) {
@@ -285,49 +322,82 @@ class VrmExpressionSolver {
             if (u >= 1f) {
                 blinkElapsed = -1f
             } else {
+                // Smooth quick-close, softer-open curve.
                 blinkW = sin(u * PI.toFloat()).coerceIn(0f, 1f)
             }
         }
-        if (emotion == AnimeEmotion.Playful && sin(clock * 1.3f) > 0.72f) {
-            targets[VrmExpression.BlinkRight.ordinal] = max(targets[VrmExpression.BlinkRight.ordinal], 0.88f)
+
+        // Brief playful wink window only at peak oscillation; Funny stays bright & open (no 0.35 floor!).
+        if (emotion == AnimeEmotion.Playful && sin(clock * 0.85f) > 0.90f && blinkW < 0.15f) {
+            targets[VrmExpression.BlinkRight.ordinal] = 0.78f
             targets[VrmExpression.Blink.ordinal] = 0f
-        } else if (emotion == AnimeEmotion.Funny) {
-            targets[VrmExpression.Blink.ordinal] = max(blinkW, 0.35f)
         } else {
             targets[VrmExpression.Blink.ordinal] = blinkW
         }
 
-        // 4. Eye contact & subtle natural gaze drift (thinking glances up-right, listening locks onto user).
-        val (eyeYaw, eyePitch) = when {
-            phase == Phase.Listening -> (sin(clock * 0.85f) * 2.2f) to (sin(clock * 0.65f) * 1.2f)
-            emotion == AnimeEmotion.Thinking -> (9.5f + sin(clock * 0.7f) * 2.5f) to (6.5f + cos(clock * 0.5f) * 1.5f)
-            emotion == AnimeEmotion.Curiosity -> (sin(clock * 1.1f) * 5.0f) to 2.5f
-            emotion == AnimeEmotion.Sad || emotion == AnimeEmotion.Crying -> (sin(clock * 0.6f) * 3.0f) to -7.5f
-            else -> (sin(clock * 0.78f) * 3.2f) to (sin(clock * 0.52f) * 1.8f)
+        // 4. Organic saccade eye-tracking clamped safely inside Mina's eye socket (`±7.5°` yaw, `±4.5°` pitch).
+        saccadeTimer -= dt
+        if (saccadeTimer <= 0f) {
+            val h1 = sin(clock * 3.17f + personality.energyLevel * 5.3f)
+            val h2 = cos(clock * 2.41f + 1.7f)
+            when {
+                emotion == AnimeEmotion.Thinking -> {
+                    saccadeYawTarget = 4.6f + h1 * 2.4f
+                    saccadePitchTarget = 3.2f + h2 * 1.3f
+                    saccadeTimer = 1.4f + abs(h1) * 1.2f
+                }
+                phase == Phase.Listening -> {
+                    saccadeYawTarget = h1 * 1.8f
+                    saccadePitchTarget = h2 * 1.0f
+                    saccadeTimer = 1.6f + abs(h2) * 1.4f
+                }
+                emotion == AnimeEmotion.Curiosity -> {
+                    saccadeYawTarget = h1 * 4.2f
+                    saccadePitchTarget = 1.6f + h2 * 1.2f
+                    saccadeTimer = 1.1f + abs(h2) * 1.0f
+                }
+                emotion == AnimeEmotion.Sad || emotion == AnimeEmotion.Crying -> {
+                    saccadeYawTarget = h1 * 2.4f
+                    saccadePitchTarget = -3.8f + h2 * 0.7f
+                    saccadeTimer = 2.0f + abs(h1) * 1.4f
+                }
+                else -> {
+                    saccadeYawTarget = h1 * 3.0f
+                    saccadePitchTarget = h2 * 1.6f
+                    saccadeTimer = 1.8f + abs(h2) * 1.8f
+                }
+            }
         }
-        if (eyeYaw > 1.5f) targets[VrmExpression.LookRight.ordinal] = (eyeYaw / 14f).coerceIn(0f, 1f)
-        if (eyeYaw < -1.5f) targets[VrmExpression.LookLeft.ordinal] = (-eyeYaw / 14f).coerceIn(0f, 1f)
-        if (eyePitch > 1.0f) targets[VrmExpression.LookUp.ordinal] = (eyePitch / 12f).coerceIn(0f, 1f)
-        if (eyePitch < -1.0f) targets[VrmExpression.LookDown.ordinal] = (-eyePitch / 12f).coerceIn(0f, 1f)
+        val kGaze = 1f - exp(-7.5f * dt)
+        curGazeYaw = (curGazeYaw + (saccadeYawTarget - curGazeYaw) * kGaze).coerceIn(-MAX_AUTO_GAZE_YAW, MAX_AUTO_GAZE_YAW)
+        curGazePitch = (curGazePitch + (saccadePitchTarget - curGazePitch) * kGaze).coerceIn(-MAX_AUTO_GAZE_PITCH, MAX_AUTO_GAZE_PITCH)
+
+        // Subtle matching gaze morphs (sign-consistent: +pitch = LookUp, +yaw = LookRight).
+        if (curGazeYaw > 0.8f) targets[VrmExpression.LookRight.ordinal] = (curGazeYaw / 14f).coerceIn(0f, 0.55f)
+        if (curGazeYaw < -0.8f) targets[VrmExpression.LookLeft.ordinal] = (-curGazeYaw / 14f).coerceIn(0f, 0.55f)
+        if (curGazePitch > 0.6f) targets[VrmExpression.LookUp.ordinal] = (curGazePitch / 12f).coerceIn(0f, 0.45f)
+        if (curGazePitch < -0.6f) targets[VrmExpression.LookDown.ordinal] = (-curGazePitch / 12f).coerceIn(0f, 0.45f)
 
         // Smooth blendshape transitions (snappier on lip visemes & blinks, silkier on emotions).
         val resultMap = LinkedHashMap<VrmExpression, Float>(VrmExpression.entries.size)
-        VrmExpression.entries.forEach { expr ->
+        val entries = VrmExpression.entries
+        for (i in entries.indices) {
+            val expr = entries[i]
             val speed = when (expr) {
                 VrmExpression.Aa, VrmExpression.Ih, VrmExpression.Ou, VrmExpression.Ee, VrmExpression.Oh -> 26f
-                VrmExpression.Blink, VrmExpression.BlinkLeft, VrmExpression.BlinkRight -> 32f
-                else -> 8.5f
+                VrmExpression.Blink, VrmExpression.BlinkLeft, VrmExpression.BlinkRight -> 30f
+                else -> 8.0f
             }
             val k = 1f - exp(-speed * dt)
-            val next = (smoothedWeights[expr] + (targets[expr.ordinal] - smoothedWeights[expr]) * k).coerceIn(0f, 1f)
-            smoothedWeights[expr] = next
+            val next = (smoothedWeights[i] + (targets[i] - smoothedWeights[i]) * k).coerceIn(0f, 1f)
+            smoothedWeights[i] = next
             resultMap[expr] = next
         }
 
         return Output(
             weights = resultMap,
-            eyeYawDeg = eyeYaw,
-            eyePitchDeg = eyePitch,
+            eyeYawDeg = curGazeYaw,
+            eyePitchDeg = curGazePitch,
             moodLabel = moodLabel,
             visemeLabel = activeVisemeLabel,
         )
@@ -345,16 +415,22 @@ class VrmExpressionSolver {
         if (text.isBlank()) return false
         return listOf("angry", "furious", "gussa", "naraz", "annoyed", "rag", "रागावले", "गुस्सा").any { it in text }
     }
+
+    companion object {
+        const val MAX_AUTO_GAZE_YAW = 7.5f
+        const val MAX_AUTO_GAZE_PITCH = 4.5f
+    }
 }
 
 /**
- * Full 53-bone real 3D humanoid motion controller driven by:
+ * Authoritative 55-bone dynamic procedural humanoid animation controller driving:
  * - [AnimeDecisionEngine] (AI intent, conversation history, anti-repetition, personality weighting)
- * - Analytic 2-bone Inverse Kinematics ([solveTwoBoneIk]) on BOTH arms AND BOTH legs (zero stretching!)
+ * - Smooth action cross-fading & continuous locomotion gait phases (zero harsh pose snaps)
+ * - Multi-harmonic organic breathing, figure-8 weight shifting, clavicle lift, soft knee flex
+ * - Analytic 2-bone Inverse Kinematics ([solveTwoBoneIk]) on BOTH arms AND BOTH legs
  * - Individual articulation of all 30 finger phalanx bones (`Thumb`, `Index`, `Middle`, `Ring`, `Little`)
- * - Natural human-like actions: Walk, Run, Catwalk (female only), Jump (3-phase), Sit, Stand, TurnAround (180°-360°),
- *   Wave, Point, HandsOnWaist, ArmsCrossed, CheekTouch (female only), HipHop, Groove, NodYes, ShakeNo, Bow
- * - Smooth quaternion `slerp` blending & [VrmSpringPhysics] secondary motion for hair/cloth.
+ * - Low-pass filtered pelvis velocity/acceleration + thigh angles fed into garment-aware [VrmSpringPhysics]
+ * - Coherent eye gaze direction matching morph target sign and preventing double-displacement clipping.
  */
 class VrmMotionController internal constructor(
     private val decisionEngine: AnimeDecisionEngine = AnimeDecisionEngine(),
@@ -363,6 +439,8 @@ class VrmMotionController internal constructor(
 ) {
     private var clock = 0f
     private var actionClock = 0f
+    private var gaitClock = 0f
+    private var transitionBlend = 1f
     private var decisionTimer = 0f
     private var decisionStep = 0
     private var lastTurnSerial = -1
@@ -370,12 +448,16 @@ class VrmMotionController internal constructor(
     private var lastUserKey = ""
     private var lastReplyKey = ""
 
-    private var smoothedRotations = HashMap<VrmBone, Quat>()
+    private val targets = HashMap<VrmBone, Quat>(VrmBone.entries.size + 4)
+    private val smoothedRotations = HashMap<VrmBone, Quat>(VrmBone.entries.size + 4)
     private var smoothedHips = Vec3.ZERO
     private var smoothedRootYaw = 0f
     private var prevHips = Vec3.ZERO
-    private var prevVelocity = Vec3.ZERO
+    private var filteredVelocity = Vec3.ZERO
+    private var prevFilteredVelocity = Vec3.ZERO
+    private var filteredAccel = Vec3.ZERO
     private var prevRootYaw = 0f
+    private var filteredTurnVel = 0f
     private var currentAction = VrmActionMode.Idle
     private var currentDecision: app.shilex.android.ui.AnimationDecision? = null
     private var lastImpulseSerial = 0
@@ -384,13 +466,20 @@ class VrmMotionController internal constructor(
     fun reset() {
         clock = 0f
         actionClock = 0f
+        gaitClock = 0f
+        transitionBlend = 1f
         decisionTimer = 0f
         smoothedRotations.clear()
+        targets.clear()
         smoothedHips = Vec3.ZERO
         smoothedRootYaw = 0f
         prevHips = Vec3.ZERO
-        prevVelocity = Vec3.ZERO
+        filteredVelocity = Vec3.ZERO
+        prevFilteredVelocity = Vec3.ZERO
+        filteredAccel = Vec3.ZERO
         prevRootYaw = 0f
+        filteredTurnVel = 0f
+        expressionSolver.reset()
         springPhysics.reset()
         currentAction = VrmActionMode.Idle
         currentDecision = null
@@ -417,7 +506,7 @@ class VrmMotionController internal constructor(
         val isFemale = spec.category == AssistantCategory.Female
         val personality = AnimePersonalityProfile.forSpec(spec)
 
-        // 1. Re-run dynamic AI/context decision engine cleanly when turn/intent/phrase advances.
+        // 1. Dynamic context & AI intent decision engine.
         val userKey = userMessage.trim().lowercase()
         val replyKey = reply.trim().lowercase()
         val aiSerial = signal.avatarAiIntent?.serial ?: -1
@@ -459,7 +548,7 @@ class VrmMotionController internal constructor(
         }
         val dec = currentDecision!!
 
-        // 2. Resolve active real 3D action mode with strict gender gating.
+        // 2. Single authoritative action resolution (strict gender gating).
         val cueAction = VrmActionMode.detectActionCue(
             text = (if (phase == Phase.Speaking) reply else userMessage).ifBlank { userMessage },
             category = spec.category,
@@ -487,13 +576,25 @@ class VrmMotionController internal constructor(
             spec.category,
         )
         if (nextAction != currentAction) {
+            val bothLocomotion = isLocomotion(currentAction) && isLocomotion(nextAction)
             currentAction = nextAction
-            actionClock = 0f
+            transitionBlend = 0f
+            if (!bothLocomotion) {
+                actionClock = 0f
+            }
         } else {
             actionClock += dt
         }
+        transitionBlend = (transitionBlend + dt / ACTION_TRANSITION_SECONDS).coerceIn(0f, 1f)
+        val gaitSpeed = when (currentAction) {
+            VrmActionMode.Run -> 7.6f
+            VrmActionMode.Catwalk -> 3.4f
+            VrmActionMode.Walk -> 4.2f
+            else -> 2.1f
+        }
+        gaitClock = (gaitClock + dt * gaitSpeed) % (200f * PI.toFloat())
 
-        // 3. Facial blendshapes, blink, eye gaze, and Hindi/Marathi/Hinglish/English lip-sync.
+        // 3. Facial blendshapes, organic blinks, saccade gaze & multilingual lip-sync.
         val exprOut = expressionSolver.solve(
             dtSeconds = dt,
             phase = phase,
@@ -509,6 +610,7 @@ class VrmMotionController internal constructor(
         var effectiveEyePitch = exprOut.eyePitchDeg
         var effectiveMoodLabel = exprOut.moodLabel
         var effectiveVisemeLabel = exprOut.visemeLabel
+        var hasCustomGazeOverride = false
 
         if (devOverride != null) {
             devOverride.forcedExpression?.let { forced ->
@@ -526,8 +628,9 @@ class VrmMotionController internal constructor(
             if (devOverride.forceBlinkLeft) finalExprWeights[VrmExpression.BlinkLeft] = 1f
             if (devOverride.forceBlinkRight) finalExprWeights[VrmExpression.BlinkRight] = 1f
             if (devOverride.gazeYawDeg != 0f || devOverride.gazePitchDeg != 0f) {
-                effectiveEyeYaw = devOverride.gazeYawDeg
-                effectiveEyePitch = devOverride.gazePitchDeg
+                hasCustomGazeOverride = true
+                effectiveEyeYaw = devOverride.gazeYawDeg.coerceIn(-16f, 16f)
+                effectiveEyePitch = devOverride.gazePitchDeg.coerceIn(-12f, 12f)
                 finalExprWeights[VrmExpression.LookRight] = if (effectiveEyeYaw > 1f) (effectiveEyeYaw / 14f).coerceIn(0f, 1f) else 0f
                 finalExprWeights[VrmExpression.LookLeft] = if (effectiveEyeYaw < -1f) (-effectiveEyeYaw / 14f).coerceIn(0f, 1f) else 0f
                 finalExprWeights[VrmExpression.LookUp] = if (effectiveEyePitch > 1f) (effectiveEyePitch / 12f).coerceIn(0f, 1f) else 0f
@@ -541,14 +644,35 @@ class VrmMotionController internal constructor(
             }
         }
 
-        // 4. Build target 53-bone local delta rotations using IK + layered human kinematics.
-        val targets = HashMap<VrmBone, Quat>(VrmBone.entries.size)
+        // 4. Multi-harmonic organic breathing, voice reactivity & weight shift.
+        targets.clear()
+        val voiceAmp = when (phase) {
+            Phase.Speaking -> if (signal.hasLiveAudio) {
+                if (signal.speakingPaused) 0.08f else signal.speakingEnvelope.coerceIn(0f, 1f)
+            } else {
+                fallbackLevel.coerceIn(0f, 1f)
+            }
+            Phase.Listening -> (signal.listeningEnvelope.coerceIn(0f, 1f) * 0.55f + 0.12f)
+            else -> 0f
+        }
+        val speechPulse = if (phase == Phase.Speaking && !signal.speakingPaused) {
+            sin(clock * 7.8f * signal.speakingRate.coerceIn(0.7f, 1.6f)) * voiceAmp
+        } else {
+            0f
+        }
+
+        val breath = sin(clock * (1.58f + dec.bounceEnergy * 0.32f + voiceAmp * 0.25f)) * 0.72f +
+            sin(clock * 0.67f + 0.9f) * 0.28f
+        val weightShift = sin(clock * 0.54f) * 0.72f + sin(clock * 0.29f + 1.4f) * 0.28f
+        val fig8Depth = sin(clock * 1.08f + 0.6f) * 0.008f
+        val bounce = abs(sin(clock * 3.6f)) * (dec.bounceEnergy + voiceAmp * 0.14f)
+
         var targetHips = Vec3.ZERO
         var targetRootYaw = dec.bodyTurnYaw * (if (isFemale) 14f else 9f)
         var leftHandTarget: Vec3? = null
         var rightHandTarget: Vec3? = null
-        var leftElbowPole = Vec3(-0.34f, 1.05f, -0.22f)
-        var rightElbowPole = Vec3(0.34f, 1.05f, -0.22f)
+        var leftElbowPole = Vec3(-0.35f, 1.04f, -0.22f)
+        var rightElbowPole = Vec3(0.35f, 1.04f, -0.22f)
         var leftFingerPose = FingerPose.Relaxed
         var rightFingerPose = FingerPose.Relaxed
         var leftFootTarget: Vec3? = null
@@ -556,29 +680,38 @@ class VrmMotionController internal constructor(
         var leftKneePole = Vec3(-0.14f, 0.50f, 0.45f)
         var rightKneePole = Vec3(0.14f, 0.50f, 0.45f)
 
-        val breath = sin(clock * (1.85f + dec.bounceEnergy * 0.4f))
-        val sway = sin(clock * 0.92f)
-        val bounce = abs(sin(clock * 3.8f)) * dec.bounceEnergy
-        var spinePitch = 2.0f + breath * 1.4f + dec.bodyLeanY * 8.0f
-        var spineRoll = dec.bodyLeanX * 6.5f + sway * (if (isFemale) 2.6f else 1.3f)
-        var spineYaw = dec.bodyTurnYaw * 6.0f
-        var headPitch = (if (phase == Phase.Listening) -2.5f else 0f) + exprOut.eyePitchDeg * 0.28f + breath * 1.2f
-        var headYaw = exprOut.eyeYawDeg * 0.35f + sin(clock * 0.65f) * 3.0f
-        var headRoll = dec.bodyLeanX * -5.0f + (if (emotion == AnimeEmotion.Curiosity || phase == Phase.Listening) (if (isFemale) 7.5f else 4.2f) else sway * 1.8f)
+        var spinePitch = 1.6f + breath * (1.3f + voiceAmp * 0.6f) + dec.bodyLeanY * 7.5f + speechPulse * 1.4f
+        var spineRoll = dec.bodyLeanX * 5.8f + weightShift * (if (isFemale) -2.4f else -1.2f)
+        var spineYaw = dec.bodyTurnYaw * 5.5f + sin(clock * 0.43f + 0.7f) * 1.8f
+        var headPitch = (if (phase == Phase.Listening) -2.4f else 0f) + exprOut.eyePitchDeg * 0.24f +
+            breath * -0.9f + speechPulse * 2.2f
+        var headYaw = exprOut.eyeYawDeg * 0.36f + sin(clock * 0.48f + 0.4f) * 2.6f + sin(clock * 0.23f) * 1.4f
+        var headRoll = dec.bodyLeanX * -4.2f +
+            (if (emotion == AnimeEmotion.Curiosity || phase == Phase.Listening) (if (isFemale) 6.5f else 3.6f) else weightShift * 1.6f)
 
-        val shoulderLPop = dec.shoulderPopL * 6.5f
-        val shoulderRPop = dec.shoulderPopR * 6.5f
+        val clavicleBreath = breath * 1.8f
+        val shoulderLPop = dec.shoulderPopL * 5.8f + clavicleBreath
+        val shoulderRPop = dec.shoulderPopR * 5.8f + clavicleBreath
         var waistY = 0f
 
         when (currentAction) {
             VrmActionMode.Idle, VrmActionMode.Stand -> {
-                waistY = breath * 0.008f
-                targetHips = Vec3(sway * (if (isFemale) 0.016f else 0.006f), waistY, 0f)
-                // Relaxed natural arms hanging near hips with slight outward clearance (zero torso clipping).
-                leftHandTarget = Vec3(-0.24f, 0.88f + breath * 0.015f, 0.06f)
-                rightHandTarget = Vec3(0.24f, 0.88f + breath * 0.015f, 0.06f)
-                if (dec.armGestureL == ArmGesture.OpenExpress) leftHandTarget = Vec3(-0.36f, 1.12f, 0.22f)
-                if (dec.armGestureR == ArmGesture.OpenExpress) rightHandTarget = Vec3(0.36f, 1.12f, 0.22f)
+                val shiftAmpX = if (isFemale) 0.022f else 0.009f
+                val hipX = weightShift * shiftAmpX
+                waistY = breath * 0.007f - abs(weightShift) * 0.005f
+                targetHips = Vec3(hipX, waistY, fig8Depth)
+                spineRoll += weightShift * (if (isFemale) -2.2f else -1.0f)
+
+                val armSwayZ = sin(clock * 0.54f + 0.5f) * 0.018f
+                val speakLift = voiceAmp * 0.06f
+                leftHandTarget = Vec3(-0.25f - abs(hipX) * 0.25f, 0.89f + breath * 0.014f + speakLift * 0.4f, 0.06f + armSwayZ)
+                rightHandTarget = Vec3(0.25f + abs(hipX) * 0.25f, 0.89f + breath * 0.014f + speakLift, 0.07f - armSwayZ + speakLift * 0.5f)
+                if (dec.armGestureL == ArmGesture.OpenExpress) {
+                    leftHandTarget = Vec3(-0.36f, 1.12f + speechPulse * 0.03f, 0.22f)
+                }
+                if (dec.armGestureR == ArmGesture.OpenExpress) {
+                    rightHandTarget = Vec3(0.36f, 1.12f + speechPulse * 0.03f, 0.22f)
+                }
                 if (dec.armGestureL == ArmGesture.HandOnChest) {
                     leftHandTarget = Vec3(-0.08f, 1.22f, 0.22f)
                     leftFingerPose = FingerPose.OpenSpread
@@ -587,83 +720,88 @@ class VrmMotionController internal constructor(
                     rightHandTarget = Vec3(0.08f, 1.22f, 0.22f)
                     rightFingerPose = FingerPose.OpenSpread
                 }
+                // Subtle knee bend on unloaded leg so idle never looks rigidly locked.
+                val stanceShift = if (isFemale) 0.012f else 0.004f
+                leftFootTarget = Vec3(-0.105f, 0.04f, -weightShift * stanceShift)
+                rightFootTarget = Vec3(0.105f, 0.04f, weightShift * stanceShift)
             }
             VrmActionMode.Poise -> {
-                waistY = breath * 0.006f
-                targetHips = Vec3(if (isFemale) 0.024f else 0.008f, waistY, 0.01f)
-                spineRoll += if (isFemale) -3.5f else -1.5f
-                headPitch -= 2.2f
-                headRoll += if (isFemale) 6.5f else 3.2f
-                rightHandTarget = if (phase == Phase.Listening) Vec3(0.11f, 1.38f, 0.20f) else Vec3(0.26f, 0.90f, 0.08f)
+                waistY = breath * 0.006f - 0.006f
+                targetHips = Vec3((if (isFemale) 0.024f else 0.008f) + weightShift * 0.008f, waistY, 0.01f)
+                spineRoll += if (isFemale) -3.2f else -1.4f
+                headPitch -= 2.0f
+                headRoll += if (isFemale) 5.8f else 2.8f
+                rightHandTarget = if (phase == Phase.Listening) {
+                    Vec3(0.12f, 1.36f + breath * 0.008f, 0.21f)
+                } else {
+                    Vec3(0.26f, 0.91f + voiceAmp * 0.04f, 0.08f)
+                }
                 rightFingerPose = if (phase == Phase.Listening) FingerPose.CheekCurl else FingerPose.Relaxed
                 leftHandTarget = Vec3(-0.25f, 0.90f, 0.08f)
             }
             VrmActionMode.Walk, VrmActionMode.Catwalk -> {
                 val isCatwalk = currentAction == VrmActionMode.Catwalk && isFemale
-                val freq = if (isCatwalk) 3.4f else 4.2f
-                val w = actionClock * freq
+                val w = gaitClock
                 val stepSin = sin(w)
                 val stepCos = cos(w)
-                val strideZ = if (isCatwalk) 0.24f else 0.22f
-                val liftH = if (isCatwalk) 0.085f else 0.075f
-                val hipSwayX = sin(w) * (if (isCatwalk) 0.048f else 0.020f)
-                waistY = abs(stepCos) * 0.028f - 0.015f
+                val strideZ = if (isCatwalk) 0.24f else 0.21f
+                val liftH = if (isCatwalk) 0.082f else 0.072f
+                val hipSwayX = sin(w) * (if (isCatwalk) 0.044f else 0.018f)
+                waistY = abs(stepCos) * 0.024f - 0.014f
                 targetHips = Vec3(hipSwayX, waistY, 0f)
-                targetRootYaw += sin(w) * (if (isCatwalk) 11f else 5.5f)
-                spineYaw = -sin(w) * (if (isCatwalk) 14f else 9f)
-                spineRoll = sin(w) * (if (isCatwalk) -6.5f else -2.5f)
-                spinePitch = 4.0f
-                val trackX = if (isCatwalk) 0.045f else 0.095f
+                targetRootYaw += sin(w) * (if (isCatwalk) 10f else 5.0f)
+                spineYaw = -sin(w) * (if (isCatwalk) 13f else 8.5f)
+                spineRoll = sin(w) * (if (isCatwalk) -5.8f else -2.2f)
+                spinePitch = 3.5f + breath * 0.8f
+                val trackX = if (isCatwalk) 0.048f else 0.098f
                 leftFootTarget = Vec3(-trackX, 0.04f + max(0f, stepSin) * liftH, stepSin * strideZ)
                 rightFootTarget = Vec3(trackX, 0.04f + max(0f, -stepSin) * liftH, -stepSin * strideZ)
-                // Counter-swinging arms for natural human gait.
-                leftHandTarget = Vec3(-0.24f, 0.96f + max(0f, -stepSin) * 0.08f, -stepSin * 0.22f + 0.06f)
-                rightHandTarget = Vec3(0.24f, 0.96f + max(0f, stepSin) * 0.08f, stepSin * 0.22f + 0.06f)
+                leftHandTarget = Vec3(-0.25f, 0.96f + max(0f, -stepSin) * 0.07f, -stepSin * 0.20f + 0.06f)
+                rightHandTarget = Vec3(0.25f, 0.96f + max(0f, stepSin) * 0.07f, stepSin * 0.20f + 0.06f)
                 leftFingerPose = FingerPose.Relaxed
                 rightFingerPose = FingerPose.Relaxed
             }
             VrmActionMode.Run -> {
-                val r = actionClock * 7.6f
+                val r = gaitClock
                 val s = sin(r)
                 val c = cos(r)
-                waistY = abs(c) * 0.058f - 0.032f
-                targetHips = Vec3(s * 0.018f, waistY, 0.02f)
-                spinePitch = 14f
-                spineYaw = -s * 16f
-                headPitch = -8f
-                leftFootTarget = Vec3(-0.095f, 0.05f + max(0f, s) * 0.19f, s * 0.34f)
-                rightFootTarget = Vec3(0.095f, 0.05f + max(0f, -s) * 0.19f, -s * 0.34f)
-                leftHandTarget = Vec3(-0.22f, 1.16f + max(0f, -s) * 0.12f, -s * 0.28f + 0.22f)
-                rightHandTarget = Vec3(0.22f, 1.16f + max(0f, s) * 0.12f, s * 0.28f + 0.22f)
+                waistY = abs(c) * 0.052f - 0.028f
+                targetHips = Vec3(s * 0.016f, waistY, 0.02f)
+                spinePitch = 13f + breath * 1.1f
+                spineYaw = -s * 15f
+                headPitch = -7f
+                leftFootTarget = Vec3(-0.098f, 0.05f + max(0f, s) * 0.17f, s * 0.32f)
+                rightFootTarget = Vec3(0.098f, 0.05f + max(0f, -s) * 0.17f, -s * 0.32f)
+                leftHandTarget = Vec3(-0.23f, 1.16f + max(0f, -s) * 0.11f, -s * 0.26f + 0.21f)
+                rightHandTarget = Vec3(0.23f, 1.16f + max(0f, s) * 0.11f, s * 0.26f + 0.21f)
                 leftFingerPose = FingerPose.GentleFist
                 rightFingerPose = FingerPose.GentleFist
             }
             VrmActionMode.Jump -> {
-                // Smooth repeating 1.25s 3-phase jump arc: crouch anticipation -> airborne tuck -> cushioned land.
                 val cycle = actionClock % 1.25f
                 val (hipsY, kneeBend, armLift, pitch) = when {
                     cycle < 0.25f -> {
                         val u = cycle / 0.25f
                         val c = sin(u * PI.toFloat() * 0.5f)
-                        JumpFrame(-0.18f * c, 0.16f * c, -0.10f * c, 12f * c)
+                        JumpFrame(-0.17f * c, 0.15f * c, -0.09f * c, 11f * c)
                     }
                     cycle < 0.85f -> {
                         val u = (cycle - 0.25f) / 0.60f
                         val arc = sin(u * PI.toFloat())
-                        JumpFrame(arc * 0.36f, 0.10f * arc, 0.56f * arc, -6f * arc)
+                        JumpFrame(arc * 0.34f, 0.09f * arc, 0.54f * arc, -5f * arc)
                     }
                     else -> {
                         val u = (cycle - 0.85f) / 0.40f
                         val land = sin(u * PI.toFloat())
-                        JumpFrame(-0.15f * land, 0.13f * land, 0.08f * land, 9f * land)
+                        JumpFrame(-0.14f * land, 0.12f * land, 0.08f * land, 8f * land)
                     }
                 }
                 waistY = hipsY
                 targetHips = Vec3(0f, hipsY, 0f)
                 spinePitch = pitch
-                val airFootLift = max(0f, hipsY * 0.85f) + kneeBend * 0.4f
-                leftFootTarget = Vec3(-0.11f, 0.04f + airFootLift, -0.06f * kneeBend)
-                rightFootTarget = Vec3(0.11f, 0.04f + airFootLift, -0.06f * kneeBend)
+                val airFootLift = max(0f, hipsY * 0.85f) + kneeBend * 0.38f
+                leftFootTarget = Vec3(-0.11f, 0.04f + airFootLift, -0.05f * kneeBend)
+                rightFootTarget = Vec3(0.11f, 0.04f + airFootLift, -0.05f * kneeBend)
                 leftHandTarget = Vec3(-0.34f, 1.15f + armLift, 0.16f)
                 rightHandTarget = Vec3(0.34f, 1.15f + armLift, 0.16f)
                 leftElbowPole = Vec3(-0.46f, 1.18f, -0.18f)
@@ -672,26 +810,24 @@ class VrmMotionController internal constructor(
                 rightFingerPose = FingerPose.OpenSpread
             }
             VrmActionMode.Sit -> {
-                waistY = -0.38f
-                targetHips = Vec3(0f, waistY, -0.04f)
-                spinePitch = 5.5f + breath * 1.4f
-                headPitch -= 3.5f
-                // Thighs forward, shins vertically down to grounded feet.
+                waistY = -0.37f
+                targetHips = Vec3(weightShift * 0.006f, waistY, -0.04f)
+                spinePitch = 5.2f + breath * 1.3f
+                headPitch -= 3.2f
                 leftFootTarget = Vec3(-0.12f, 0.04f, 0.36f)
                 rightFootTarget = Vec3(0.12f, 0.04f, 0.36f)
                 leftKneePole = Vec3(-0.12f, 0.56f, 0.65f)
                 rightKneePole = Vec3(0.12f, 0.56f, 0.65f)
-                leftHandTarget = Vec3(-0.14f, 0.66f, 0.28f)
-                rightHandTarget = Vec3(0.14f, 0.66f, 0.28f)
+                leftHandTarget = Vec3(-0.14f, 0.68f + breath * 0.008f, 0.28f)
+                rightHandTarget = Vec3(0.14f, 0.68f + breath * 0.008f + voiceAmp * 0.04f, 0.28f)
                 leftFingerPose = FingerPose.Relaxed
                 rightFingerPose = FingerPose.Relaxed
             }
             VrmActionMode.TurnAround -> {
-                // True 3D 360° Y-axis root rotation (not a flat 2D flip).
                 val turnPhase = (actionClock / 2.2f) % 1f
                 targetRootYaw = turnPhase * 360f
                 val step = sin(actionClock * 4.5f)
-                waistY = abs(cos(actionClock * 4.5f)) * 0.02f
+                waistY = abs(cos(actionClock * 4.5f)) * 0.018f
                 targetHips = Vec3(0f, waistY, 0f)
                 leftFootTarget = Vec3(-0.11f, 0.04f + max(0f, step) * 0.04f, step * 0.08f)
                 rightFootTarget = Vec3(0.11f, 0.04f + max(0f, -step) * 0.04f, -step * 0.08f)
@@ -700,32 +836,32 @@ class VrmMotionController internal constructor(
                 headYaw = -12f * sin(turnPhase * 2f * PI.toFloat())
             }
             VrmActionMode.Wave -> {
-                val waveOsc = sin(actionClock * 6.8f)
-                waistY = breath * 0.01f
-                targetHips = Vec3(if (isFemale) 0.02f else 0.008f, waistY, 0f)
-                spineRoll = -4.5f
-                headRoll = 5.5f
-                rightHandTarget = Vec3(0.36f + waveOsc * 0.09f, 1.56f + cos(actionClock * 6.8f) * 0.03f, 0.18f)
+                val waveOsc = sin(actionClock * 6.4f)
+                waistY = breath * 0.008f
+                targetHips = Vec3((if (isFemale) 0.02f else 0.008f) + weightShift * 0.006f, waistY, 0f)
+                spineRoll = -4.2f
+                headRoll = 5.2f
+                rightHandTarget = Vec3(0.36f + waveOsc * 0.085f, 1.54f + cos(actionClock * 6.4f) * 0.028f, 0.18f)
                 rightElbowPole = Vec3(0.48f, 1.24f, -0.05f)
                 rightFingerPose = FingerPose.Wave
-                leftHandTarget = Vec3(-0.24f, 0.90f, 0.06f)
+                leftHandTarget = Vec3(-0.25f, 0.90f, 0.06f)
                 leftFingerPose = FingerPose.Relaxed
             }
             VrmActionMode.Point -> {
                 waistY = breath * 0.008f
-                spineYaw = 9f
-                headYaw = -5f
-                rightHandTarget = Vec3(0.16f, 1.32f, 0.48f)
+                spineYaw = 8.5f
+                headYaw = -4.5f
+                rightHandTarget = Vec3(0.16f, 1.32f + speechPulse * 0.025f, 0.46f)
                 rightElbowPole = Vec3(0.34f, 1.15f, -0.08f)
                 rightFingerPose = FingerPose.PointIndex
-                leftHandTarget = Vec3(-0.22f, 0.94f, 0.10f)
+                leftHandTarget = Vec3(-0.24f, 0.94f, 0.10f)
             }
             VrmActionMode.HandsOnWaist -> {
-                waistY = breath * 0.008f
-                targetHips = Vec3(if (isFemale) 0.03f else 0f, waistY, 0f)
-                spinePitch = -2.5f
-                leftHandTarget = Vec3(-0.19f, 0.94f, 0.02f)
-                rightHandTarget = Vec3(0.19f, 0.94f, 0.02f)
+                waistY = breath * 0.007f
+                targetHips = Vec3((if (isFemale) 0.026f else 0f) + weightShift * 0.008f, waistY, 0f)
+                spinePitch = -2.2f
+                leftHandTarget = Vec3(-0.20f, 0.94f, 0.03f)
+                rightHandTarget = Vec3(0.20f, 0.94f, 0.03f)
                 leftElbowPole = Vec3(-0.48f, 1.04f, -0.08f)
                 rightElbowPole = Vec3(0.48f, 1.04f, -0.08f)
                 leftFingerPose = FingerPose.GentleFist
@@ -733,9 +869,8 @@ class VrmMotionController internal constructor(
             }
             VrmActionMode.ArmsCrossed -> {
                 waistY = breath * 0.006f
-                spinePitch = -2.0f
-                headPitch = 1.5f
-                // Opposite forearms cross naturally over chest without interpenetrating torso.
+                spinePitch = -1.8f
+                headPitch = 1.4f
                 leftHandTarget = Vec3(0.13f, 1.16f, 0.24f)
                 rightHandTarget = Vec3(-0.13f, 1.19f, 0.28f)
                 leftElbowPole = Vec3(-0.34f, 1.02f, 0.12f)
@@ -744,79 +879,86 @@ class VrmMotionController internal constructor(
                 rightFingerPose = FingerPose.GentleFist
             }
             VrmActionMode.CheekTouch -> {
-                // Female-only playful cheek-framing gesture inspired by anime hoodie reference motion.
-                val flutter = sin(actionClock * 5.2f) * 0.025f
-                waistY = sin(actionClock * 2.6f) * 0.015f
-                targetHips = Vec3(sin(actionClock * 1.9f) * 0.032f, waistY, 0f)
-                headRoll = sin(actionClock * 1.9f) * 9.5f
+                val flutter = sin(actionClock * 4.8f) * 0.022f
+                waistY = sin(actionClock * 2.4f) * 0.012f
+                targetHips = Vec3(sin(actionClock * 1.7f) * 0.028f, waistY, 0f)
+                headRoll = sin(actionClock * 1.7f) * 8.5f
                 spineRoll = -headRoll * 0.35f
-                leftHandTarget = Vec3(-0.16f, 1.48f + flutter, 0.20f)
-                rightHandTarget = Vec3(0.16f, 1.48f - flutter, 0.20f)
+                leftHandTarget = Vec3(-0.16f, 1.47f + flutter, 0.21f)
+                rightHandTarget = Vec3(0.16f, 1.47f - flutter, 0.21f)
                 leftElbowPole = Vec3(-0.38f, 1.12f, 0.12f)
                 rightElbowPole = Vec3(0.38f, 1.12f, 0.12f)
                 leftFingerPose = FingerPose.CheekCurl
                 rightFingerPose = FingerPose.CheekCurl
             }
             VrmActionMode.HipHop, VrmActionMode.Groove -> {
-                val beat = actionClock * (if (currentAction == VrmActionMode.HipHop) 5.8f else 4.6f)
+                val beat = actionClock * (if (currentAction == VrmActionMode.HipHop) 5.6f else 4.4f)
                 val b = abs(sin(beat))
                 val s = sin(beat * 0.5f)
-                waistY = -b * (if (currentAction == VrmActionMode.HipHop) 0.085f else 0.055f)
-                targetHips = Vec3(s * 0.055f, waistY, 0f)
-                targetRootYaw += s * 16f
-                spineRoll = -s * 8.5f
-                spinePitch = 5.0f + b * 6f
-                headPitch = b * 9f
-                leftFootTarget = Vec3(-0.16f, 0.04f, s * 0.05f)
-                rightFootTarget = Vec3(0.16f, 0.04f, -s * 0.05f)
-                leftHandTarget = Vec3(-0.32f + s * 0.10f, 1.18f + cos(beat) * 0.12f, 0.24f)
-                rightHandTarget = Vec3(0.32f + s * 0.10f, 1.24f - cos(beat) * 0.12f, 0.24f)
+                waistY = -b * (if (currentAction == VrmActionMode.HipHop) 0.08f else 0.052f)
+                targetHips = Vec3(s * 0.05f, waistY, 0f)
+                targetRootYaw += s * 14f
+                spineRoll = -s * 7.5f
+                spinePitch = 4.6f + b * 5.2f
+                headPitch = b * 8f
+                leftFootTarget = Vec3(-0.15f, 0.04f, s * 0.05f)
+                rightFootTarget = Vec3(0.15f, 0.04f, -s * 0.05f)
+                leftHandTarget = Vec3(-0.32f + s * 0.10f, 1.18f + cos(beat) * 0.11f, 0.24f)
+                rightHandTarget = Vec3(0.32f + s * 0.10f, 1.24f - cos(beat) * 0.11f, 0.24f)
                 leftFingerPose = if (isFemale) FingerPose.Peace else FingerPose.OpenSpread
                 rightFingerPose = FingerPose.OpenSpread
             }
             VrmActionMode.NodYes -> {
-                val nod = sin(actionClock * 5.2f)
-                headPitch = 10f + nod * 12f
-                spinePitch = 3f + nod * 3f
-                leftHandTarget = Vec3(-0.24f, 0.90f, 0.06f)
-                rightHandTarget = Vec3(0.24f, 0.90f, 0.06f)
+                val nod = sin(actionClock * 5.0f)
+                headPitch = 8f + nod * 11f
+                spinePitch = 2.5f + nod * 2.5f
+                leftHandTarget = Vec3(-0.25f, 0.90f, 0.06f)
+                rightHandTarget = Vec3(0.25f, 0.90f, 0.06f)
             }
             VrmActionMode.ShakeNo -> {
-                val shake = sin(actionClock * 6.0f)
-                headYaw = shake * 18f
-                spineYaw = shake * 4f
-                rightHandTarget = Vec3(0.26f + shake * 0.04f, 1.26f, 0.28f)
+                val shake = sin(actionClock * 5.6f)
+                headYaw = shake * 16f
+                spineYaw = shake * 3.5f
+                rightHandTarget = Vec3(0.26f + shake * 0.04f, 1.26f, 0.26f)
                 rightFingerPose = FingerPose.OpenSpread
-                leftHandTarget = Vec3(-0.24f, 0.90f, 0.06f)
+                leftHandTarget = Vec3(-0.25f, 0.90f, 0.06f)
             }
             VrmActionMode.Bow -> {
                 val env = sin((actionClock.coerceIn(0f, 1.8f) / 1.8f) * PI.toFloat())
-                spinePitch = env * 34f
-                headPitch = env * 10f
-                waistY = -env * 0.04f
-                targetHips = Vec3(0f, waistY, -env * 0.05f)
-                leftHandTarget = Vec3(-0.14f, 1.02f - env * 0.14f, 0.24f)
-                rightHandTarget = Vec3(0.14f, 1.02f - env * 0.14f, 0.24f)
+                spinePitch = env * 32f
+                headPitch = env * 9f
+                waistY = -env * 0.038f
+                targetHips = Vec3(0f, waistY, -env * 0.045f)
+                leftHandTarget = Vec3(-0.15f, 1.02f - env * 0.14f, 0.24f)
+                rightHandTarget = Vec3(0.15f, 1.02f - env * 0.14f, 0.24f)
             }
         }
 
         // Core torso / neck / head / eyes
-        targets[VrmBone.Hips] = Quat.fromEulerDeg(spinePitch * 0.2f, 0f, spineRoll * 0.35f)
-        targets[VrmBone.Spine] = Quat.fromEulerDeg(spinePitch * 0.45f, spineYaw * 0.4f, spineRoll * 0.45f)
-        targets[VrmBone.Chest] = Quat.fromEulerDeg(spinePitch * 0.35f, spineYaw * 0.35f, spineRoll * 0.30f)
-        targets[VrmBone.UpperChest] = Quat.fromEulerDeg(spinePitch * 0.20f, spineYaw * 0.25f, spineRoll * 0.20f)
+        val pelvisPitch = spinePitch * 0.22f
+        val pelvisRoll = spineRoll * 0.35f
+        targets[VrmBone.Hips] = Quat.fromEulerDeg(pelvisPitch, 0f, pelvisRoll)
+        targets[VrmBone.Spine] = Quat.fromEulerDeg(spinePitch * 0.44f, spineYaw * 0.40f, spineRoll * 0.44f)
+        targets[VrmBone.Chest] = Quat.fromEulerDeg(spinePitch * 0.34f, spineYaw * 0.34f, spineRoll * 0.30f)
+        targets[VrmBone.UpperChest] = Quat.fromEulerDeg(spinePitch * 0.20f, spineYaw * 0.26f, spineRoll * 0.20f)
         targets[VrmBone.Neck] = Quat.fromEulerDeg(headPitch * 0.42f, headYaw * 0.42f, headRoll * 0.42f)
         targets[VrmBone.Head] = Quat.fromEulerDeg(headPitch * 0.58f, headYaw * 0.58f, headRoll * 0.58f)
-        targets[VrmBone.LeftEye] = Quat.fromEulerDeg(effectiveEyePitch, effectiveEyeYaw, 0f)
-        targets[VrmBone.RightEye] = Quat.fromEulerDeg(effectiveEyePitch, effectiveEyeYaw, 0f)
+
+        // Coherent eye bone rotation: -pitchX tilts iris UP (matching LookUp morph target!).
+        // Scale down when autonomous morph gaze is active so bone + morph never double-displace the iris.
+        val eyeBoneScale = if (hasCustomGazeOverride) 0.55f else 0.36f
+        val safeEyePitch = (-effectiveEyePitch * eyeBoneScale).coerceIn(-6f, 6f)
+        val safeEyeYaw = (effectiveEyeYaw * eyeBoneScale).coerceIn(-7f, 7f)
+        targets[VrmBone.LeftEye] = Quat.fromEulerDeg(safeEyePitch, safeEyeYaw, 0f)
+        targets[VrmBone.RightEye] = Quat.fromEulerDeg(safeEyePitch, safeEyeYaw, 0f)
+
         targets[VrmBone.LeftShoulder] = Quat.fromEulerDeg(0f, 0f, shoulderLPop)
         targets[VrmBone.RightShoulder] = Quat.fromEulerDeg(0f, 0f, -shoulderRPop)
 
-        // Subtle jaw assist during vowel openness (works alongside blendshapes).
         val jawOpen = max(finalExprWeights[VrmExpression.Aa] ?: 0f, finalExprWeights[VrmExpression.Oh] ?: 0f)
-        targets[VrmBone.Jaw] = Quat.fromEulerDeg(jawOpen * 10f, 0f, 0f)
+        targets[VrmBone.Jaw] = Quat.fromEulerDeg(jawOpen * 8.5f, 0f, 0f)
 
-        // 5. Analytic 2-bone IK for BOTH arms (constant rigid bone lengths, zero stretching!).
+        // 5. Analytic 2-bone IK for BOTH arms (constant rigid bone lengths).
         val shoulderPosL = Vec3(-0.18f, 1.38f + waistY, 0f)
         val shoulderPosR = Vec3(0.18f, 1.38f + waistY, 0f)
         leftHandTarget?.let { target ->
@@ -826,13 +968,13 @@ class VrmMotionController internal constructor(
                 poleHintPos = leftElbowPole,
                 upperLen = ARM_UPPER_LEN,
                 lowerLen = ARM_LOWER_LEN,
-                restUpperDir = Vec3(-1f, 0f, 0f), // Standard VRM T-pose rest direction
+                restUpperDir = Vec3(-1f, 0f, 0f),
                 restLowerDir = Vec3(-1f, 0f, 0f),
             )
             targets[VrmBone.LeftUpperArm] = ikL.rootDelta
             targets[VrmBone.LeftLowerArm] = ikL.midDelta
-            val wristFlutter = sin(clock * 5.2f) * (dec.fingerFlutter * 10f)
-            targets[VrmBone.LeftHand] = Quat.fromEulerDeg(wristFlutter * 0.4f, wristFlutter, 0f)
+            val wristFlutter = sin(clock * 4.8f) * ((dec.fingerFlutter + voiceAmp * 0.25f) * 8f)
+            targets[VrmBone.LeftHand] = Quat.fromEulerDeg(wristFlutter * 0.35f, wristFlutter, 0f)
         }
         rightHandTarget?.let { target ->
             val ikR = solveTwoBoneIk(
@@ -841,20 +983,20 @@ class VrmMotionController internal constructor(
                 poleHintPos = rightElbowPole,
                 upperLen = ARM_UPPER_LEN,
                 lowerLen = ARM_LOWER_LEN,
-                restUpperDir = Vec3(1f, 0f, 0f), // Standard VRM T-pose rest direction
+                restUpperDir = Vec3(1f, 0f, 0f),
                 restLowerDir = Vec3(1f, 0f, 0f),
             )
             targets[VrmBone.RightUpperArm] = ikR.rootDelta
             targets[VrmBone.RightLowerArm] = ikR.midDelta
             val wristFlutter = if (currentAction == VrmActionMode.Wave) {
-                sin(actionClock * 8.4f) * 20f
+                sin(actionClock * 7.8f) * 18f
             } else {
-                cos(clock * 5.0f) * (dec.fingerFlutter * 10f)
+                cos(clock * 4.6f) * ((dec.fingerFlutter + voiceAmp * 0.30f) * 8f)
             }
             targets[VrmBone.RightHand] = Quat.fromEulerDeg(wristFlutter * 0.35f, wristFlutter, 0f)
         }
 
-        // 6. Analytic 2-bone IK for BOTH legs (grounded Walk, Run, Catwalk, Sit, Jump, HipHop).
+        // 6. Analytic 2-bone IK for BOTH legs.
         val hipPosL = Vec3(-0.095f, 0.86f + waistY, 0f)
         val hipPosR = Vec3(0.095f, 0.86f + waistY, 0f)
         val fL = leftFootTarget ?: Vec3(-0.105f, 0.04f, 0f)
@@ -879,13 +1021,17 @@ class VrmMotionController internal constructor(
         )
         targets[VrmBone.LeftUpperLeg] = ikLegL.rootDelta
         targets[VrmBone.LeftLowerLeg] = ikLegL.midDelta
-        targets[VrmBone.LeftFoot] = Quat.fromEulerDeg(if (currentAction == VrmActionMode.Jump) 18f else 0f, 0f, 0f)
-        targets[VrmBone.LeftToes] = Quat.fromEulerDeg(if (currentAction == VrmActionMode.Walk || currentAction == VrmActionMode.Run) -8f else 0f, 0f, 0f)
+        targets[VrmBone.LeftFoot] = Quat.fromEulerDeg(if (currentAction == VrmActionMode.Jump) 16f else 0f, 0f, 0f)
+        targets[VrmBone.LeftToes] = Quat.fromEulerDeg(if (currentAction == VrmActionMode.Walk || currentAction == VrmActionMode.Run) -7f else 0f, 0f, 0f)
 
         targets[VrmBone.RightUpperLeg] = ikLegR.rootDelta
         targets[VrmBone.RightLowerLeg] = ikLegR.midDelta
-        targets[VrmBone.RightFoot] = Quat.fromEulerDeg(if (currentAction == VrmActionMode.Jump) 18f else 0f, 0f, 0f)
-        targets[VrmBone.RightToes] = Quat.fromEulerDeg(if (currentAction == VrmActionMode.Walk || currentAction == VrmActionMode.Run) -8f else 0f, 0f, 0f)
+        targets[VrmBone.RightFoot] = Quat.fromEulerDeg(if (currentAction == VrmActionMode.Jump) 16f else 0f, 0f, 0f)
+        targets[VrmBone.RightToes] = Quat.fromEulerDeg(if (currentAction == VrmActionMode.Walk || currentAction == VrmActionMode.Run) -7f else 0f, 0f, 0f)
+
+        // Compute true forward thigh pitch degrees so skirt panels part cleanly around raising legs.
+        val leftThighFwdDeg = Math.toDegrees(atan2(ikLegL.rootWorldDir.z.toDouble(), -ikLegL.rootWorldDir.y.toDouble())).toFloat()
+        val rightThighFwdDeg = Math.toDegrees(atan2(ikLegR.rootWorldDir.z.toDouble(), -ikLegR.rootWorldDir.y.toDouble())).toFloat()
 
         // 7. Individual articulation for ALL 30 finger phalanx bones (15 left + 15 right).
         val effectiveLeftFingers = devOverride?.leftFingerPoseOverride ?: leftFingerPose
@@ -893,7 +1039,6 @@ class VrmMotionController internal constructor(
         applyFingerPose(targets, isLeft = true, pose = effectiveLeftFingers, flutter = dec.fingerFlutter, clock = clock)
         applyFingerPose(targets, isLeft = false, pose = effectiveRightFingers, flutter = dec.fingerFlutter, clock = clock + 0.7f)
 
-        // Optional developer single-bone inspector delta rotation layered on top for bone axis check.
         val inspectBone = devOverride?.inspectBone
         if (inspectBone != null && abs(devOverride.inspectBoneDeg) > 0.1f) {
             val baseQ = targets[inspectBone] ?: Quat.IDENTITY
@@ -901,10 +1046,14 @@ class VrmMotionController internal constructor(
             targets[inspectBone] = (testQ * baseQ).normalized()
         }
 
-        // 8. Smooth quaternion slerp blending so transitions between actions are silky & organic.
-        val kRot = 1f - exp(-10.5f * dt)
-        val kHips = 1f - exp(-9.5f * dt)
-        val kYaw = 1f - exp(-7.5f * dt)
+        // 8. Smooth cross-faded quaternion slerp blending (softer right after action switch, crisp steady state).
+        val easeTransition = transitionBlend * transitionBlend * (3f - 2f * transitionBlend)
+        val rotRate = 6.2f + easeTransition * 4.8f
+        val hipsRate = 6.0f + easeTransition * 3.8f
+        val yawRate = 5.0f + easeTransition * 2.8f
+        val kRot = 1f - exp(-rotRate * dt)
+        val kHips = 1f - exp(-hipsRate * dt)
+        val kYaw = 1f - exp(-yawRate * dt)
         targets.forEach { (bone, targetQ) ->
             val prevQ = smoothedRotations[bone] ?: targetQ
             smoothedRotations[bone] = prevQ.slerp(targetQ, kRot)
@@ -914,18 +1063,34 @@ class VrmMotionController internal constructor(
             smoothedHips.y + (targetHips.y - smoothedHips.y) * kHips,
             smoothedHips.z + (targetHips.z - smoothedHips.z) * kHips,
         )
-        // Shortest-arc wrap for continuous 360° root yaw rotation.
         var yawDiff = (targetRootYaw - smoothedRootYaw) % 360f
         if (yawDiff > 180f) yawDiff -= 360f
         if (yawDiff < -180f) yawDiff += 360f
         smoothedRootYaw = (smoothedRootYaw + yawDiff * kYaw) % 360f
 
-        // 9. Secondary SpringBone physics fed by true root velocity, acceleration & optional test impulse.
-        val vel = (smoothedHips - prevHips) * (1f / dt)
-        val accel = (vel - prevVelocity) * (1f / dt)
-        val turnAngVel = (smoothedRootYaw - prevRootYaw) / dt
+        // 9. Low-pass filtered velocity/acceleration fed to garment-aware SpringBone physics (eliminates 1/dt^2 spikes).
+        val rawVel = (smoothedHips - prevHips) * (1f / dt)
+        val kVel = 1f - exp(-10f * dt)
+        filteredVelocity = Vec3(
+            filteredVelocity.x + (rawVel.x - filteredVelocity.x) * kVel,
+            filteredVelocity.y + (rawVel.y - filteredVelocity.y) * kVel,
+            filteredVelocity.z + (rawVel.z - filteredVelocity.z) * kVel,
+        )
+        val rawAccel = (filteredVelocity - prevFilteredVelocity) * (1f / dt)
+        val kAcc = 1f - exp(-8f * dt)
+        filteredAccel = Vec3(
+            filteredAccel.x + (rawAccel.x - filteredAccel.x) * kAcc,
+            filteredAccel.y + (rawAccel.y - filteredAccel.y) * kAcc,
+            filteredAccel.z + (rawAccel.z - filteredAccel.z) * kAcc,
+        )
+        var rawYawStep = (smoothedRootYaw - prevRootYaw) % 360f
+        if (rawYawStep > 180f) rawYawStep -= 360f
+        if (rawYawStep < -180f) rawYawStep += 360f
+        val rawTurnVel = rawYawStep / dt
+        filteredTurnVel += (rawTurnVel - filteredTurnVel) * kVel
+
         prevHips = smoothedHips
-        prevVelocity = vel
+        prevFilteredVelocity = filteredVelocity
         prevRootYaw = smoothedRootYaw
 
         if (devOverride != null && devOverride.springImpulseSerial != lastImpulseSerial) {
@@ -934,8 +1099,8 @@ class VrmMotionController internal constructor(
         }
         val impulseAccel = if (activeImpulseTimer > 0f) {
             activeImpulseTimer = (activeImpulseTimer - dt).coerceAtLeast(0f)
-            val s = sin(clock * 16f)
-            Vec3(s * 3.4f, 2.2f, cos(clock * 13f) * 3.0f)
+            val s = sin(clock * 14f)
+            Vec3(s * 2.8f, 1.8f, cos(clock * 11f) * 2.4f)
         } else {
             Vec3.ZERO
         }
@@ -946,15 +1111,19 @@ class VrmMotionController internal constructor(
                 dtSeconds = dt,
                 chains = springChains,
                 rootAccel = Vec3(
-                    (accel.x + impulseAccel.x).coerceIn(-4f, 4f),
-                    (accel.y + impulseAccel.y).coerceIn(-4f, 4f),
-                    (accel.z + impulseAccel.z).coerceIn(-4f, 4f),
+                    (filteredAccel.x + impulseAccel.x).coerceIn(-3.5f, 3.5f),
+                    (filteredAccel.y + impulseAccel.y).coerceIn(-3.5f, 3.5f),
+                    (filteredAccel.z + impulseAccel.z).coerceIn(-3.5f, 3.5f),
                 ),
-                bodyTurnAngularVel = turnAngVel.coerceIn(-360f, 360f),
+                bodyTurnAngularVel = filteredTurnVel.coerceIn(-280f, 280f),
                 headYawDeg = headYaw,
                 headPitchDeg = headPitch,
-                bounceEnergy = dec.bounceEnergy + bounce * 0.4f + (if (activeImpulseTimer > 0f) 0.85f else 0f),
+                bounceEnergy = dec.bounceEnergy + bounce * 0.35f + (if (activeImpulseTimer > 0f) 0.72f else 0f),
                 isFemale = isFemale,
+                leftThighForwardDeg = leftThighFwdDeg,
+                rightThighForwardDeg = rightThighFwdDeg,
+                pelvisPitchDeg = pelvisPitch,
+                pelvisRollDeg = pelvisRoll,
             )
         } else {
             emptyMap()
@@ -972,6 +1141,9 @@ class VrmMotionController internal constructor(
         )
     }
 
+    private fun isLocomotion(mode: VrmActionMode): Boolean =
+        mode == VrmActionMode.Walk || mode == VrmActionMode.Catwalk || mode == VrmActionMode.Run
+
     private data class JumpFrame(
         val hipsY: Float,
         val kneeBend: Float,
@@ -987,8 +1159,7 @@ class VrmMotionController internal constructor(
         clock: Float,
     ) {
         val sign = if (isLeft) 1f else -1f
-        val waveMicro = sin(clock * 4.4f) * flutter * 8f
-        // Per-finger `(proximal, intermediate, distal)` curl degrees in natural human flexion direction.
+        val waveMicro = sin(clock * 4.2f) * flutter * 7f
         val (thumb, index, middle, ring, little) = when (pose) {
             FingerPose.Relaxed -> FingerTuple(
                 curl = Triple(10f, 12f, 8f),
@@ -1006,7 +1177,7 @@ class VrmMotionController internal constructor(
             )
             FingerPose.PointIndex -> FingerTuple(
                 curl = Triple(28f, 26f, 18f),
-                index = Triple(-2f, 0f, 0f), // Index cleanly extended!
+                index = Triple(-2f, 0f, 0f),
                 middle = Triple(78f, 84f, 52f),
                 ring = Triple(82f, 88f, 56f),
                 little = Triple(84f, 88f, 58f),
@@ -1080,5 +1251,6 @@ class VrmMotionController internal constructor(
         const val ARM_LOWER_LEN = 0.25f
         const val LEG_UPPER_LEN = 0.43f
         const val LEG_LOWER_LEN = 0.42f
+        const val ACTION_TRANSITION_SECONDS = 0.36f
     }
 }

@@ -156,7 +156,8 @@ fun FullScreenAnimeStage(
     val choreographer = remember { DynamicStageChoreographer() }
     var camState by remember { mutableStateOf(StageCameraState()) }
 
-    LaunchedEffect(lifecycleOwner) {
+    LaunchedEffect(lifecycleOwner, hasReal3DModel) {
+        if (hasReal3DModel) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var lastNs = 0L
             while (true) {
@@ -297,6 +298,15 @@ fun FullScreenAnimeStage(
             val targetW = targetH / ratio
             val travelPx = (camState.panXNorm * constraints.maxWidth).roundToInt()
 
+            val avatarModifier = if (hasReal3DModel) {
+                Modifier.fillMaxSize().padding(horizontal = 8.dp)
+            } else {
+                Modifier
+                    .width(targetW)
+                    .height(targetH)
+                    .offset { IntOffset(x = travelPx, y = 0) }
+            }
+
             AnimeTalkingAvatar(
                 category = category,
                 characterId = characterId,
@@ -310,26 +320,23 @@ fun FullScreenAnimeStage(
                 showFullBody = true,
                 showAmbientMist = true,
                 showStatusAccents = true,
-                stageWalkPhase = camState.actionPhase,
-                stageActionIntensity = camState.actionIntensity,
-                stageMotionStyle = camState.motionStyle,
-                stageJumpArcNorm = camState.jumpArcNorm,
-                stageBodyTurnYaw = camState.bodyTurnYaw,
-                stageBounceEnergy = camState.bounceEnergy,
-                stageHandLiftL = camState.handLiftL,
-                stageHandLiftR = camState.handLiftR,
-                stageArmInwardL = camState.armInwardL,
-                stageArmInwardR = camState.armInwardR,
-                stageFingerFlutter = camState.fingerFlutter,
-                stageBodyLeanX = camState.bodyLeanX,
-                stageBodyLeanY = camState.bodyLeanY,
-                stageShoulderPopL = camState.shoulderPopL,
-                stageShoulderPopR = camState.shoulderPopR,
+                stageWalkPhase = if (hasReal3DModel) 0f else camState.actionPhase,
+                stageActionIntensity = if (hasReal3DModel) 0f else camState.actionIntensity,
+                stageMotionStyle = if (hasReal3DModel) StageMotionStyle.Calm else camState.motionStyle,
+                stageJumpArcNorm = if (hasReal3DModel) 0f else camState.jumpArcNorm,
+                stageBodyTurnYaw = if (hasReal3DModel) 0f else camState.bodyTurnYaw,
+                stageBounceEnergy = if (hasReal3DModel) 0f else camState.bounceEnergy,
+                stageHandLiftL = if (hasReal3DModel) 0f else camState.handLiftL,
+                stageHandLiftR = if (hasReal3DModel) 0f else camState.handLiftR,
+                stageArmInwardL = if (hasReal3DModel) 0f else camState.armInwardL,
+                stageArmInwardR = if (hasReal3DModel) 0f else camState.armInwardR,
+                stageFingerFlutter = if (hasReal3DModel) 0f else camState.fingerFlutter,
+                stageBodyLeanX = if (hasReal3DModel) 0f else camState.bodyLeanX,
+                stageBodyLeanY = if (hasReal3DModel) 0f else camState.bodyLeanY,
+                stageShoulderPopL = if (hasReal3DModel) 0f else camState.shoulderPopL,
+                stageShoulderPopR = if (hasReal3DModel) 0f else camState.shoulderPopR,
                 contentDescription = "${spec.name}: $statusText",
-                modifier = Modifier
-                    .width(targetW)
-                    .height(targetH)
-                    .offset { IntOffset(x = travelPx, y = 0) },
+                modifier = avatarModifier,
             )
         }
 

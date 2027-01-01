@@ -534,12 +534,11 @@ fun AnimeTalkingAvatar(
         modifier
     }
 
-    val boxAspect = if (showFullBody) 1f / AnimeFullBodyRig.FULL_BODY_HEIGHT_RATIO else 1f
-    Box(
-        modifier = semanticsMod.aspectRatio(boxAspect),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (activeVrm != null) {
+    if (activeVrm != null) {
+        Box(
+            modifier = semanticsMod,
+            contentAlignment = Alignment.Center,
+        ) {
             FilamentVrmView(
                 assetData = activeVrm,
                 spec = spec,
@@ -554,8 +553,15 @@ fun AnimeTalkingAvatar(
                 modifier = Modifier.fillMaxSize(),
                 onRenderError = { reason -> vrmRenderError = reason },
             )
-            return@Box
         }
+        return
+    }
+
+    val boxAspect = if (showFullBody) 1f / AnimeFullBodyRig.FULL_BODY_HEIGHT_RATIO else 1f
+    Box(
+        modifier = semanticsMod.aspectRatio(boxAspect),
+        contentAlignment = Alignment.Center,
+    ) {
 
         val primaryColor = glowPalette.primary
         val meshPaint = remember(spec.id, visualTheme) {

@@ -144,13 +144,13 @@ object GlbVrmParser {
         // Always supplement from mesh extras.targetNames for GLB / unmapped presets / Japanese VRoid morph names.
         val meshMorphTargets = parseMorphTargetNamesFallback(meshes, nodes, expressions)
 
+        val facesNegativeZ = detectFacesNegativeZ(nodes, boneMap, format)
+
         val springChains = when (format) {
-            VrmModelFormat.Vrm1 -> if (vrm1Spring != null) parseVrm1SpringBones(vrm1Spring) else emptyList()
-            VrmModelFormat.Vrm0 -> parseVrm0SpringBones(vrm0!!, nodes, boneMap.values.toSet())
+            VrmModelFormat.Vrm1 -> if (vrm1Spring != null) parseVrm1SpringBones(vrm1Spring, nodes, facesNegativeZ) else emptyList()
+            VrmModelFormat.Vrm0 -> parseVrm0SpringBones(vrm0!!, nodes, boneMap.values.toSet(), facesNegativeZ)
             else -> emptyList()
         }
-
-        val facesNegativeZ = detectFacesNegativeZ(nodes, boneMap, format)
 
         val missingRequired = VrmBone.requiredBones.filter { it !in boneMap }
         val missingRecommended = VrmBone.entries.filter { !it.required && !it.isFinger && it !in boneMap }
@@ -382,6 +382,12 @@ object GlbVrmParser {
             val mIdx = nodes.optJSONObject(ni)?.optInt("mesh", -1) ?: -1
             if (mIdx >= 0) meshToNodes.getOrPut(mIdx) { mutableListOf() }.add(ni)
         }
+        val targetNamesByMesh = HashMap<Int, JSONArray>()
+        for (mi in 0 until meshes.length()) {
+            meshes.optJSONObject(mi)?.optJSONObject("extras")?.optJSONArray("targetNames")?.let {
+                targetNamesByMesh[mi] = it
+            }
+        }
         for (gi in 0 until groups.length()) {
             val g = groups.optJSONObject(gi) ?: continue
             val rawPreset = g.optString("presetName", "").trim()
@@ -399,11 +405,20 @@ object GlbVrmParser {
                 continue
             }
             val list = out.getOrPut(expr) { mutableListOf() }
+            val hasMultipleBinds = binds.length() > 1
             for (bi in 0 until binds.length()) {
                 val b = binds.optJSONObject(bi) ?: continue
                 val meshIdx = b.optInt("mesh", -1)
                 val morphIdx = b.optInt("index", -1)
-                val weight = (b.optDouble("weight", 100.0) / 100.0).toFloat().coerceIn(0f, 1f)
+                var weight = (b.optDouble("weight", 100.0) / 100.0).toFloat().coerceIn(0f, 1f)
+                // VRoid VRM 0.x "joy" bundles both mouth smile (にやり) and full eye-shut laugh (笑い).
+                // Soften 笑い when paired with other binds so joyful speech keeps eyes open and visible.
+                if (expr == VrmExpression.Happy && hasMultipleBinds) {
+                    val targetName = targetNamesByMesh[meshIdx]?.optString(morphIdx, "").orEmpty()
+                    if (targetName == "笑い" || targetName.equals("joy_eye_close", ignoreCase = true)) {
+                        weight = minOf(weight, 0.34f)
+                    }
+                }
                 if (meshIdx in 0 until meshes.length() && morphIdx >= 0) {
                     meshToNodes[meshIdx]?.forEach { nodeIdx ->
                         list += VrmMorphBinding(nodeIdx, morphIdx, weight)
@@ -441,13 +456,33 @@ object GlbVrmParser {
         return allNames
     }
 
-    private fun parseVrm1SpringBones(springExt: JSONObject): List<VrmSpringChain> {
+    private fun radialDirForRoot(
+        rootIdx: Int,
+        nodes: JSONArray,
+        facesNegativeZ: Boolean,
+    ): Pair<Float, Float> {
+        val tr = nodes.optJSONObject(rootIdx)?.optJSONArray("translation") ?: return 0f to 0f
+        if (tr.length() < 3) return 0f to 0f
+        val x = tr.optDouble(0, 0.0).toFloat()
+        val rawZ = tr.optDouble(2, 0.0).toFloat()
+        // Controller frame faces +Z; VRM 0.x models face -Z, so flip Z (and X via 180° Y root).
+        val rx = if (facesNegativeZ) -x else x
+        val rz = if (facesNegativeZ) -rawZ else rawZ
+        val len = kotlin.math.sqrt(rx * rx + rz * rz)
+        return if (len > 0.01f) (rx / len) to (rz / len) else 0f to 0f
+    }
+
+    private fun parseVrm1SpringBones(
+        springExt: JSONObject,
+        nodes: JSONArray,
+        facesNegativeZ: Boolean,
+    ): List<VrmSpringChain> {
         val springs = springExt.optJSONArray("springs") ?: return emptyList()
         val result = ArrayList<VrmSpringChain>(springs.length())
         for (i in 0 until springs.length()) {
             val s = springs.optJSONObject(i) ?: continue
             val joints = s.optJSONArray("joints") ?: continue
-            val nodes = mutableListOf<Int>()
+            val nodesList = mutableListOf<Int>()
             var stiffness = 1.0f
             var gravity = 0.25f
             var drag = 0.40f
@@ -455,7 +490,7 @@ object GlbVrmParser {
             for (ji in 0 until joints.length()) {
                 val j = joints.optJSONObject(ji) ?: continue
                 val nodeIdx = j.optInt("node", -1)
-                if (nodeIdx >= 0) nodes += nodeIdx
+                if (nodeIdx >= 0) nodesList += nodeIdx
                 if (ji == 0) {
                     stiffness = j.optDouble("stiffness", 1.0).toFloat()
                     gravity = j.optDouble("gravityPower", 0.25).toFloat()
@@ -463,14 +498,20 @@ object GlbVrmParser {
                     radius = j.optDouble("hitRadius", 0.02).toFloat()
                 }
             }
-            if (nodes.size >= 2) {
+            if (nodesList.size >= 2) {
+                val chainName = s.optString("name", "spring_$i")
+                val role = VrmSpringChain.inferRole(chainName)
+                val (radX, radZ) = radialDirForRoot(nodesList.first(), nodes, facesNegativeZ)
                 result += VrmSpringChain(
-                    name = s.optString("name", "spring_$i"),
-                    jointNodeIndices = nodes,
+                    name = chainName,
+                    jointNodeIndices = nodesList,
                     stiffness = stiffness.coerceIn(0.05f, 4.0f),
                     gravityPower = gravity.coerceIn(0f, 2.0f),
                     dragForce = drag.coerceIn(0.05f, 0.98f),
                     hitRadius = radius.coerceIn(0.005f, 0.2f),
+                    role = role,
+                    radialDirX = radX,
+                    radialDirZ = radZ,
                 )
             }
         }
@@ -486,6 +527,7 @@ object GlbVrmParser {
         vrm0: JSONObject,
         nodes: JSONArray,
         humanoidNodeIndices: Set<Int>,
+        facesNegativeZ: Boolean,
     ): List<VrmSpringChain> {
         val groups = vrm0.optJSONObject("secondaryAnimation")?.optJSONArray("boneGroups") ?: return emptyList()
         val result = ArrayList<VrmSpringChain>(groups.length() * 2)
@@ -497,7 +539,6 @@ object GlbVrmParser {
                 outChain += cur
                 val children = nodes.optJSONObject(cur)?.optJSONArray("children") ?: break
                 if (children.length() == 0) break
-                // If a bone branches, pick first non-humanoid child for main strand & spawn sub-branches if needed.
                 var nextMain = -1
                 for (ci in 0 until children.length()) {
                     val childIdx = children.optInt(ci, -1)
@@ -525,13 +566,19 @@ object GlbVrmParser {
                 val strandNodes = mutableListOf<Int>()
                 collectStrand(rootIdx, visited, strandNodes)
                 if (strandNodes.isNotEmpty()) {
+                    val chainName = if (bones.length() > 1) "${groupName}_${bi}" else groupName
+                    val role = VrmSpringChain.inferRole(chainName)
+                    val (radX, radZ) = radialDirForRoot(rootIdx, nodes, facesNegativeZ)
                     result += VrmSpringChain(
-                        name = if (bones.length() > 1) "${groupName}_${bi}" else groupName,
+                        name = chainName,
                         jointNodeIndices = strandNodes,
                         stiffness = stiffness,
                         gravityPower = gravity,
                         dragForce = drag,
                         hitRadius = radius,
+                        role = role,
+                        radialDirX = radX,
+                        radialDirZ = radZ,
                     )
                 }
             }

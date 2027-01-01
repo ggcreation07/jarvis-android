@@ -225,11 +225,13 @@ private fun AssistBottomDock(
     var avatarStyle by remember { mutableStateOf(prefs.avatarStyle) }
     var assistantCategory by remember { mutableStateOf(prefs.assistantCategory) }
     var avatarCharacterId by remember { mutableStateOf(prefs.activeAvatarCharacterId()) }
+    var assistantAvatarSize by remember { mutableStateOf(prefs.assistantAvatarSize) }
     androidx.compose.runtime.DisposableEffect(prefs) {
         val listener = prefs.watch {
             avatarStyle = prefs.avatarStyle
             assistantCategory = prefs.assistantCategory
             avatarCharacterId = prefs.activeAvatarCharacterId()
+            assistantAvatarSize = prefs.assistantAvatarSize
         }
         onDispose { prefs.unwatch(listener) }
     }
@@ -317,8 +319,17 @@ private fun AssistBottomDock(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    val orbSize = minOf(maxWidth, if (avatarStyle == app.shilex.android.data.AvatarStyle.Anime) 280.dp else 240.dp)
-                    if (avatarStyle == app.shilex.android.data.AvatarStyle.Anime) {
+                    val isAnime = avatarStyle == app.shilex.android.data.AvatarStyle.Anime
+                    val config = androidx.compose.ui.platform.LocalConfiguration.current
+                    val frameSpec = remember(maxWidth, config.screenHeightDp, assistantAvatarSize, isAnime) {
+                        app.shilex.android.ui.AssistantOverlayFraming.computeAssistDock(
+                            availableWidthDp = maxWidth.value,
+                            availableHeightDp = config.screenHeightDp.toFloat(),
+                            avatarSize = assistantAvatarSize,
+                            isAnime = isAnime,
+                        )
+                    }
+                    if (isAnime) {
                         val activeSpec = remember(assistantCategory, avatarCharacterId) {
                             app.shilex.android.ui.AnimeCharacterCatalog.resolve(assistantCategory, avatarCharacterId)
                         }
@@ -327,17 +338,20 @@ private fun AssistBottomDock(
                         }
                         Box(
                             modifier = Modifier
-                                .size(orbSize)
-                                .aspectRatio(1f)
+                                .padding(
+                                    horizontal = frameSpec.safeMarginHorizontalDp.dp,
+                                    vertical = frameSpec.safeMarginBottomDp.dp,
+                                )
+                                .size(width = frameSpec.widthDp.dp, height = frameSpec.heightDp.dp)
                                 .background(
                                     brush = androidx.compose.ui.graphics.Brush.radialGradient(
                                         colors = listOf(
-                                            visualTheme.glowTop.copy(alpha = if (phase != Phase.Off) 0.24f else 0.14f),
+                                            visualTheme.glowTop.copy(alpha = if (phase != Phase.Off) 0.22f else 0.13f),
                                             visualTheme.glowBottom.copy(alpha = 0.08f),
                                             androidx.compose.ui.graphics.Color.Transparent,
                                         ),
                                     ),
-                                    shape = androidx.compose.foundation.shape.CircleShape,
+                                    shape = RoundedCornerShape(28.dp),
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -421,7 +435,7 @@ private fun AssistBottomDock(
                         HomeAssistOrb(
                             phase = phase,
                             level = level,
-                            modifier = Modifier.size(orbSize).aspectRatio(1f),
+                            modifier = Modifier.size(frameSpec.widthDp.dp).aspectRatio(1f),
                         )
                     }
                 }

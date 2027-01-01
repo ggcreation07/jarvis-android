@@ -86,6 +86,11 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     /** Active glowing anime character ID for the selected Male / Female category. */
     val avatarCharacterId: StateFlow<String> = _avatarCharacterId.asStateFlow()
 
+    private val _assistantAvatarSize = MutableStateFlow(settings.assistantAvatarSize)
+
+    /** Display size preset for the anime assistant on overlays and Home stage. */
+    val assistantAvatarSize: StateFlow<app.shilex.android.data.AssistantAvatarSize> = _assistantAvatarSize.asStateFlow()
+
     private val _busyCallMode = MutableStateFlow(settings.busyCallMode)
     val busyCallMode: StateFlow<Boolean> = _busyCallMode.asStateFlow()
 
@@ -110,6 +115,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         _assistantVoice.value = settings.voice
         _avatarStyle.value = settings.avatarStyle
         _avatarCharacterId.value = settings.activeAvatarCharacterId()
+        _assistantAvatarSize.value = settings.assistantAvatarSize
         _busyCallMode.value = settings.busyCallMode
         _busyAutoAnswer.value = settings.busyAutoAnswer
         _busyCallReason.value = settings.busyCallReason
@@ -245,6 +251,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         voice: String,
         avatarStyle: app.shilex.android.data.AvatarStyle,
         characterId: String,
+        avatarSize: app.shilex.android.data.AssistantAvatarSize = settings.assistantAvatarSize,
     ) {
         val oldVoice = settings.voice
         val normalizedName = AssistantCatalog.normalizeName(name, category)
@@ -254,11 +261,13 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         settings.voice = validVoice
         settings.avatarStyle = avatarStyle
         settings.setActiveAvatarCharacterId(characterId, category)
+        settings.assistantAvatarSize = avatarSize
         _assistantCategory.value = category
         _assistantName.value = settings.assistantName
         _assistantVoice.value = settings.voice
         _avatarStyle.value = avatarStyle
         _avatarCharacterId.value = settings.activeAvatarCharacterId(category)
+        _assistantAvatarSize.value = avatarSize
         session.notifyPersonaChanged(
             category = category,
             name = settings.assistantName,
@@ -276,6 +285,11 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         val category = settings.assistantCategory
         settings.setActiveAvatarCharacterId(characterId, category)
         _avatarCharacterId.value = settings.activeAvatarCharacterId(category)
+    }
+
+    fun setAssistantAvatarSize(size: app.shilex.android.data.AssistantAvatarSize) {
+        settings.assistantAvatarSize = size
+        _assistantAvatarSize.value = size
     }
 
     fun setBusyCallMode(on: Boolean) {
