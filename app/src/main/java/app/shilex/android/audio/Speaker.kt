@@ -353,12 +353,30 @@ class Speaker {
         if (gen != generation) return
 
         keep(batch.pcm, batch.sampleRate)
-        onAudioBatchPlayed?.invoke(batch.pcm, batch.sampleRate)
+        // Stream ~28ms slices to AudioTrack and lip-sync together so mouth shapes match each syllable
+        // instead of analyzing an entire 150-300ms batch ahead of actual audible playback.
+        val rawSliceBytes = ((batch.sampleRate * 28L) / 1000L).toInt() * 2
+        val sliceBytes = rawSliceBytes.coerceAtLeast(512) and 1.inv()
         var offset = 0
         while (offset < batch.pcm.size && gen == generation) {
-            val written = out.write(batch.pcm, offset, batch.pcm.size - offset, AudioTrack.WRITE_BLOCKING)
-            if (written <= 0) break
-            offset += written
+            val end = minOf(offset + sliceBytes, batch.pcm.size)
+            val chunkLen = (end - offset) and 1.inv()
+            if (chunkLen <= 0) break
+            val callback = onAudioBatchPlayed
+            if (callback != null) {
+                val slice = batch.pcm.copyOfRange(offset, offset + chunkLen)
+                callback(slice, batch.sampleRate)
+            }
+            var sliceOffset = offset
+            while (sliceOffset < offset + chunkLen && gen == generation) {
+                val written = out.write(batch.pcm, sliceOffset, (offset + chunkLen) - sliceOffset, AudioTrack.WRITE_BLOCKING)
+                if (written <= 0) {
+                    offset = batch.pcm.size
+                    break
+                }
+                sliceOffset += written
+            }
+            offset += chunkLen
         }
         if (out.playState == AudioTrack.PLAYSTATE_PLAYING) {
             LatencyTracker.record(LatencyTracker.Stage.FIRST_AUDIBLE_PLAYBACK)

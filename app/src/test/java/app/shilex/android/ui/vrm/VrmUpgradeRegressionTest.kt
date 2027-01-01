@@ -280,6 +280,181 @@ class VrmUpgradeRegressionTest {
         )
     }
 
+    @Test
+    fun idleAndListeningStayCalmWithoutLoopingAndWaveCuePlaysOnce() {
+        val controller = VrmMotionController()
+        val mina = AnimeCharacterCatalog.resolve(AssistantCategory.Female, "f_cloud")
+
+        // Word-boundary safety: substrings like "nahi", "this", "which" must NOT trigger Wave!
+        assertEquals(null, VrmActionMode.detectActionCue("nahi samajh aaya", AssistantCategory.Female))
+        assertEquals(null, VrmActionMode.detectActionCue("which one is this", AssistantCategory.Female))
+        assertEquals(VrmActionMode.Wave, VrmActionMode.detectActionCue("hello mina wave", AssistantCategory.Female))
+
+        // 15 seconds in Phase.Off must stay calm Idle (zero looping gestures).
+        repeat(900) {
+            val pose = controller.step(
+                dtSeconds = 1f / 60f,
+                phase = Phase.Off,
+                spec = mina,
+                emotion = AnimeEmotion.Happy,
+                signal = SpeechSignal(),
+            )
+            assertEquals("Phase.Off must stay calm Idle without looping", VrmActionMode.Idle, pose.activeAction)
+        }
+
+        // 15 seconds in Phase.Listening with plain question must stay attentive Poise.
+        repeat(900) {
+            val pose = controller.step(
+                dtSeconds = 1f / 60f,
+                phase = Phase.Listening,
+                spec = mina,
+                emotion = AnimeEmotion.Listening,
+                signal = SpeechSignal(turnSerial = 1),
+                userMessage = "nahi mujhe weather batao",
+            )
+            assertEquals("Phase.Listening must stay Poise without random loops", VrmActionMode.Poise, pose.activeAction)
+        }
+
+        // Explicit greeting triggers Wave ONCE, then returns cleanly to Idle after ~2.1s.
+        var sawWave = false
+        var settledBackToIdle = false
+        repeat(240) { i ->
+            val pose = controller.step(
+                dtSeconds = 1f / 60f,
+                phase = Phase.Speaking,
+                spec = mina,
+                emotion = AnimeEmotion.Happy,
+                signal = SpeechSignal(turnSerial = 2, hasLiveAudio = true, speakingEnvelope = 0.45f),
+                reply = "Hello! Kaise madad karu?",
+            )
+            if (pose.activeAction == VrmActionMode.Wave) sawWave = true
+            if (i > 180 && pose.activeAction == VrmActionMode.Idle) settledBackToIdle = true
+        }
+        assertTrue("Greeting cue should trigger Wave", sawWave)
+        assertTrue("One-shot Wave cue must settle back to Idle instead of looping forever", settledBackToIdle)
+    }
+
+    @Test
+    fun lipSyncTracksRealEnvelopeClosesOnSilenceAndDucksEmotionMouth() {
+        val solver = VrmExpressionSolver()
+        val mina = AnimeCharacterCatalog.resolve(AssistantCategory.Female, "f_cloud")
+        val personality = AnimePersonalityProfile.forSpec(mina)
+
+        val steadySignal = SpeechSignal(
+            hasLiveAudio = true,
+            speakingEnvelope = 0.65f,
+            syllablePulse = 0.1f,
+            speakingPaused = false,
+            visemeHint = "AA",
+        )
+        // Warm up to steady state.
+        var steadyAa = 0f
+        var happyDuringSpeech = 0f
+        repeat(30) {
+            val out = solver.solve(
+                dtSeconds = 1f / 60f,
+                phase = Phase.Speaking,
+                emotion = AnimeEmotion.Happy,
+                signal = steadySignal,
+                fallbackLevel = 0f,
+                userMessage = "",
+                reply = "Aaj mausam bahut accha hai",
+                personality = personality,
+            )
+            steadyAa = out.weights[VrmExpression.Aa] ?: 0f
+            happyDuringSpeech = out.weights[VrmExpression.Happy] ?: 0f
+        }
+        val samples = mutableListOf<Float>()
+        repeat(30) {
+            val out = solver.solve(
+                dtSeconds = 1f / 60f,
+                phase = Phase.Speaking,
+                emotion = AnimeEmotion.Happy,
+                signal = steadySignal,
+                fallbackLevel = 0f,
+                userMessage = "",
+                reply = "Aaj mausam bahut accha hai",
+                personality = personality,
+            )
+            samples += (out.weights[VrmExpression.Aa] ?: 0f)
+        }
+        val spread = (samples.maxOrNull() ?: 0f) - (samples.minOrNull() ?: 0f)
+        assertTrue("Steady audio envelope must NOT bounce with a fake oscillator (spread=$spread)", spread < 0.02f)
+        assertTrue("Open Aa vowel should be strong during live speech (got $steadyAa)", steadyAa > 0.50f)
+        assertTrue("Happy smile morph should duck during open Aa vowel (got $happyDuringSpeech)", happyDuringSpeech < 0.42f)
+
+        // Pause must close mouth cleanly within 150ms (9 frames at 60Hz).
+        val pausedSignal = steadySignal.copy(speakingPaused = true, speakingEnvelope = 0f, visemeHint = "MM")
+        var afterPauseAa = 1f
+        repeat(9) {
+            val out = solver.solve(
+                dtSeconds = 1f / 60f,
+                phase = Phase.Speaking,
+                emotion = AnimeEmotion.Happy,
+                signal = pausedSignal,
+                fallbackLevel = 0f,
+                userMessage = "",
+                reply = "",
+                personality = personality,
+            )
+            afterPauseAa = out.weights[VrmExpression.Aa] ?: 0f
+        }
+        assertTrue("Mouth must close cleanly on pause (got $afterPauseAa)", afterPauseAa < 0.08f)
+    }
+
+    @Test
+    fun walkAndRunBendKneesRealisticallyWithoutStraightLegLock() {
+        val mina = AnimeCharacterCatalog.resolve(AssistantCategory.Female, "f_cloud")
+
+        fun quatAngleDeg(q: Quat): Float {
+            val w = q.w.coerceIn(-1f, 1f)
+            return Math.toDegrees(2.0 * kotlin.math.acos(w.toDouble())).toFloat()
+        }
+
+        // WALK cycle: peak knee flexion >= 45° and stance leg keeps soft bend >= 6°
+        val walkCtrl = VrmMotionController()
+        var walkPeakDeg = 0f
+        var walkMinDeg = 180f
+        repeat(150) { i ->
+            val pose = walkCtrl.step(
+                dtSeconds = 1f / 60f,
+                phase = Phase.Off,
+                spec = mina,
+                emotion = AnimeEmotion.Neutral,
+                signal = SpeechSignal(),
+                explicitActionOverride = VrmActionMode.Walk,
+            )
+            if (i >= 45) {
+                val leftKnee = pose.boneRotations[VrmBone.LeftLowerLeg]?.let(::quatAngleDeg) ?: 0f
+                val rightKnee = pose.boneRotations[VrmBone.RightLowerLeg]?.let(::quatAngleDeg) ?: 0f
+                walkPeakDeg = maxOf(walkPeakDeg, leftKnee, rightKnee)
+                walkMinDeg = minOf(walkMinDeg, leftKnee, rightKnee)
+            }
+        }
+        assertTrue("Walk swing knee must visibly bend >= 45° (peak=$walkPeakDeg°)", walkPeakDeg >= 45f)
+        assertTrue("Walk stance knee must keep soft cushion >= 6° (min=$walkMinDeg°)", walkMinDeg >= 6f)
+
+        // RUN cycle: peak knee flexion >= 65°
+        val runCtrl = VrmMotionController()
+        var runPeakDeg = 0f
+        repeat(120) { i ->
+            val pose = runCtrl.step(
+                dtSeconds = 1f / 60f,
+                phase = Phase.Off,
+                spec = mina,
+                emotion = AnimeEmotion.Neutral,
+                signal = SpeechSignal(),
+                explicitActionOverride = VrmActionMode.Run,
+            )
+            if (i >= 45) {
+                val leftKnee = pose.boneRotations[VrmBone.LeftLowerLeg]?.let(::quatAngleDeg) ?: 0f
+                val rightKnee = pose.boneRotations[VrmBone.RightLowerLeg]?.let(::quatAngleDeg) ?: 0f
+                runPeakDeg = maxOf(runPeakDeg, leftKnee, rightKnee)
+            }
+        }
+        assertTrue("Run swing knee must bend deeply >= 65° (peak=$runPeakDeg°)", runPeakDeg >= 65f)
+    }
+
     private fun buildSyntheticVrm0Glb(): ByteArray {
         val boneNames = listOf(
             "hips", "spine", "chest", "neck", "head", "leftEye",
