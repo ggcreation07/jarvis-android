@@ -125,6 +125,18 @@
         <intent>
             <action android:name="android.settings.SETTINGS" />
         </intent>
+        <!-- OEM autostart / background-protection managers so Settings can link directly when present. -->
+        <package android:name="com.miui.securitycenter" />
+        <package android:name="com.coloros.safecenter" />
+        <package android:name="com.oplus.safecenter" />
+        <package android:name="com.oppo.safe" />
+        <package android:name="com.oneplus.security" />
+        <package android:name="com.iqoo.secure" />
+        <package android:name="com.vivo.permissionmanager" />
+        <package android:name="com.huawei.systemmanager" />
+        <package android:name="com.samsung.android.lool" />
+        <package android:name="com.samsung.android.sm_cn" />
+        <package android:name="com.transsion.phonemanager" />
     </queries>
 
     <!-- Ads don't use a Topics interest profile or attribution reporting. -->
@@ -179,6 +191,7 @@
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
             android:taskAffinity=""
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|density"
             android:theme="@style/Theme.Shilex.Assist"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -198,6 +211,7 @@
         <service
             android:name=".assist.JarvisInteractionService"
             android:exported="true"
+            android:stopWithTask="false"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_VOICE_INTERACTION">
             <meta-data
@@ -210,10 +224,12 @@
         <service
             android:name=".assist.JarvisSessionService"
             android:exported="true"
+            android:stopWithTask="false"
             android:permission="android.permission.BIND_VOICE_INTERACTION" />
         <service
             android:name=".assist.JarvisRecognitionService"
             android:exported="true"
+            android:stopWithTask="false"
             android:label="@string/app_name">
             <meta-data
                 android:name="android.speech"

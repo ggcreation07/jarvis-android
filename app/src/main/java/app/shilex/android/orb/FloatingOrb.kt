@@ -90,18 +90,34 @@ object FloatingOrb {
 
     /** Brings the large 4:4 assistant orb straight to bottom-center above the Home button. */
     fun showFromHomeButton(context: Context) {
+        showFromHomeButtonOrFallback(context) {}
+    }
+
+    /**
+     * Attempts to show the Home-button floating overlay; invokes [onFailed] if Android/OEM blocks
+     * `addView` (e.g. MIUI/ColorOS/Vivo background pop-up restriction) so caller can open [AssistActivity].
+     */
+    fun showFromHomeButtonOrFallback(context: Context, onFailed: () -> Unit): Boolean {
         val app = context.applicationContext
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            main.post { showFromHomeButton(app) }
-            return
+            main.post {
+                if (!showFromHomeButtonOrFallback(app, onFailed)) {
+                    onFailed()
+                }
+            }
+            return true
         }
         homeAssistVisible = true
         anchoredBottomCenter = true
         appVisible = false
-        applySync(app)
-        if (host != null) {
+        val ok = applySync(app)
+        if (ok && host != null) {
             applySize(app, active = true, forceBottomCenter = true)
         }
+        if (!ok) {
+            homeAssistVisible = false
+        }
+        return ok
     }
 
     /** Hides ONLY the Home-button animation (e.g. on Back press or entering app) without stopping JARVIS. */
@@ -121,18 +137,23 @@ object FloatingOrb {
         main.post { applySync(app) }
     }
 
-    private fun applySync(app: Context) {
+    private fun applySync(app: Context): Boolean {
         val settings = Settings(app)
         val sessionActive = VoiceSession.get(app).active || LocalTurn.get(app).active
         val roamWanted = settings.companionRoamEnabled && settings.avatarStyle == AvatarStyle.Anime
         if (!sessionActive) homeAssistVisible = false
         val want = (homeAssistVisible && sessionActive || roamWanted) && allowed(app) && !appVisible
-        if (want && host == null) {
-            show(app, startActive = sessionActive, startRoaming = roamWanted && !sessionActive)
-        } else if (!want && host != null) {
-            hide(app)
-        } else if (want && host != null && !roamWanted) {
-            applySize(app, active = sessionActive, forceBottomCenter = false)
+        return when {
+            want && host == null -> show(app, startActive = sessionActive, startRoaming = roamWanted && !sessionActive)
+            !want && host != null -> {
+                hide(app)
+                true
+            }
+            want && host != null && !roamWanted -> {
+                applySize(app, active = sessionActive, forceBottomCenter = false)
+                true
+            }
+            else -> want
         }
     }
 
@@ -186,8 +207,11 @@ object FloatingOrb {
         update(context, p)
     }
 
-    private fun show(context: Context, startActive: Boolean, startRoaming: Boolean = false) {
-        val windows = context.getSystemService(WindowManager::class.java)
+    private fun show(context: Context, startActive: Boolean, startRoaming: Boolean = false): Boolean {
+        val overlayContext = OverlayHost.buildOverlayContext(context)
+        val windows = overlayContext.getSystemService(WindowManager::class.java)
+            ?: context.getSystemService(WindowManager::class.java)
+            ?: return false
         val dm = context.resources.displayMetrics
         val density = dm.density.coerceAtLeast(1f)
         val settings = Settings(context)
@@ -233,8 +257,12 @@ object FloatingOrb {
             dimAmount = 0f
             x = startX
             y = startY
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
-        val orb = OverlayHost(context, onBack = null)
+        val orb = OverlayHost(overlayContext, onBack = null)
+        val openResult = runCatching {
         orb.open {
             val session = VoiceSession.get(context)
             val local = LocalTurn.get(context)
@@ -525,28 +553,42 @@ object FloatingOrb {
                 }
             }
         }
-        runCatching { windows.addView(orb.view, p) }
+        }
+        if (openResult.isFailure) {
+            Diag.w("orb: open failed (${openResult.exceptionOrNull()?.javaClass?.simpleName})")
+            orb.close()
+            return false
+        }
+        val added = runCatching { windows.addView(orb.view, p) }
             .onSuccess {
                 host = orb
                 params = p
                 Diag.i("orb: shown (active=$startActive, anime=$startAnime, size=${frameSpec.widthDp.roundToInt()}x${frameSpec.heightDp.roundToInt()}dp)")
             }
-            .onFailure { Diag.w("orb: couldn't show (${it.javaClass.simpleName})") }
+            .onFailure {
+                Diag.w("orb: couldn't show (${it.javaClass.simpleName}: ${it.message})")
+                orb.close()
+            }
+            .isSuccess
+        return added
     }
 
     /** Hides the compact floating overlay and launches [FullScreenAnimeStage] while keeping the live session running. */
     private fun openFullScreenStage(context: Context) {
         dismiss(context)
-        context.startActivity(
-            Intent(context, AssistActivity::class.java)
-                .putExtra(AssistActivity.EXTRA_START_FULLSCREEN, true)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
-        )
+        runCatching {
+            context.startActivity(
+                Intent(context, AssistActivity::class.java)
+                    .putExtra(AssistActivity.EXTRA_START_FULLSCREEN, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            )
+        }.onFailure { err -> Diag.w("orb: failed opening full-screen stage (${err.javaClass.simpleName})") }
     }
 
     private fun hide(context: Context) {
         val orb = host ?: return
-        runCatching { context.getSystemService(WindowManager::class.java).removeView(orb.view) }
+        runCatching { orb.view.context.getSystemService(WindowManager::class.java)?.removeView(orb.view) }
+            .onFailure { runCatching { context.getSystemService(WindowManager::class.java)?.removeView(orb.view) } }
         orb.close()
         host = null
         params = null
@@ -601,11 +643,17 @@ object FloatingOrb {
 
     private fun update(context: Context, p: WindowManager.LayoutParams) {
         val view = host?.view ?: return
-        runCatching { context.getSystemService(WindowManager::class.java).updateViewLayout(view, p) }
+        runCatching {
+            (view.context.getSystemService(WindowManager::class.java)
+                ?: context.getSystemService(WindowManager::class.java))
+                ?.updateViewLayout(view, p)
+        }
     }
 
     /** The app asks for the mic or the key; the orb can't. */
     fun openApp(context: Context) {
-        context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        runCatching {
+            context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { err -> Diag.w("orb: openApp failed (${err.javaClass.simpleName})") }
     }
 }

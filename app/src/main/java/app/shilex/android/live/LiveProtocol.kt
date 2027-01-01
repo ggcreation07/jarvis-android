@@ -98,11 +98,14 @@ object LiveProtocol {
             .toString()
     }
 
-    /** A note from the app itself (not the user's words), e.g. a permission answer. */
-    fun appNoteMessage(note: String): String {
+    /**
+     * A note from the app itself (not the user's words), e.g. a permission answer or silent context update.
+     * Pass [expectReply] = true only when the model should immediately speak a reply to the note.
+     */
+    fun appNoteMessage(note: String, expectReply: Boolean = false): String {
         val turn = JSONObject().put("role", "user")
             .put("parts", JSONArray().put(JSONObject().put("text", "[Note from the app, not the user] $note")))
-        return JSONObject().put("clientContent", JSONObject().put("turns", JSONArray().put(turn)).put("turnComplete", true))
+        return JSONObject().put("clientContent", JSONObject().put("turns", JSONArray().put(turn)).put("turnComplete", expectReply))
             .toString()
     }
 
@@ -190,5 +193,23 @@ object LiveProtocol {
     fun isInvalidResumeClose(code: Int, reason: String): Boolean {
         val lower = reason.lowercase()
         return "resume" in lower || "session" in lower || "handle" in lower || code == 1007 || code == 1008
+    }
+}
+
+/** Suppresses identical repeated notes/notices within [cooldownMs] without relying on Android APIs. */
+internal class NoteDeduplicator(private val cooldownMs: Long) {
+    private var lastText: String? = null
+    private var lastSentMs: Long = Long.MIN_VALUE
+
+    @Synchronized
+    fun shouldSend(text: String, nowMs: Long): Boolean {
+        val normalized = text.trim()
+        if (normalized.isEmpty()) return false
+        val same = normalized == lastText
+        val elapsed = if (lastSentMs == Long.MIN_VALUE) Long.MAX_VALUE else nowMs - lastSentMs
+        if (same && elapsed in 0L until cooldownMs) return false
+        lastText = normalized
+        lastSentMs = nowMs
+        return true
     }
 }

@@ -41,6 +41,7 @@ import app.shilex.android.live.LiveClient
 import app.shilex.android.live.LiveEvent
 import app.shilex.android.learn.Habits
 import app.shilex.android.live.LiveProtocol
+import app.shilex.android.live.NoteDeduplicator
 import app.shilex.android.local.LocalTurn
 import app.shilex.android.media.AttachmentKind
 import app.shilex.android.media.ChatAttachment
@@ -146,6 +147,8 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         isSessionReady = { wanted && socketReady && !busyCallActive },
         onFrame = { jpeg -> client.sendVideo(jpeg) },
     )
+    private val speakerNoteDeduplicator = NoteDeduplicator(SPEAKER_NOTE_DEDUP_MS)
+    private val screenShareNoteDeduplicator = NoteDeduplicator(SCREEN_SHARE_NOTE_DEDUP_MS)
     private val tools = ToolRunner(
         app,
         http,
@@ -153,7 +156,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         answer = { client.send(LiveProtocol.toolResponseMessage(it)) },
         askPermission = { permission -> _state.update { it.copy(permissionNeeded = permission) } },
         onScreen = { screenVisible },
-        note = { if (wanted) client.send(LiveProtocol.appNoteMessage(it)) },
+        note = { if (wanted) client.send(LiveProtocol.appNoteMessage(it, expectReply = true)) },
         endSoon = ::endAfterReply,
         onScreenShare = { enabled -> if (enabled) screenShare.start() else screenShare.stop() },
         onLiveFrame = { jpeg -> if (wanted && socketReady && !busyCallActive) client.sendVideo(jpeg) },
@@ -599,7 +602,10 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             else -> return
         }
         if (announce && wanted && socketReady && outcome.code != "not_sharing" && outcome.code != "already_sharing") {
-            client.send(LiveProtocol.appNoteMessage("Live screen share status: ${outcome.message}"))
+            val statusNote = "Live screen share status: ${outcome.message}"
+            if (screenShareNoteDeduplicator.shouldSend(statusNote, SystemClock.elapsedRealtime())) {
+                client.send(LiveProtocol.appNoteMessage(statusNote, expectReply = false))
+            }
         }
     }
 
@@ -641,7 +647,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     /** Injects a proactive real-time note into the active Gemini session; returns false if socket isn't ready. */
     fun notifyIncoming(noteText: String): Boolean {
         if (!wanted || !socketReady || inActiveCall) return false
-        client.send(LiveProtocol.appNoteMessage(noteText))
+        client.send(LiveProtocol.appNoteMessage(noteText, expectReply = true))
         return true
     }
 
@@ -931,7 +937,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     fun permissionAnswered(granted: Boolean) {
         val permission = _state.value.permissionNeeded ?: return
         _state.update { it.copy(permissionNeeded = null) }
-        if (wanted && socketReady) client.send(LiveProtocol.appNoteMessage(ToolRunner.permissionNote(permission, granted)))
+        if (wanted && socketReady) client.send(LiveProtocol.appNoteMessage(ToolRunner.permissionNote(permission, granted), expectReply = true))
     }
 
     fun micUnavailable() {
@@ -1246,7 +1252,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 if (textToSend != null) {
                     if (!busyCallActive) {
                         tools.userSpoke(textToSend)
-                        maybeToggleScreenShare(textToSend, announce = true)
+                        maybeToggleScreenShare(textToSend, announce = false)
                     }
                     if (!client.send(LiveProtocol.userTextMessage(textToSend))) {
                         pendingText = textToSend
@@ -1573,7 +1579,9 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                             ""
                         }
                         val note = SpeakerContextBuilder.speakerSwitchNote(match, snapshot)
-                        if (note.isNotBlank()) client.send(LiveProtocol.appNoteMessage(note))
+                        if (note.isNotBlank() && speakerNoteDeduplicator.shouldSend(note, SystemClock.elapsedRealtime())) {
+                            client.send(LiveProtocol.appNoteMessage(note, expectReply = false))
+                        }
                     }
                 }
             }
@@ -1686,7 +1694,9 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             }
         }
         private const val DROP_TIMEOUT_MS = 1_200L
-        private const val DEFAULT_ECHO_TAIL_MS = 260L
+        private const val DEFAULT_ECHO_TAIL_MS = 460L
+        private const val SPEAKER_NOTE_DEDUP_MS = 4_500L
+        private const val SCREEN_SHARE_NOTE_DEDUP_MS = 4_000L
         // Speakerphone hardware latency + room reverb + modem jitter require a wider guard tail.
         internal const val BUSY_CALL_ECHO_TAIL_MS = 420L
         private const val LOUD_LEVEL = 3_000f // a clear voice near the phone

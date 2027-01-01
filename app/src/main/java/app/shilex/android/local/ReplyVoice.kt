@@ -12,6 +12,7 @@ import app.shilex.android.audio.SpeechExpressionBus
 import app.shilex.android.audio.VoiceVolume
 import app.shilex.android.data.AssistantCategory
 import app.shilex.android.data.Settings
+import app.shilex.android.live.NoteDeduplicator
 import app.shilex.android.notify.CallAudioBridge
 import java.util.Locale
 
@@ -27,6 +28,7 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
     private var partDone: ((Int) -> Unit)? = null
     private var lastPart = 0
     private var pendingReply: Pair<String, Float>? = null
+    private val noticeDeduplicator = NoteDeduplicator(NOTICE_DEDUP_MS)
     private val pendingTimeout = Runnable {
         if (pendingReply != null && !ready) {
             pendingReply = null
@@ -186,6 +188,10 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
 
     /** Says [text] outside a turn, once the voice has started if it wasn't yet. */
     fun notice(text: String) {
+        if (!noticeDeduplicator.shouldSend(text, android.os.SystemClock.elapsedRealtime())) {
+            Diag.i("local: skipped duplicate notice")
+            return
+        }
         warmUp()
         main.postDelayed({
             val voice = tts?.takeIf { ready }
@@ -265,6 +271,7 @@ class ReplyVoice(private val context: Context, private val main: Handler, privat
     companion object {
         const val WARMUP_MS = 1_200L
         private const val WARMUP_TIMEOUT_MS = 1_800L
+        private const val NOTICE_DEDUP_MS = 3_000L
         private const val REPLY = "reply"
         private const val LOUD_NOTICE = "loud_notice"
         private const val PART = "part:"

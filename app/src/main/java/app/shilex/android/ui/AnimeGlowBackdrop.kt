@@ -99,27 +99,28 @@ fun AnimeGlowBackdrop(
 
         // Drifting luminous gradient orbs (GIF-like colorful living motion)
         val poolA = Offset(
-            x = w * (0.28f + 0.18f * sin(drift)),
-            y = h * (0.26f + 0.10f * cos(drift * 0.8f)),
+            x = w * (0.34f + 0.10f * sin(drift)),
+            y = h * (0.30f + 0.08f * cos(drift * 0.8f)),
         )
         val poolB = Offset(
-            x = w * (0.74f + 0.15f * cos(drift * 0.9f + 0.8f)),
-            y = h * (0.64f + 0.10f * sin(drift * 1.1f)),
+            x = w * (0.66f + 0.09f * cos(drift * 0.9f + 0.8f)),
+            y = h * (0.56f + 0.08f * sin(drift * 1.1f)),
         )
         val poolC = Offset(
-            x = w * (0.52f + 0.12f * sin(drift * 1.3f + 2.2f)),
-            y = h * (0.44f + 0.08f * cos(drift * 0.7f)),
+            x = w * (0.50f + 0.08f * sin(drift * 1.3f + 2.2f)),
+            y = h * (0.42f + 0.06f * cos(drift * 0.7f)),
         )
-        val rA = maxDim * (if (transparentOverlay) 0.52f else 0.58f) * (0.94f + 0.10f * breathe)
-        val rB = maxDim * (if (transparentOverlay) 0.46f else 0.52f)
-        val alphaScale = if (transparentOverlay) 0.24f * phaseEnergy else 0.34f * phaseEnergy
+        val rA = (if (transparentOverlay) minDim * 0.43f else maxDim * 0.58f) * (0.94f + 0.08f * breathe)
+        val rB = (if (transparentOverlay) minDim * 0.39f else maxDim * 0.52f)
+        val rC = (if (transparentOverlay) minDim * 0.44f else minDim * 0.58f) * (0.96f + 0.06f * breathe)
+        val alphaScale = if (transparentOverlay) 0.22f * phaseEnergy else 0.34f * phaseEnergy
         val blend = if (transparentOverlay) BlendMode.SrcOver else BlendMode.Screen
 
         drawCircle(
             brush = Brush.radialGradient(
                 colorStops = arrayOf(
                     0.0f to jadeOrMint.copy(alpha = alphaScale * 1.05f),
-                    0.50f to primaryGlow.copy(alpha = alphaScale * 0.35f),
+                    0.46f to primaryGlow.copy(alpha = alphaScale * 0.32f),
                     1.0f to Color.Transparent,
                 ),
                 center = poolA,
@@ -132,8 +133,8 @@ fun AnimeGlowBackdrop(
         drawCircle(
             brush = Brush.radialGradient(
                 colorStops = arrayOf(
-                    0.0f to coralOrPink.copy(alpha = alphaScale * 0.92f),
-                    0.52f to secondaryGlow.copy(alpha = alphaScale * 0.28f),
+                    0.0f to coralOrPink.copy(alpha = alphaScale * 0.90f),
+                    0.48f to secondaryGlow.copy(alpha = alphaScale * 0.26f),
                     1.0f to Color.Transparent,
                 ),
                 center = poolB,
@@ -146,31 +147,33 @@ fun AnimeGlowBackdrop(
         drawCircle(
             brush = Brush.radialGradient(
                 colorStops = arrayOf(
-                    0.0f to cyanOrViolet.copy(alpha = alphaScale * (0.55f + 0.22f * breathe)),
-                    0.55f to accentGlow.copy(alpha = alphaScale * 0.18f),
+                    0.0f to cyanOrViolet.copy(alpha = alphaScale * (0.52f + 0.20f * breathe)),
+                    0.50f to accentGlow.copy(alpha = alphaScale * 0.16f),
                     1.0f to Color.Transparent,
                 ),
                 center = poolC,
-                radius = minDim * (0.58f + 0.06f * breathe),
+                radius = rC,
             ),
-            radius = minDim * (0.58f + 0.06f * breathe),
+            radius = rC,
             center = poolC,
             blendMode = blend,
         )
 
-        // Soft glowing aura ring framing Mina behind the character
-        val ringCenter = Offset(w * 0.5f, h * if (transparentOverlay) 0.48f else 0.44f)
-        val ringRadius = minDim * (0.34f + 0.025f * breathe)
-        drawCircle(
-            brush = Brush.sweepGradient(
-                colors = listOf(jadeOrMint, cyanOrViolet, coralOrPink, jadeOrMint),
+        // Draw the glowing aura ring only on the full-screen stage (keeps Home/overlays 100% borderless & frameless).
+        if (!transparentOverlay) {
+            val ringCenter = Offset(w * 0.5f, h * 0.44f)
+            val ringRadius = minDim * (0.34f + 0.025f * breathe)
+            drawCircle(
+                brush = Brush.sweepGradient(
+                    colors = listOf(jadeOrMint, cyanOrViolet, coralOrPink, jadeOrMint),
+                    center = ringCenter,
+                ),
+                radius = ringRadius,
                 center = ringCenter,
-            ),
-            radius = ringRadius,
-            center = ringCenter,
-            alpha = (if (transparentOverlay) 0.14f else 0.20f) * phaseEnergy,
-            style = Stroke(width = (minDim * 0.012f).coerceIn(1.5f, 4.5f)),
-        )
+                alpha = 0.20f * phaseEnergy,
+                style = Stroke(width = (minDim * 0.012f).coerceIn(1.5f, 4.5f)),
+            )
+        }
 
         // Floating bokeh / sparkle motes gently rising & twinkling
         val moteCount = if (transparentOverlay) 7 else 14

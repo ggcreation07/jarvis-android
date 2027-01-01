@@ -93,6 +93,15 @@ class VoiceService : Service() {
         return if (active) START_STICKY else START_NOT_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val active = VoiceSession.get(this).active || LocalTurn.get(this).active
+        if (!active) {
+            releaseWakeLock()
+            stopSelf()
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         _wakeState.value = WakeState.Off
         wake.stop()
@@ -115,6 +124,9 @@ class VoiceService : Service() {
             acquireWakeLock()
             if (!show(sessionNotification())) {
                 releaseWakeLock()
+                // Avoid leaving VoiceSession/LocalTurn stuck thinking the mic service is alive on OEM/Android 14+ blocks.
+                runCatching { VoiceSession.get(this).stop("foreground service blocked") }
+                runCatching { LocalTurn.get(this).stop() }
                 stopSelf()
             }
             return
@@ -130,7 +142,9 @@ class VoiceService : Service() {
         if (!foreground) {
             show(sessionNotification())
         }
-        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        if (foreground) {
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        }
         foreground = false
         stopSelf()
     }
@@ -275,17 +289,19 @@ class VoiceService : Service() {
         .build()
 
     private fun builder(channel: String): NotificationCompat.Builder {
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL, "Listening", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Shown while ${Branding.ASSISTANT_NAME} can hear you."
-            },
-        )
-        manager.createNotificationChannel(
-            NotificationChannel(STANDBY_CHANNEL, "Waiting for the wake word", NotificationManager.IMPORTANCE_MIN).apply {
-                description = "Required by Android while the wake word is on. Silent and minimized."
-            },
-        )
+        runCatching {
+            val manager = getSystemService(NotificationManager::class.java) ?: return@runCatching
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL, "Listening", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "Shown while ${Branding.ASSISTANT_NAME} can hear you."
+                },
+            )
+            manager.createNotificationChannel(
+                NotificationChannel(STANDBY_CHANNEL, "Waiting for the wake word", NotificationManager.IMPORTANCE_MIN).apply {
+                    description = "Required by Android while the wake word is on. Silent and minimized."
+                },
+            )
+        }
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, channel)
             .setSmallIcon(R.drawable.ic_notification)

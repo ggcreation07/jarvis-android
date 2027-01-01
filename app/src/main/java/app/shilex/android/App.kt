@@ -17,9 +17,16 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        Diag.start(DiagFile(filesDir))
-        app.shilex.android.assistant.LatencyTracker.init(filesDir)
-        FloatingOrb.sync(this)
+        val unlocked = runCatching {
+            getSystemService(android.os.UserManager::class.java)?.isUserUnlocked ?: true
+        }.getOrDefault(true)
+        if (!unlocked) {
+            // Avoid crashing on credential-encrypted storage if an OEM starts the process pre-unlock.
+            return
+        }
+        runCatching { Diag.start(DiagFile(filesDir)) }
+        runCatching { app.shilex.android.assistant.LatencyTracker.init(filesDir) }
+        runCatching { FloatingOrb.sync(this) }
         runCatching {
             ContextCompat.registerReceiver(
                 this,

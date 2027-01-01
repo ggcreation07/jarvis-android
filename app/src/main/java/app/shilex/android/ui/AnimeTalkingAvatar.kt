@@ -15,13 +15,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -275,6 +279,7 @@ fun AnimeTalkingAvatar(
     stageShoulderPopR: Float = 0f,
     explicitActionOverride: VrmActionMode? = null,
     allow3D: Boolean = true,
+    bottomFadeColor: Color = Color.Transparent,
     contentDescription: String? = null,
 ) {
     val context = LocalContext.current
@@ -537,6 +542,30 @@ fun AnimeTalkingAvatar(
     }
 
     if (activeVrm != null) {
+        val vrmModifier = if (!showFullBody) {
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                .drawWithContent {
+                    drawContent()
+                    // Smooth curved vertical fade dissolves the hard waist/hip cut-out like the 2D anime portraits.
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.00f to Color.Black,
+                                0.63f to Color.Black,
+                                0.74f to Color.Black.copy(alpha = 0.70f),
+                                0.85f to Color.Black.copy(alpha = 0.28f),
+                                0.96f to Color.Transparent,
+                                1.00f to Color.Transparent,
+                            ),
+                        ),
+                        blendMode = BlendMode.DstIn,
+                    )
+                }
+        } else {
+            Modifier.fillMaxSize()
+        }
         Box(
             modifier = semanticsMod,
             contentAlignment = Alignment.Center,
@@ -553,9 +582,47 @@ fun AnimeTalkingAvatar(
                 showFullBody = showFullBody,
                 stageMotionStyle = stageMotionStyle,
                 explicitActionOverride = explicitActionOverride,
-                modifier = Modifier.fillMaxSize(),
+                modifier = vrmModifier,
                 onRenderError = { reason -> vrmRenderError = reason },
             )
+            if (!showFullBody) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+                    // Soft luminous mist band softens the waist dissolve edge without looking boxy.
+                    if (showAmbientMist) {
+                        val mistCenter = Offset(w * 0.5f, h * 0.82f)
+                        drawOval(
+                            brush = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.00f to glowPalette.primary.copy(alpha = 0.16f),
+                                    0.48f to glowPalette.secondary.copy(alpha = 0.10f),
+                                    1.00f to Color.Transparent,
+                                ),
+                                center = mistCenter,
+                                radius = w * 0.50f,
+                            ),
+                            topLeft = Offset(0f, h * 0.66f),
+                            size = androidx.compose.ui.geometry.Size(w, h * 0.34f),
+                        )
+                    }
+                    // Guaranteed GPU-independent fade-to-screen-background scrim on opaque pages (e.g. HomeScreen).
+                    if (bottomFadeColor != Color.Transparent) {
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.00f to Color.Transparent,
+                                    0.64f to Color.Transparent,
+                                    0.76f to bottomFadeColor.copy(alpha = 0.38f),
+                                    0.87f to bottomFadeColor.copy(alpha = 0.78f),
+                                    0.96f to bottomFadeColor,
+                                    1.00f to bottomFadeColor,
+                                ),
+                            ),
+                        )
+                    }
+                }
+            }
         }
         return
     }

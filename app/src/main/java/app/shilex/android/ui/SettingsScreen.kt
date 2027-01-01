@@ -858,7 +858,11 @@ private fun VoiceControlContent(
     InfoRow(
         "Default assistant",
         if (isDefaultAssistant) {
-            "Active — long-press Home or press your earbuds button to talk."
+            if (!batteryExempt || !autoRevokeExempt) {
+                "Active — turn Battery Unrestricted & Unused-pause OFF so phone doesn't reset back to Google Assistant."
+            } else {
+                "Active — long-press Home or press your earbuds button to talk."
+            }
         } else {
             "Set $assistantName as your digital assistant to trigger from Home or earbuds."
         },
@@ -906,9 +910,25 @@ private fun VoiceControlContent(
             },
         ) {
             TextButton(
-                modifier = Modifier.testTag("auto_revoke_permission_button"),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("auto_revoke_permission_button"),
                 onClick = onOpenAutoRevoke,
             ) { Text(if (autoRevokeExempt) "Review" else "Turn off") }
+        }
+    }
+    val hasAutoStart = remember(context) { PermissionManager.hasAutoStartSettings(context) }
+    if (hasAutoStart) {
+        InfoRow(
+            "Autostart & background lock",
+            "On Xiaomi/Oppo/Realme/Vivo/Samsung phones, allow $assistantName to run in background so default assistant & settings stay ON.",
+        ) {
+            TextButton(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("oem_autostart_button"),
+                onClick = { PermissionManager.openAutoStartSettings(context) },
+            ) { Text("Open") }
         }
     }
 }

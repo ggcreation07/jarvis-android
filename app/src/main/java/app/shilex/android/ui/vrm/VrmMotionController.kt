@@ -758,19 +758,29 @@ class VrmMotionController internal constructor(
             0f
         }
 
-        val idleFactor = if (phase == Phase.Off && currentAction == VrmActionMode.Idle) 0.45f else 1.0f
-        val breath = sin(clock * (1.42f + voiceAmp * 0.22f)) * 0.72f +
-            sin(clock * 0.61f + 0.9f) * 0.28f
-        val weightShift = (sin(clock * 0.42f) * 0.72f + sin(clock * 0.23f + 1.4f) * 0.28f) * idleFactor
-        val fig8Depth = sin(clock * 0.84f + 0.6f) * 0.004f * idleFactor
-        val bounce = if (phase == Phase.Speaking) abs(sin(clock * 3.2f)) * (voiceAmp * 0.16f) else 0f
+        val breath = sin(clock * (1.48f + voiceAmp * 0.24f)) * 0.72f +
+            sin(clock * 0.63f + 0.9f) * 0.28f
+        val weightShift = sin(clock * 0.56f) * 0.68f + sin(clock * 0.31f + 1.4f) * 0.32f
+        val fig8Depth = sin(clock * 1.12f + 0.6f) * 0.008f
+        val microSway = sin(clock * 0.87f + 0.3f) * 0.60f + cos(clock * 0.43f + 2.1f) * 0.40f
+        val glanceWave = sin(clock * 0.48f + 0.8f) * 0.65f + sin(clock * 0.29f + 2.4f) * 0.35f
+        val listenNod = if (phase == Phase.Listening && signal.listeningEnvelope > 0.14f) {
+            sin(clock * 3.4f) * signal.listeningEnvelope.coerceIn(0f, 1f) * 4.2f
+        } else {
+            0f
+        }
+        val bounce = if (phase == Phase.Speaking) abs(sin(clock * 3.6f)) * (voiceAmp * 0.22f) else 0f
 
         var targetHips = Vec3.ZERO
-        var targetRootYaw = if (phase == Phase.Speaking) dec.bodyTurnYaw * (if (isFemale) 6f else 4f) else 0f
+        var targetRootYaw = when (phase) {
+            Phase.Speaking -> dec.bodyTurnYaw * (if (isFemale) 8.5f else 5.5f) + microSway * 2.2f
+            Phase.Listening -> microSway * 2.0f
+            else -> glanceWave * (if (isFemale) 3.4f else 2.0f)
+        }
         var leftHandTarget: Vec3? = null
         var rightHandTarget: Vec3? = null
-        var leftElbowPole = Vec3(-0.26f, 1.00f, -0.22f)
-        var rightElbowPole = Vec3(0.26f, 1.00f, -0.22f)
+        var leftElbowPole = Vec3(-0.28f, 1.02f, -0.20f)
+        var rightElbowPole = Vec3(0.28f, 1.02f, -0.20f)
         var leftFingerPose = FingerPose.Relaxed
         var rightFingerPose = FingerPose.Relaxed
         var leftFootTarget: Vec3? = null
@@ -783,58 +793,120 @@ class VrmMotionController internal constructor(
         var leftKneePole = Vec3(-0.09f, 0.50f, 0.85f)
         var rightKneePole = Vec3(0.09f, 0.50f, 0.85f)
 
-        var spinePitch = 1.2f + breath * (1.0f + voiceAmp * 0.5f) + (if (phase == Phase.Speaking) dec.bodyLeanY * 4.5f + speechPulse * 1.1f else 0f)
-        var spineRoll = (if (phase == Phase.Speaking) dec.bodyLeanX * 2.8f else 0f) + weightShift * (if (isFemale) -1.6f else -0.8f)
-        var spineYaw = (if (phase == Phase.Speaking) dec.bodyTurnYaw * 3.5f else 0f) + sin(clock * 0.37f + 0.7f) * 1.0f * idleFactor
-        var headPitch = (if (phase == Phase.Listening) -2.2f else 0f) + exprOut.eyePitchDeg * 0.22f +
-            breath * -0.7f + speechPulse * 1.8f
-        var headYaw = exprOut.eyeYawDeg * 0.34f + sin(clock * 0.39f + 0.4f) * 1.8f * idleFactor
-        var headRoll = (if (phase == Phase.Speaking) dec.bodyLeanX * -2.6f else 0f) +
-            (if (emotion == AnimeEmotion.Curiosity || phase == Phase.Listening) (if (isFemale) 4.8f else 2.6f) else weightShift * 1.1f)
+        var spinePitch = 1.4f +
+            breath * (1.85f + voiceAmp * 0.65f) +
+            (if (phase == Phase.Listening) 2.4f else 0f) +
+            (if (phase == Phase.Speaking) dec.bodyLeanY * 5.8f + speechPulse * 1.9f else microSway * 0.9f)
+        var spineRoll = (if (phase == Phase.Speaking) dec.bodyLeanX * 4.2f else 0f) +
+            weightShift * (if (isFemale) -3.1f else -1.8f)
+        var spineYaw = (if (phase == Phase.Speaking) dec.bodyTurnYaw * 5.2f else 0f) +
+            glanceWave * (if (isFemale) 3.2f else 2.0f) +
+            microSway * 1.4f
+        var headPitch = (if (phase == Phase.Listening) -2.4f + listenNod else 0f) +
+            exprOut.eyePitchDeg * 0.30f +
+            breath * -1.25f +
+            speechPulse * 2.6f +
+            sin(clock * 0.52f + 1.1f) * 1.6f
+        var headYaw = exprOut.eyeYawDeg * 0.45f +
+            glanceWave * (if (isFemale) 5.8f else 3.8f) +
+            (if (phase == Phase.Speaking) dec.bodyTurnYaw * 4.0f else 0f)
+        var headRoll = (if (phase == Phase.Speaking) dec.bodyLeanX * -4.2f else 0f) +
+            when {
+                emotion == AnimeEmotion.Curiosity || phase == Phase.Listening ->
+                    (if (isFemale) 6.0f else 3.4f) + sin(clock * 0.68f) * 1.6f
+                else -> weightShift * (if (isFemale) 2.8f else 1.5f) + sin(clock * 0.41f + 0.5f) * 1.8f
+            }
 
-        val clavicleBreath = breath * 1.4f
-        val shoulderLPop = (if (phase == Phase.Speaking) dec.shoulderPopL * 2.4f else 0f) + clavicleBreath
-        val shoulderRPop = (if (phase == Phase.Speaking) dec.shoulderPopR * 2.4f else 0f) + clavicleBreath
+        val clavicleBreath = breath * 2.3f
+        val shoulderLPop = (if (phase == Phase.Speaking) dec.shoulderPopL * 3.8f else 0f) + clavicleBreath + max(0f, weightShift) * 1.2f
+        val shoulderRPop = (if (phase == Phase.Speaking) dec.shoulderPopR * 3.8f else 0f) + clavicleBreath + max(0f, -weightShift) * 1.2f
         var waistY = 0f
+
+        // Smooth natural idle poise drift so hands visibly breathe, shift, and occasionally raise slightly in portrait view.
+        val idleWave = (sin(clock * 0.72f + 0.4f) * 0.5f + 0.5f)
+        val idlePoiseWave = ((sin(clock * 0.38f - 0.8f) - 0.35f) / 0.65f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
 
         when (currentAction) {
             VrmActionMode.Idle, VrmActionMode.Stand -> {
-                val shiftAmpX = (if (isFemale) 0.015f else 0.006f) * idleFactor
+                val shiftAmpX = if (isFemale) 0.028f else 0.015f
                 val hipX = weightShift * shiftAmpX
-                waistY = breath * 0.005f - 0.008f - abs(weightShift) * 0.004f
+                waistY = breath * 0.008f - 0.012f - abs(weightShift) * 0.009f
                 targetHips = Vec3(hipX, waistY, fig8Depth)
-                spineRoll += weightShift * (if (isFemale) -1.4f else -0.6f)
+                spineRoll += weightShift * (if (isFemale) -1.9f else -1.0f)
 
-                val speakLift = (if (phase == Phase.Speaking) voiceAmp * 0.09f else 0f)
-                val accentOpen = phase == Phase.Speaking && voiceAmp > 0.24f
-                leftHandTarget = Vec3(-0.18f - abs(hipX) * 0.2f, 0.89f + breath * 0.008f + speakLift * 0.45f, 0.05f + speakLift * 0.35f)
-                rightHandTarget = Vec3(0.18f + abs(hipX) * 0.2f, 0.89f + breath * 0.008f + speakLift, 0.06f + speakLift * 0.55f)
-                if (accentOpen && dec.armGestureL == ArmGesture.OpenExpress) {
-                    leftHandTarget = Vec3(-0.26f, 1.04f + speechPulse * 0.025f, 0.18f)
-                    leftFingerPose = FingerPose.OpenSpread
+                val speakLift = if (phase == Phase.Speaking) (0.04f + voiceAmp * 0.14f) else 0f
+                val armSwayL = sin(clock * 0.78f + 0.4f) * 0.022f
+                val armSwayR = cos(clock * 0.72f + 0.9f) * 0.024f
+
+                // Keep resting hands alive with soft natural drift and occasional chest-level warmth adjustment.
+                var lTarget = Vec3(
+                    x = -0.19f - abs(hipX) * 0.25f + armSwayL * 0.6f,
+                    y = 0.94f + breath * 0.014f + idleWave * 0.032f + speakLift * 0.55f,
+                    z = 0.08f + idleWave * 0.035f + speakLift * 0.48f,
+                )
+                var rTarget = Vec3(
+                    x = 0.19f + abs(hipX) * 0.25f - armSwayR * 0.6f,
+                    y = 0.95f + breath * 0.014f + idlePoiseWave * 0.13f + speakLift,
+                    z = 0.09f + idlePoiseWave * 0.09f + speakLift * 0.62f,
+                )
+
+                if (phase == Phase.Off && idlePoiseWave > 0.25f) {
+                    // Natural relaxed poise moment (soft hand drift near chest/waist, never stiff statue).
+                    rTarget = Vec3(
+                        x = 0.14f + sin(clock * 0.9f) * 0.025f,
+                        y = 0.98f + idlePoiseWave * 0.12f + breath * 0.01f,
+                        z = 0.11f + idlePoiseWave * 0.08f,
+                    )
+                    rightElbowPole = Vec3(0.30f, 1.00f, -0.14f)
                 }
-                if (accentOpen && dec.armGestureR == ArmGesture.OpenExpress) {
-                    rightHandTarget = Vec3(0.26f, 1.04f + speechPulse * 0.025f, 0.18f)
-                    rightFingerPose = FingerPose.OpenSpread
+
+                if (phase == Phase.Speaking && voiceAmp > 0.08f) {
+                    val accent = (0.35f + voiceAmp * 0.65f).coerceIn(0f, 1f)
+                    val gL = mapArmGesture(
+                        gesture = dec.armGestureL,
+                        isLeft = true,
+                        accent = accent,
+                        speechPulse = speechPulse,
+                        clock = clock,
+                        isFemale = isFemale,
+                    )
+                    val gR = mapArmGesture(
+                        gesture = dec.armGestureR,
+                        isLeft = false,
+                        accent = accent,
+                        speechPulse = speechPulse,
+                        clock = clock + 0.55f,
+                        isFemale = isFemale,
+                    )
+                    if (gL != null) {
+                        lTarget = lerpVec3(lTarget, gL.handTarget, accent)
+                        leftElbowPole = gL.elbowPole
+                        leftFingerPose = gL.fingerPose
+                    }
+                    if (gR != null) {
+                        rTarget = lerpVec3(rTarget, gR.handTarget, accent)
+                        rightElbowPole = gR.elbowPole
+                        rightFingerPose = gR.fingerPose
+                    }
                 }
-                if (phase == Phase.Speaking && dec.armGestureR == ArmGesture.HandOnChest && voiceAmp > 0.18f) {
-                    rightHandTarget = Vec3(0.07f, 1.13f, 0.17f)
-                    rightFingerPose = FingerPose.OpenSpread
-                }
-                // Grounded relaxed stance with subtle knee soften so legs never look locked rigid.
-                leftFootTarget = Vec3(-0.088f, FOOT_BASE_Y, -weightShift * 0.008f)
-                rightFootTarget = Vec3(0.088f, FOOT_BASE_Y, weightShift * 0.008f)
+                leftHandTarget = lTarget
+                rightHandTarget = rTarget
+
+                // Grounded contrapposto stance: relaxed unweighted leg bends gently at the knee.
+                leftFootTarget = Vec3(-0.088f, FOOT_BASE_Y + max(0f, -weightShift) * 0.008f, -weightShift * 0.026f)
+                rightFootTarget = Vec3(0.088f, FOOT_BASE_Y + max(0f, weightShift) * 0.008f, weightShift * 0.026f)
             }
             VrmActionMode.Poise -> {
-                waistY = breath * 0.004f - 0.010f
-                targetHips = Vec3((if (isFemale) 0.016f else 0.006f) + weightShift * 0.005f, waistY, 0.008f)
-                spineRoll += if (isFemale) -2.0f else -1.0f
-                headPitch -= 1.8f
-                headRoll += if (isFemale) 4.4f else 2.2f
-                leftHandTarget = Vec3(-0.18f, 0.89f, 0.06f)
-                rightHandTarget = Vec3(0.18f, 0.89f, 0.07f)
-                leftFootTarget = Vec3(-0.088f, FOOT_BASE_Y, 0.01f)
-                rightFootTarget = Vec3(0.088f, FOOT_BASE_Y, -0.01f)
+                waistY = breath * 0.008f - 0.014f
+                targetHips = Vec3((if (isFemale) 0.022f else 0.010f) + weightShift * 0.012f, waistY, 0.010f)
+                spineRoll += if (isFemale) -2.8f else -1.5f
+                headPitch += -2.0f + listenNod
+                headRoll += (if (isFemale) 5.2f else 2.8f) + sin(clock * 0.65f) * 1.4f
+                val listenLift = (signal.listeningEnvelope.coerceIn(0f, 1f) * 0.07f)
+                leftHandTarget = Vec3(-0.18f + sin(clock * 0.7f) * 0.018f, 0.96f + breath * 0.012f + listenLift * 0.4f, 0.10f)
+                rightHandTarget = Vec3(0.16f + cos(clock * 0.62f) * 0.018f, 1.03f + breath * 0.012f + listenLift, 0.14f)
+                leftFootTarget = Vec3(-0.088f, FOOT_BASE_Y, 0.018f)
+                rightFootTarget = Vec3(0.088f, FOOT_BASE_Y, -0.018f)
             }
             VrmActionMode.Walk, VrmActionMode.Catwalk -> {
                 val isCatwalk = currentAction == VrmActionMode.Catwalk && isFemale
@@ -1303,6 +1375,87 @@ class VrmMotionController internal constructor(
         val armLift: Float,
         val pitch: Float,
     )
+
+    private data class ArmGestureTarget(
+        val handTarget: Vec3,
+        val elbowPole: Vec3,
+        val fingerPose: FingerPose,
+    )
+
+    private fun lerpVec3(a: Vec3, b: Vec3, t: Float): Vec3 = Vec3(
+        x = a.x + (b.x - a.x) * t,
+        y = a.y + (b.y - a.y) * t,
+        z = a.z + (b.z - a.z) * t,
+    )
+
+    private fun mapArmGesture(
+        gesture: ArmGesture,
+        isLeft: Boolean,
+        accent: Float,
+        speechPulse: Float,
+        clock: Float,
+        isFemale: Boolean,
+    ): ArmGestureTarget? {
+        val side = if (isLeft) -1f else 1f
+        val pulse = speechPulse * 0.036f
+        val drift = sin(clock * 2.1f) * 0.018f * accent
+        return when (gesture) {
+            ArmGesture.Relaxed -> null
+            ArmGesture.OpenExpress -> ArmGestureTarget(
+                handTarget = Vec3(side * (0.25f + abs(drift)), 1.09f + pulse, 0.21f),
+                elbowPole = Vec3(side * 0.34f, 1.02f, -0.14f),
+                fingerPose = FingerPose.OpenSpread,
+            )
+            ArmGesture.HandOnChest -> ArmGestureTarget(
+                handTarget = Vec3(side * 0.068f, 1.15f + pulse * 0.55f, 0.19f),
+                elbowPole = Vec3(side * 0.26f, 1.02f, 0.08f),
+                fingerPose = FingerPose.OpenSpread,
+            )
+            ArmGesture.HandNearFace -> if (isFemale) {
+                ArmGestureTarget(
+                    handTarget = Vec3(side * 0.135f, 1.32f + pulse * 0.6f, 0.17f),
+                    elbowPole = Vec3(side * 0.28f, 1.08f, 0.08f),
+                    fingerPose = FingerPose.CheekCurl,
+                )
+            } else {
+                ArmGestureTarget(
+                    handTarget = Vec3(side * 0.20f, 1.12f + pulse * 0.5f, 0.19f),
+                    elbowPole = Vec3(side * 0.31f, 1.02f, -0.10f),
+                    fingerPose = FingerPose.Relaxed,
+                )
+            }
+            ArmGesture.ChinRest -> ArmGestureTarget(
+                handTarget = Vec3(side * 0.075f, 1.30f + drift * 0.5f, 0.17f),
+                elbowPole = Vec3(side * 0.24f, 1.04f, 0.08f),
+                fingerPose = FingerPose.Relaxed,
+            )
+            ArmGesture.PointExplain -> ArmGestureTarget(
+                handTarget = Vec3(side * 0.18f, 1.18f + pulse, 0.29f),
+                elbowPole = Vec3(side * 0.30f, 1.05f, -0.10f),
+                fingerPose = FingerPose.PointIndex,
+            )
+            ArmGesture.WaveArc -> ArmGestureTarget(
+                handTarget = Vec3(side * (0.28f + sin(clock * 5.2f) * 0.05f), 1.34f + drift, 0.16f),
+                elbowPole = Vec3(side * 0.37f, 1.14f, -0.06f),
+                fingerPose = FingerPose.Wave,
+            )
+            ArmGesture.RaiseHigh -> ArmGestureTarget(
+                handTarget = Vec3(side * 0.26f, 1.38f + pulse, 0.16f),
+                elbowPole = Vec3(side * 0.36f, 1.14f, -0.10f),
+                fingerPose = FingerPose.OpenSpread,
+            )
+            ArmGesture.CheerLift -> ArmGestureTarget(
+                handTarget = Vec3(side * 0.28f, 1.32f + abs(pulse) * 1.4f, 0.18f),
+                elbowPole = Vec3(side * 0.36f, 1.12f, -0.10f),
+                fingerPose = if (isFemale) FingerPose.Peace else FingerPose.OpenSpread,
+            )
+            ArmGesture.HipRest -> ArmGestureTarget(
+                handTarget = Vec3(side * 0.16f, 0.94f, 0.03f),
+                elbowPole = Vec3(side * 0.36f, 1.00f, -0.10f),
+                fingerPose = FingerPose.GentleFist,
+            )
+        }
+    }
 
     private fun applyFingerPose(
         out: MutableMap<VrmBone, Quat>,

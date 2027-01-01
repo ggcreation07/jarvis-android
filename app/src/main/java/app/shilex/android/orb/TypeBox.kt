@@ -45,7 +45,10 @@ object TypeBox {
 
     fun show(context: Context) {
         if (host != null) return
-        val windows = context.getSystemService(WindowManager::class.java)
+        val overlayContext = OverlayHost.buildOverlayContext(context)
+        val windows = overlayContext.getSystemService(WindowManager::class.java)
+            ?: context.getSystemService(WindowManager::class.java)
+            ?: return
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -56,7 +59,7 @@ object TypeBox {
             gravity = Gravity.BOTTOM
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
-        val box = OverlayHost(context) { hide(context) }
+        val box = OverlayHost(overlayContext) { hide(context) }
         box.view.setOnTouchListener { _, event ->
             if (event.actionMasked == android.view.MotionEvent.ACTION_OUTSIDE) hide(context)
             false
@@ -97,13 +100,20 @@ object TypeBox {
         }
         runCatching { windows.addView(box.view, params) }
             .onSuccess { host = box }
-            .onFailure { Diag.w("orb: type box failed (${it.javaClass.simpleName})") }
+            .onFailure {
+                Diag.w("orb: type box failed (${it.javaClass.simpleName})")
+                box.close()
+            }
     }
 
     fun hide(context: Context) {
         val box = host ?: return
         host = null
-        runCatching { context.getSystemService(WindowManager::class.java).removeView(box.view) }
+        runCatching {
+            (box.view.context.getSystemService(WindowManager::class.java)
+                ?: context.getSystemService(WindowManager::class.java))
+                ?.removeView(box.view)
+        }
         box.close()
     }
 

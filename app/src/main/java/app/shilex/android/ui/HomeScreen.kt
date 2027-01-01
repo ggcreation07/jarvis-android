@@ -284,39 +284,23 @@ fun HomeScreen(
                         val l = homePrefs.watch { roamEnabled = homePrefs.companionRoamEnabled }
                         onDispose { homePrefs.unwatch(l) }
                     }
+                    val screenBg = MaterialTheme.colorScheme.background
                     Box(
-                        modifier = orbModifier
-                            .border(
-                                width = 1.dp,
-                                brush = androidx.compose.ui.graphics.Brush.linearGradient(
-                                    colors = listOf(
-                                        spec.glowPrimary.copy(alpha = 0.48f),
-                                        visualTheme.accentAura.copy(alpha = 0.35f),
-                                        spec.glowSecondary.copy(alpha = 0.42f),
-                                    ),
-                                ),
-                                shape = RoundedCornerShape(32.dp),
-                            ),
+                        modifier = orbModifier,
                         contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(32.dp)),
-                        ) {
-                            AnimeGlowBackdrop(
-                                primaryGlow = spec.glowPrimary,
-                                secondaryGlow = spec.glowSecondary,
-                                accentGlow = visualTheme.accentAura,
-                                gradientTop = visualTheme.gradientTop,
-                                gradientMid = visualTheme.gradientMid,
-                                gradientBottom = visualTheme.gradientBottom,
-                                phase = now.orb,
-                                transparentOverlay = false,
-                                showFloorShadow = !hasChat,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
+                        AnimeGlowBackdrop(
+                            primaryGlow = spec.glowPrimary,
+                            secondaryGlow = spec.glowSecondary,
+                            accentGlow = visualTheme.accentAura,
+                            gradientTop = visualTheme.gradientTop,
+                            gradientMid = visualTheme.gradientMid,
+                            gradientBottom = visualTheme.gradientBottom,
+                            phase = now.orb,
+                            transparentOverlay = true,
+                            showFloorShadow = false,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                         AnimeTalkingAvatar(
                             category = assistantCategory,
                             characterId = avatarCharacterId,
@@ -324,6 +308,7 @@ fun HomeScreen(
                             level = level,
                             latestReply = lastAssistantReply,
                             latestUserMessage = lastUserMessage,
+                            bottomFadeColor = screenBg,
                             contentDescription = "$assistantName: ${now.title}",
                             modifier = Modifier.fillMaxSize(),
                         )

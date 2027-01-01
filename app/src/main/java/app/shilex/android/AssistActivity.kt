@@ -86,36 +86,37 @@ class AssistActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(EXTRA_START_FULLSCREEN, false) == true) {
             startFullScreenCounter++
         }
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-        window.setBackgroundDrawableResource(android.R.color.transparent)
-        window.attributes = window.attributes.apply { dimAmount = 0f }
+        runCatching { WindowCompat.setDecorFitsSystemWindows(window, false) }
+        runCatching {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            window.setBackgroundDrawableResource(android.R.color.transparent)
+            window.attributes = window.attributes.apply { dimAmount = 0f }
+        }
         setContent {
             ShilexTheme {
                 AssistBottomDock(
                     startFullScreenTrigger = startFullScreenCounter,
                     onDismissKeepRunning = { finish() },
                     onStopAndClose = {
-                        VoiceSession.get(this).stop("assist close")
-                        LocalTurn.get(this).stop()
+                        runCatching { VoiceSession.get(this).stop("assist close") }
+                        runCatching { LocalTurn.get(this).stop() }
                         finish()
                     },
                     onOpenApp = {
-                        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        runCatching {
+                            startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }.onFailure {
+                            Diag.w("assist: failed opening MainActivity (${it.javaClass.simpleName})")
+                        }
                         finish()
                     },
                     onRequestOverlay = {
-                        startActivity(
-                            Intent(
-                                AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                Uri.parse("package:$packageName"),
-                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
+                        app.shilex.android.permissions.PermissionManager.openOverlaySettings(this)
                     },
                 )
             }
         }
-        activateAssistant()
+        window?.decorView?.post { activateAssistant() } ?: activateAssistant()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -124,7 +125,7 @@ class AssistActivity : ComponentActivity() {
         if (intent.getBooleanExtra(EXTRA_START_FULLSCREEN, false)) {
             startFullScreenCounter++
         }
-        activateAssistant()
+        window?.decorView?.post { activateAssistant() } ?: activateAssistant()
     }
 
     override fun onResume() {
@@ -133,32 +134,45 @@ class AssistActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        FloatingOrb.sync(this)
+        runCatching { FloatingOrb.sync(this) }
     }
 
     private fun activateAssistant() {
-        val micAllowed = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (isFinishing || isDestroyed) return
+        val micAllowed = runCatching {
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
         if (!micAllowed) return
-        val keyguard = getSystemService(KeyguardManager::class.java)
-        if (!keyguard.isKeyguardLocked) {
+        val keyguard = runCatching { getSystemService(KeyguardManager::class.java) }.getOrNull()
+        if (keyguard == null || !keyguard.isKeyguardLocked) {
             beginListening()
             return
         }
-        keyguard.requestDismissKeyguard(
-            this,
-            object : KeyguardManager.KeyguardDismissCallback() {
-                override fun onDismissSucceeded() = beginListening()
-            },
-        )
+        runCatching {
+            keyguard.requestDismissKeyguard(
+                this,
+                object : KeyguardManager.KeyguardDismissCallback() {
+                    override fun onDismissSucceeded() {
+                        if (!isFinishing && !isDestroyed) beginListening()
+                    }
+                },
+            )
+        }.onFailure { err ->
+            Diag.w("assist: requestDismissKeyguard failed (${err.javaClass.simpleName})")
+        }
     }
 
     private fun beginListening() {
-        val session = VoiceSession.get(this)
-        val local = LocalTurn.get(this)
-        when {
-            session.active || local.active -> Unit
-            session.state.value.hasKey -> session.start()
-            local.start(fromWake = false) -> Unit
+        runCatching {
+            val session = VoiceSession.get(this)
+            val local = LocalTurn.get(this)
+            when {
+                session.active || local.active -> Unit
+                session.state.value.hasKey -> session.start()
+                local.start(fromWake = false) -> Unit
+            }
+        }.onFailure { err ->
+            Diag.w("assist: beginListening failed (${err.javaClass.simpleName}: ${err.message})")
         }
     }
 

@@ -306,13 +306,14 @@ object PermissionManager {
 
     fun isDefaultAssistant(context: Context): Boolean {
         val roleHeld = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && RoleApi29.isAssistantHeld(context)
-        if (roleHeld) return true
-        return runCatching {
-            val resolver = context.contentResolver
-            val assistantPkg = parseAssistantPackage(Settings.Secure.getString(resolver, "assistant"))
-            val voicePkg = parseAssistantPackage(Settings.Secure.getString(resolver, "voice_interaction_service"))
-            assistantPkg == context.packageName || voicePkg == context.packageName
-        }.getOrDefault(false)
+        val assistantVal = runCatching { Settings.Secure.getString(context.contentResolver, "assistant") }.getOrNull()
+        val voiceVal = runCatching { Settings.Secure.getString(context.contentResolver, "voice_interaction_service") }.getOrNull()
+        return isAssistantComponentActive(
+            packageName = context.packageName,
+            roleHeld = roleHeld,
+            assistantSetting = assistantVal,
+            voiceInteractionSetting = voiceVal,
+        )
     }
 
     /** Safely unwraps [android.content.ContextWrapper] layers to locate the hosting [Activity]. */
@@ -359,6 +360,48 @@ object PermissionManager {
         val slash = raw.indexOf('/')
         return if (slash > 0) raw.substring(0, slash).trim() else raw
     }
+
+    /**
+     * Truthfully checks if [packageName] is currently active as the system digital assistant.
+     * Prevents reporting true when an OEM ROM silently resets `voice_interaction_service` back
+     * to Google Assistant while leaving a stale `assistant` value or role cache behind.
+     */
+    internal fun isAssistantComponentActive(
+        packageName: String,
+        roleHeld: Boolean,
+        assistantSetting: String?,
+        voiceInteractionSetting: String?,
+    ): Boolean {
+        val voicePkg = parseAssistantPackage(voiceInteractionSetting)
+        val assistantPkg = parseAssistantPackage(assistantSetting)
+        if (voicePkg == packageName) return true
+        if (voicePkg.isNotEmpty()) return false
+        return roleHeld || assistantPkg == packageName
+    }
+
+    /** Known OEM autostart / background-protection settings screens (verified before showing any button). */
+    internal fun autoStartComponents(): List<Pair<String, String>> = listOf(
+        // Xiaomi / Redmi / POCO (MIUI & HyperOS)
+        "com.miui.securitycenter" to "com.miui.permcenter.autostart.AutoStartManagementActivity",
+        // Oppo / Realme / OnePlus (ColorOS & OxygenOS)
+        "com.coloros.safecenter" to "com.coloros.safecenter.permission.startup.StartupAppListActivity",
+        "com.coloros.safecenter" to "com.coloros.safecenter.startupapp.StartupAppListActivity",
+        "com.oplus.safecenter" to "com.oplus.safecenter.startupapp.StartupAppListActivity",
+        "com.oppo.safe" to "com.oppo.safe.permission.startup.StartupAppListActivity",
+        "com.oneplus.security" to "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity",
+        // Vivo / iQOO (FuntouchOS & OriginOS)
+        "com.iqoo.secure" to "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity",
+        "com.iqoo.secure" to "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager",
+        "com.vivo.permissionmanager" to "com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
+        // Huawei / Honor
+        "com.huawei.systemmanager" to "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+        "com.huawei.systemmanager" to "com.huawei.systemmanager.optimize.process.ProtectActivity",
+        // Samsung OneUI
+        "com.samsung.android.lool" to "com.samsung.android.sm.battery.ui.BatteryActivity",
+        "com.samsung.android.sm_cn" to "com.samsung.android.sm.ui.ram.AutoRunActivity",
+        // Tecno / Infinix / Itel
+        "com.transsion.phonemanager" to "com.itel.autobootmanager.activity.AutoBootMgrActivity",
+    )
 
     // ---- Special settings redirect helpers ----
 
@@ -407,6 +450,47 @@ object PermissionManager {
         val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         startSafely(context, intent) { openAppInfo(context) }
+        val appName = app.shilex.android.Branding.ASSISTANT_NAME
+        runCatching {
+            android.widget.Toast.makeText(
+                context.applicationContext,
+                "$appName → Battery → Unrestricted select karo",
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
+    fun resolveAutoStartIntent(context: Context): Intent? {
+        val pm = context.packageManager ?: return null
+        for ((pkg, cls) in autoStartComponents()) {
+            val intent = Intent().apply {
+                component = android.content.ComponentName(pkg, cls)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { pm.resolveActivity(intent, 0) != null }.getOrDefault(false)) {
+                return intent
+            }
+        }
+        return null
+    }
+
+    fun hasAutoStartSettings(context: Context): Boolean = resolveAutoStartIntent(context) != null
+
+    fun openAutoStartSettings(context: Context) {
+        val intent = resolveAutoStartIntent(context)
+        if (intent != null) {
+            startSafely(context, intent) { openAppInfo(context) }
+            val appName = app.shilex.android.Branding.ASSISTANT_NAME
+            runCatching {
+                android.widget.Toast.makeText(
+                    context.applicationContext,
+                    "Autostart / Background running me $appName ON rakho",
+                    android.widget.Toast.LENGTH_LONG,
+                ).show()
+            }
+        } else {
+            openAppInfo(context)
+        }
     }
 
     fun openAutoRevokeSettings(context: Context) {

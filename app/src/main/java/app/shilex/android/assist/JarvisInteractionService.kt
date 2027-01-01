@@ -26,13 +26,21 @@ import app.shilex.android.orb.FloatingOrb
  */
 class JarvisInteractionService : VoiceInteractionService() {
     override fun onReady() {
-        super.onReady()
-        Diag.i("assist: VoiceInteractionService ready")
+        runCatching { super.onReady() }
+        runCatching { Diag.i("assist: VoiceInteractionService ready") }
     }
 
     override fun onLaunchVoiceAssistFromKeyguard() {
-        Diag.i("assist: launched from keyguard")
-        showSession(Bundle(), VoiceInteractionSession.SHOW_WITH_ASSIST)
+        runCatching {
+            Diag.i("assist: launched from keyguard")
+            showSession(Bundle(), VoiceInteractionSession.SHOW_WITH_ASSIST)
+        }.onFailure { err ->
+            runCatching { Diag.w("assist: keyguard showSession failed (${err.javaClass.simpleName}: ${err.message})") }
+        }
+    }
+
+    override fun onShutdown() {
+        runCatching { super.onShutdown() }
     }
 }
 
@@ -46,32 +54,72 @@ class JarvisSessionService : VoiceInteractionSessionService() {
  * compact bottom [AssistActivity] dock.
  */
 class JarvisSession(context: Context) : VoiceInteractionSession(context) {
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private val finishRunnable = Runnable { runCatching { finish() } }
+
     override fun onCreateContentView(): View = View(context).apply {
         setBackgroundColor(Color.TRANSPARENT)
     }
 
     override fun onShow(args: Bundle?, showFlags: Int) {
-        super.onShow(args, showFlags)
-        window?.window?.apply {
-            clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            setBackgroundDrawableResource(android.R.color.transparent)
-            attributes = attributes.apply { dimAmount = 0f }
+        try {
+            super.onShow(args, showFlags)
+            main.removeCallbacks(finishRunnable)
+            runCatching {
+                window?.window?.apply {
+                    clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                    setBackgroundDrawableResource(android.R.color.transparent)
+                    attributes = attributes.apply { dimAmount = 0f }
+                }
+            }
+            val micAllowed = runCatching {
+                context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            }.getOrDefault(false)
+            val locked = runCatching {
+                context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+            }.getOrDefault(false)
+            val overlayAllowed = runCatching { FloatingOrb.allowed(context) }.getOrDefault(false)
+            if (micAllowed && !locked && overlayAllowed && startListening()) {
+                val shown = FloatingOrb.showFromHomeButtonOrFallback(
+                    context = context,
+                    onFailed = {
+                        Diag.w("assist: floating overlay blocked by OS/OEM, opening AssistActivity dock")
+                        launchAssistDock()
+                    },
+                )
+                if (shown) {
+                    scheduleFinish(delayMs = FINISH_AFTER_ORB_MS)
+                    return
+                }
+            }
+            launchAssistDock()
+            scheduleFinish(delayMs = FINISH_AFTER_ACTIVITY_MS)
+        } catch (t: Throwable) {
+            runCatching { Diag.w("assist: onShow failed (${t.javaClass.simpleName}: ${t.message})") }
+            launchAssistDock()
+            scheduleFinish(delayMs = FINISH_AFTER_ACTIVITY_MS)
         }
-        val micAllowed = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val locked = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
-        if (micAllowed && !locked && FloatingOrb.allowed(context) && startListening()) {
-            FloatingOrb.showFromHomeButton(context)
-            finish()
-            return
-        }
-        launchAssistDock()
-        finish()
     }
 
-    private fun startListening(): Boolean {
+    override fun onHide() {
+        main.removeCallbacks(finishRunnable)
+        runCatching { super.onHide() }
+    }
+
+    override fun onDestroy() {
+        main.removeCallbacks(finishRunnable)
+        runCatching { super.onDestroy() }
+    }
+
+    private fun scheduleFinish(delayMs: Long) {
+        main.removeCallbacks(finishRunnable)
+        main.postDelayed(finishRunnable, delayMs)
+    }
+
+    private fun startListening(): Boolean = runCatching {
         val session = VoiceSession.get(context)
         val local = LocalTurn.get(context)
-        return when {
+        when {
             session.active || local.active -> true
             session.state.value.hasKey -> {
                 session.start()
@@ -80,7 +128,9 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
             local.start(fromWake = false) -> true
             else -> false
         }
-    }
+    }.onFailure { err ->
+        runCatching { Diag.w("assist: startListening failed (${err.javaClass.simpleName}: ${err.message})") }
+    }.getOrDefault(false)
 
     private fun launchAssistDock() {
         val intent = Intent(context, AssistActivity::class.java)
@@ -88,8 +138,13 @@ class JarvisSession(context: Context) : VoiceInteractionSession(context) {
         runCatching { startAssistantActivity(intent) }
             .onFailure {
                 runCatching { context.startActivity(intent) }
-                    .onFailure { err -> Diag.w("assist: failed to open AssistActivity (${err.javaClass.simpleName})") }
+                    .onFailure { err -> runCatching { Diag.w("assist: failed to open AssistActivity (${err.javaClass.simpleName})") } }
             }
+    }
+
+    private companion object {
+        const val FINISH_AFTER_ORB_MS = 120L
+        const val FINISH_AFTER_ACTIVITY_MS = 220L
     }
 }
 

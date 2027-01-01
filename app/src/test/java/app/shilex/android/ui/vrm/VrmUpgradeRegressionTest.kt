@@ -588,4 +588,65 @@ class VrmUpgradeRegressionTest {
             relaxedWeight >= 0.18f,
         )
     }
+
+    @Test
+    fun idleAndSpeakingShowOrganicHumanMovementWithoutFreezing() {
+        val mina = AnimeCharacterCatalog.resolve(AssistantCategory.Female, "f_cloud")
+        val idleCtrl = VrmMotionController()
+        var minHipsX = Float.MAX_VALUE
+        var maxHipsX = -Float.MAX_VALUE
+        var minSpineX = Float.MAX_VALUE
+        var maxSpineX = -Float.MAX_VALUE
+        var minHeadYaw = Float.MAX_VALUE
+        var maxHeadYaw = -Float.MAX_VALUE
+        var minRightArmZ = Float.MAX_VALUE
+        var maxRightArmZ = -Float.MAX_VALUE
+
+        // Warm up 1s, then sample 6s of idle breathing & contrapposto weight shifting.
+        repeat(60) {
+            idleCtrl.step(1f / 60f, Phase.Off, mina, AnimeEmotion.Neutral, SpeechSignal())
+        }
+        repeat(360) {
+            val p = idleCtrl.step(1f / 60f, Phase.Off, mina, AnimeEmotion.Neutral, SpeechSignal())
+            minHipsX = minOf(minHipsX, p.hipsOffset.x)
+            maxHipsX = maxOf(maxHipsX, p.hipsOffset.x)
+            val spine = p.boneRotations.getValue(VrmBone.Spine)
+            minSpineX = minOf(minSpineX, spine.x)
+            maxSpineX = maxOf(maxSpineX, spine.x)
+            val head = p.boneRotations.getValue(VrmBone.Head)
+            minHeadYaw = minOf(minHeadYaw, head.y)
+            maxHeadYaw = maxOf(maxHeadYaw, head.y)
+            val rArm = p.boneRotations.getValue(VrmBone.RightUpperArm)
+            minRightArmZ = minOf(minRightArmZ, rArm.z)
+            maxRightArmZ = maxOf(maxRightArmZ, rArm.z)
+        }
+        assertTrue("Idle hips must sway naturally (range=${maxHipsX - minHipsX})", (maxHipsX - minHipsX) >= 0.025f)
+        assertTrue("Idle spine must breathe visibly (range=${maxSpineX - minSpineX})", (maxSpineX - minSpineX) >= 0.008f)
+        assertTrue("Idle head must glance subtly (range=${maxHeadYaw - minHeadYaw})", (maxHeadYaw - minHeadYaw) >= 0.018f)
+        assertTrue("Idle right arm must drift naturally (range=${maxRightArmZ - minRightArmZ})", (maxRightArmZ - minRightArmZ) >= 0.03f)
+
+        // Speaking mode must lift and articulate arms clearly above idle resting pose.
+        val speakCtrl = VrmMotionController()
+        var maxSpeakingArmDelta = 0f
+        var baselineArm = Quat.IDENTITY
+        repeat(60) {
+            val p = speakCtrl.step(1f / 60f, Phase.Off, mina, AnimeEmotion.Happy, SpeechSignal())
+            baselineArm = p.boneRotations.getValue(VrmBone.RightLowerArm)
+        }
+        repeat(150) {
+            val p = speakCtrl.step(
+                dtSeconds = 1f / 60f,
+                phase = Phase.Speaking,
+                spec = mina,
+                emotion = AnimeEmotion.Happy,
+                signal = SpeechSignal(turnSerial = 1, hasLiveAudio = true, speakingEnvelope = 0.72f),
+                reply = "Dekho ye bahut cool hai, main explain karti hoon!",
+            )
+            val cur = p.boneRotations.getValue(VrmBone.RightLowerArm)
+            val dot = (baselineArm.x * cur.x + baselineArm.y * cur.y + baselineArm.z * cur.z + baselineArm.w * cur.w).coerceIn(-1f, 1f)
+            val deltaDeg = Math.toDegrees(2.0 * kotlin.math.acos(abs(dot).toDouble())).toFloat()
+            if (deltaDeg > maxSpeakingArmDelta) maxSpeakingArmDelta = deltaDeg
+        }
+        assertTrue("Speaking gestures must animate forearm visibly (maxDelta=$maxSpeakingArmDelta°)", maxSpeakingArmDelta >= 12f)
+    }
 }
