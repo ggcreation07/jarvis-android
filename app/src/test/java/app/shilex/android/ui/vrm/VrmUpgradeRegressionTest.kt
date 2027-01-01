@@ -623,7 +623,7 @@ class VrmUpgradeRegressionTest {
         assertTrue("Idle hips must sway naturally (range=${maxHipsX - minHipsX})", (maxHipsX - minHipsX) >= 0.025f)
         assertTrue("Idle spine must breathe visibly (range=${maxSpineX - minSpineX})", (maxSpineX - minSpineX) >= 0.008f)
         assertTrue("Idle head must glance subtly (range=${maxHeadYaw - minHeadYaw})", (maxHeadYaw - minHeadYaw) >= 0.018f)
-        assertTrue("Idle right arm must drift naturally (range=${maxRightArmZ - minRightArmZ})", (maxRightArmZ - minRightArmZ) >= 0.03f)
+        assertTrue("Idle right arm must drift subtly with breathing (range=${maxRightArmZ - minRightArmZ})", (maxRightArmZ - minRightArmZ) >= 0.006f)
 
         // Speaking mode must lift and articulate arms clearly above idle resting pose.
         val speakCtrl = VrmMotionController()
@@ -649,4 +649,81 @@ class VrmUpgradeRegressionTest {
         }
         assertTrue("Speaking gestures must animate forearm visibly (maxDelta=$maxSpeakingArmDelta°)", maxSpeakingArmDelta >= 12f)
     }
+
+    @Test
+    fun idleArmsHangNaturallyCloseToBodyWithoutTposeSpread() {
+        val mina = AnimeCharacterCatalog.resolve(AssistantCategory.Female, "f_cloud")
+        val controller = VrmMotionController()
+
+        // Matches FilamentVrmView.toAssetFrame for VRM 0.x facing -Z.
+        fun toAssetFrame(q: Quat): Quat = Quat(-q.x, -q.y, q.z, q.w)
+
+        // Warm up 1s, then sample 3s of relaxed Idle standing.
+        repeat(60) {
+            controller.step(1f / 60f, Phase.Off, mina, AnimeEmotion.Neutral, SpeechSignal())
+        }
+        var maxLeftLateral = 0f
+        var maxRightLateral = 0f
+        var worstLeftDownY = -1f
+        var worstRightDownY = -1f
+        var minLeftShoulderZ = Float.MAX_VALUE
+        var maxRightShoulderZ = -Float.MAX_VALUE
+
+        repeat(180) {
+            val pose = controller.step(1f / 60f, Phase.Off, mina, AnimeEmotion.Neutral, SpeechSignal())
+            val lShoulder = toAssetFrame(pose.boneRotations.getValue(VrmBone.LeftShoulder))
+            val rShoulder = toAssetFrame(pose.boneRotations.getValue(VrmBone.RightShoulder))
+            minLeftShoulderZ = minOf(minLeftShoulderZ, lShoulder.z)
+            maxRightShoulderZ = maxOf(maxRightShoulderZ, rShoulder.z)
+
+            val lUpper = toAssetFrame(pose.boneRotations.getValue(VrmBone.LeftUpperArm))
+            val rUpper = toAssetFrame(pose.boneRotations.getValue(VrmBone.RightUpperArm))
+            val lDir = lUpper.rotate(Vec3(-1f, 0f, 0f))
+            val rDir = rUpper.rotate(Vec3(1f, 0f, 0f))
+
+            maxLeftLateral = maxOf(maxLeftLateral, abs(lDir.x))
+            maxRightLateral = maxOf(maxRightLateral, abs(rDir.x))
+            worstLeftDownY = maxOf(worstLeftDownY, lDir.y)
+            worstRightDownY = maxOf(worstRightDownY, rDir.y)
+        }
+
+        // Clavicles must slope gently downward at rest (left +Z, right -Z drops glTF -X/+X arms down).
+        assertTrue("LeftShoulder must slope downward at rest (minZ=$minLeftShoulderZ)", minLeftShoulderZ > 0.01f)
+        assertTrue("RightShoulder must slope downward at rest (maxZ=$maxRightShoulderZ)", maxRightShoulderZ < -0.01f)
+
+        // Upper arms must hang strongly downward (< 20 deg sideways flare, abs(dir.x) < 0.34f, no chicken-wing bend).
+        assertTrue("Left upper arm must point downward in Idle (worstY=$worstLeftDownY)", worstLeftDownY < -0.82f)
+        assertTrue("Right upper arm must point downward in Idle (worstY=$worstRightDownY)", worstRightDownY < -0.82f)
+        assertTrue("Left upper arm must NOT flare out like T-pose in Idle (max|x|=$maxLeftLateral)", maxLeftLateral < 0.34f)
+        assertTrue("Right upper arm must NOT flare out like T-pose in Idle (max|x|=$maxRightLateral)", maxRightLateral < 0.34f)
+
+        // Listening Poise must also stay relaxed beside the torso.
+        var poiseMaxLeftLat = 0f
+        var poiseMaxRightLat = 0f
+        var poiseWorstLeftY = -1f
+        var poiseWorstRightY = -1f
+        repeat(120) { i ->
+            val pose = controller.step(
+                dtSeconds = 1f / 60f,
+                phase = Phase.Listening,
+                spec = mina,
+                emotion = AnimeEmotion.Listening,
+                signal = SpeechSignal(turnSerial = 1),
+                userMessage = "sun rahe ho",
+            )
+            if (i >= 45) {
+                val lDir = toAssetFrame(pose.boneRotations.getValue(VrmBone.LeftUpperArm)).rotate(Vec3(-1f, 0f, 0f))
+                val rDir = toAssetFrame(pose.boneRotations.getValue(VrmBone.RightUpperArm)).rotate(Vec3(1f, 0f, 0f))
+                poiseMaxLeftLat = maxOf(poiseMaxLeftLat, abs(lDir.x))
+                poiseMaxRightLat = maxOf(poiseMaxRightLat, abs(rDir.x))
+                poiseWorstLeftY = maxOf(poiseWorstLeftY, lDir.y)
+                poiseWorstRightY = maxOf(poiseWorstRightY, rDir.y)
+            }
+        }
+        assertTrue("Left upper arm must hang downward in Poise (worstY=$poiseWorstLeftY)", poiseWorstLeftY < -0.80f)
+        assertTrue("Right upper arm must hang downward in Poise (worstY=$poiseWorstRightY)", poiseWorstRightY < -0.80f)
+        assertTrue("Left upper arm must stay tucked in Poise (max|x|=$poiseMaxLeftLat)", poiseMaxLeftLat < 0.36f)
+        assertTrue("Right upper arm must stay tucked in Poise (max|x|=$poiseMaxRightLat)", poiseMaxRightLat < 0.36f)
+    }
 }
+
