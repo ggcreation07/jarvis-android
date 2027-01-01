@@ -70,6 +70,17 @@ interface ToolHost {
             message = "Live screen sharing is not available right now.",
         )
 
+    /** Starts, switches, or stops continuous silent live camera streaming to Gemini Live. */
+    fun setLiveCameraSharing(
+        enabled: Boolean,
+        lens: app.shilex.android.camera.CameraLens,
+    ): app.shilex.android.camera.LiveCameraOutcome =
+        app.shilex.android.camera.LiveCameraOutcome(
+            ok = false,
+            code = "unavailable",
+            message = "Live camera streaming is not available right now.",
+        )
+
     /** Latest spoken/typed text from the current user turn, used to disambiguate camera lens intent. */
     fun recentUserSpeech(): String = ""
 

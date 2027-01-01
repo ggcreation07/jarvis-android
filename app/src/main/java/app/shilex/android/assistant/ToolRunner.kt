@@ -52,6 +52,7 @@ import app.shilex.android.tools.MapTools
 import app.shilex.android.tools.MediaTools
 import app.shilex.android.tools.MemoryTools
 import app.shilex.android.tools.NotifyTools
+import app.shilex.android.tools.PhoneControlTools
 import app.shilex.android.tools.ReminderTools
 import app.shilex.android.tools.Results
 import app.shilex.android.tools.ScreenTools
@@ -93,13 +94,16 @@ class ToolRunner(
     private val onScreenShare: (Boolean) -> ScreenShareOutcome = {
         ScreenShareOutcome(false, "unavailable", "Live screen sharing is not available right now.")
     },
+    private val onLiveCameraShare: (Boolean, app.shilex.android.camera.CameraLens) -> app.shilex.android.camera.LiveCameraOutcome = { _, _ ->
+        app.shilex.android.camera.LiveCameraOutcome(false, "unavailable", "Live camera streaming is not available right now.")
+    },
     private val onLiveFrame: (ByteArray) -> Unit = {},
 ) : ToolHost {
     private val tools = (
         CommsTools.all() + ClockTools.all() + ReminderTools.all() + MediaTools.all() + InfoTools.all() +
             // Play build: no tool lets Gemini read or operate the screen (Play's Accessibility policy).
             (if (BuildConfig.AI_SCREEN_CONTROL) ScreenTools.all() + BookingTools.all() else emptyList()) +
-            AppTools.all() + DeviceTools.all() + NotifyTools.all() + CalendarTools.all() + MailTools.all() + MemoryTools.all() + SpeakerTools.all() + MapTools.all() + CameraTools.all() + BugBountyTools.all() + BedTools.all() + JarvisSettingsTools.all() + AvatarExpressionTools.all()
+            AppTools.all() + DeviceTools.all() + PhoneControlTools.all() + NotifyTools.all() + CalendarTools.all() + MailTools.all() + MemoryTools.all() + SpeakerTools.all() + MapTools.all() + CameraTools.all() + BugBountyTools.all() + BedTools.all() + JarvisSettingsTools.all() + AvatarExpressionTools.all()
         ).associateBy { it.name }
 
     private val duplicates = DuplicateGuard()
@@ -384,6 +388,11 @@ class ToolRunner(
     }
 
     override fun setScreenSharing(enabled: Boolean): ScreenShareOutcome = onScreenShare(enabled)
+
+    override fun setLiveCameraSharing(
+        enabled: Boolean,
+        lens: app.shilex.android.camera.CameraLens,
+    ): app.shilex.android.camera.LiveCameraOutcome = onLiveCameraShare(enabled, lens)
 
     override fun recentUserSpeech(): String = effectiveUserSpeech().ifBlank { heard.toString() }
 

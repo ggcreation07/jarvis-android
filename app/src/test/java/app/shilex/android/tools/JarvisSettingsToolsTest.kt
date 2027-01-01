@@ -101,4 +101,56 @@ class JarvisSettingsToolsTest {
         assertTrue(prompt.contains("jarvis_settings_get"))
         assertTrue(prompt.contains("jarvis_settings_set"))
     }
+
+    @Test
+    fun tolerantResolversHandleDecoratedVoicesCharactersSizesAndPersonalities() {
+        assertEquals(AssistantCategory.Female to "Aoede", JarvisSettingsResolver.resolveVoice("Aoede (Warm & expressive)"))
+        assertEquals(AssistantCategory.Male to "Fenrir", JarvisSettingsResolver.resolveVoice("Fenrir - deep voice"))
+        assertEquals(AssistantCategory.Female to "Aoede", JarvisSettingsResolver.resolveVoice("ladki ki awaaz"))
+        assertEquals(AssistantCategory.Male to "Fenrir", JarvisSettingsResolver.resolveVoice("deep voice"))
+
+        assertEquals("f_cloud", JarvisSettingsResolver.resolveCharacter("Mina (Street)")?.id)
+        assertEquals("f_cloud", JarvisSettingsResolver.resolveCharacter("jade")?.id)
+        assertEquals("f_yuki", JarvisSettingsResolver.resolveCharacter("hoodie girl")?.id)
+        assertEquals("m_aarav", JarvisSettingsResolver.resolveCharacter("desi boy")?.id)
+        assertEquals("f_cyber", JarvisSettingsResolver.resolveCharacter("Nova - Cyber")?.id)
+
+        assertEquals(app.shilex.android.data.AssistantAvatarSize.Compact, JarvisSettingsResolver.parseAvatarSize("chota"))
+        assertEquals(app.shilex.android.data.AssistantAvatarSize.Medium, JarvisSettingsResolver.parseAvatarSize("normal"))
+        assertEquals(app.shilex.android.data.AssistantAvatarSize.Large, JarvisSettingsResolver.parseAvatarSize("bada"))
+
+        assertEquals(app.shilex.android.data.PersonalityMode.Human, JarvisSettingsResolver.parsePersonalityMode("insaan"))
+        assertEquals(app.shilex.android.data.PersonalityMode.Bold, JarvisSettingsResolver.parsePersonalityMode("savage"))
+        assertEquals(app.shilex.android.data.PersonalityMode.Bold, JarvisSettingsResolver.parsePersonalityMode("attitude"))
+        assertEquals(app.shilex.android.data.PersonalityMode.Polite, JarvisSettingsResolver.parsePersonalityMode("calm"))
+        assertNull(JarvisSettingsResolver.parsePersonalityMode("alien"))
+
+        assertEquals(app.shilex.android.data.ThinkingLevel.Off, JarvisSettingsResolver.parseThinkingLevel("fast"))
+        assertEquals(app.shilex.android.data.ThinkingLevel.High, JarvisSettingsResolver.parseThinkingLevel("deep"))
+
+        val props = JarvisSettingsTools.all().first { it.name == "jarvis_settings_set" }
+            .declaration()
+            .getJSONObject("parameters")
+            .getJSONObject("properties")
+        assertTrue(props.has("avatar_size"))
+        assertTrue(props.has("companion_roam_enabled"))
+        assertTrue(props.has("personality_mode"))
+        assertTrue(props.has("gemini_google_search"))
+        assertTrue(props.has("gemini_thinking_level"))
+    }
+
+    @Test
+    fun personalityModePromptsReflectAttitudeAndKeepSafeBoundaries() {
+        val now = ZonedDateTime.now()
+        val human = Instructions.build("hinglish", now, personalityMode = app.shilex.android.data.PersonalityMode.Human)
+        assertTrue(human.contains("DO NOT robotically spam"))
+        assertTrue(human.contains("NO".lowercase()) || human.contains("Never use hate speech"))
+
+        val bold = Instructions.build("hinglish", now, personalityMode = app.shilex.android.data.PersonalityMode.Bold)
+        assertTrue(bold.contains("Bold & Savage"))
+        assertTrue(bold.contains("NO sexually explicit/NSFW/erotic chat"))
+
+        val polite = Instructions.build("hinglish", now, personalityMode = app.shilex.android.data.PersonalityMode.Polite)
+        assertTrue(polite.contains("Personality & attitude (Polite)"))
+    }
 }

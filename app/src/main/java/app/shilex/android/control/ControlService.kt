@@ -718,6 +718,56 @@ class ControlService : AccessibilityService() {
         ok
     }.onFailure { Diag.w("control: swipe error (${it.javaClass.simpleName})") }.getOrDefault(false)
 
+    /** Double-taps at normalized screen coordinates (xFrac, yFrac in 0..1), e.g., liking a reel or zooming maps. */
+    fun doubleTapNormalized(xFrac: Float, yFrac: Float): Boolean = runCatching {
+        val m = resources.displayMetrics
+        val x = (xFrac.coerceIn(0.05f, 0.95f) * m.widthPixels).coerceAtLeast(1f)
+        val y = (yFrac.coerceIn(0.05f, 0.95f) * m.heightPixels).coerceAtLeast(1f)
+        overlay.showActive()
+        val p1 = Path().apply { moveTo(x, y); lineTo(x, y) }
+        val p2 = Path().apply { moveTo(x, y); lineTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p1, 0, 45L))
+            .addStroke(GestureDescription.StrokeDescription(p2, 110L, 45L))
+            .build()
+        dispatchGesture(gesture, null, null)
+    }.onFailure { Diag.w("control: doubleTap error (${it.javaClass.simpleName})") }.getOrDefault(false)
+
+    /** Two-finger pinch zoom in or out centered on screen (zoomIn=true spreads fingers apart). */
+    fun pinchZoom(zoomIn: Boolean): Boolean = runCatching {
+        val m = resources.displayMetrics
+        val cx = m.widthPixels * 0.5f
+        val cy = m.heightPixels * 0.5f
+        val near = minOf(m.widthPixels, m.heightPixels) * 0.08f
+        val far = minOf(m.widthPixels, m.heightPixels) * 0.34f
+        val startOffset = if (zoomIn) near else far
+        val endOffset = if (zoomIn) far else near
+        overlay.showActive()
+        val fingerA = Path().apply {
+            moveTo(cx - startOffset, cy)
+            lineTo(cx - endOffset, cy)
+        }
+        val fingerB = Path().apply {
+            moveTo(cx + startOffset, cy)
+            lineTo(cx + endOffset, cy)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(fingerA, 0, 320L))
+            .addStroke(GestureDescription.StrokeDescription(fingerB, 0, 320L))
+            .build()
+        dispatchGesture(gesture, null, null)
+    }.onFailure { Diag.w("control: pinchZoom error (${it.javaClass.simpleName})") }.getOrDefault(false)
+
+    /** Drags from normalized (x1, y1) to (x2, y2) in 0..1 screen space. */
+    fun dragNormalized(x1Frac: Float, y1Frac: Float, x2Frac: Float, y2Frac: Float, durationMs: Long = 450L): Boolean {
+        val m = resources.displayMetrics
+        val x1 = x1Frac.coerceIn(0.03f, 0.97f) * m.widthPixels
+        val y1 = y1Frac.coerceIn(0.03f, 0.97f) * m.heightPixels
+        val x2 = x2Frac.coerceIn(0.03f, 0.97f) * m.widthPixels
+        val y2 = y2Frac.coerceIn(0.03f, 0.97f) * m.heightPixels
+        return swipe(x1, y1, x2, y2, durationMs.coerceIn(150L, 1200L))
+    }
+
     private fun ownLabel(node: AccessibilityNodeInfo): String =
         (node.text ?: node.contentDescription ?: node.hintText)?.toString()?.trim().orEmpty()
 

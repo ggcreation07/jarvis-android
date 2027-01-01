@@ -17,6 +17,7 @@ import app.shilex.android.Diag
 class NotificationWatch : NotificationListenerService() {
     override fun onListenerConnected() {
         connected = true
+        instance = this
         Diag.i("notifications: access on")
         runCatching { activeNotifications?.forEach { keep(it); note(it) } }
     }
@@ -38,6 +39,7 @@ class NotificationWatch : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         connected = false
+        if (instance === this) instance = null
         Diag.w("notifications: listener disconnected")
         synchronized(active) { active.clear() }
         if (allowed(this)) {
@@ -158,6 +160,22 @@ class NotificationWatch : NotificationListenerService() {
     companion object {
         @Volatile var connected: Boolean = false
             private set
+
+        @Volatile private var instance: NotificationWatch? = null
+
+        /** Cancels dismissible non-ongoing notifications across apps. Returns count cleared, or -1 if access off. */
+        fun cancelAllDismissible(): Int {
+            val svc = instance ?: return -1
+            return runCatching {
+                val keys = svc.activeNotifications
+                    ?.filter { !it.isOngoing && it.packageName != svc.packageName }
+                    ?.map { it.key }
+                    .orEmpty()
+                if (keys.isEmpty()) return 0
+                svc.cancelNotifications(keys.toTypedArray())
+                keys.size
+            }.getOrDefault(0)
+        }
 
         private val recent = mutableListOf<Seen>()
         private val active = LinkedHashMap<String, Briefing.Note>()

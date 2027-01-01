@@ -28,6 +28,7 @@ import app.shilex.android.bed.BedRequest
 import app.shilex.android.bed.BedStore
 import app.shilex.android.bed.BedTab
 import app.shilex.android.bugbounty.BugBountyStore
+import app.shilex.android.camera.LiveCameraStream
 import app.shilex.android.data.AssistantCategory
 import app.shilex.android.data.KeyCheckResult
 import app.shilex.android.data.KeyVault
@@ -92,6 +93,10 @@ data class UiState(
     val attachmentBusy: Boolean = false,
     /** Non-null when an uploaded attachment could not be processed or sent. */
     val attachmentError: String? = null,
+    /** Latest Google Search grounding source titles returned during Gemini Live speech. */
+    val groundingTitles: List<String> = emptyList(),
+    /** Latest token usage reported by Gemini Live for the active turn/session. */
+    val lastTotalTokens: Int = 0,
 )
 
 /**
@@ -147,6 +152,12 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         isSessionReady = { wanted && socketReady && !busyCallActive },
         onFrame = { jpeg -> client.sendVideo(jpeg) },
     )
+    private val liveCameraStream = LiveCameraStream(
+        context = app,
+        scope = scope,
+        isSessionReady = { wanted && socketReady && !busyCallActive },
+        onFrame = { jpeg -> client.sendVideo(jpeg) },
+    )
     private val speakerNoteDeduplicator = NoteDeduplicator(SPEAKER_NOTE_DEDUP_MS)
     private val screenShareNoteDeduplicator = NoteDeduplicator(SCREEN_SHARE_NOTE_DEDUP_MS)
     private val tools = ToolRunner(
@@ -159,6 +170,9 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         note = { if (wanted) client.send(LiveProtocol.appNoteMessage(it, expectReply = true)) },
         endSoon = ::endAfterReply,
         onScreenShare = { enabled -> if (enabled) screenShare.start() else screenShare.stop() },
+        onLiveCameraShare = { enabled, lens ->
+            if (enabled) liveCameraStream.start(lens) else liveCameraStream.stop()
+        },
         onLiveFrame = { jpeg -> if (wanted && socketReady && !busyCallActive) client.sendVideo(jpeg) },
     )
     private val musicPause = MusicPause(app)
@@ -242,6 +256,9 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     @Volatile private var attemptedResumeHandle: String? = null
     @Volatile private var attemptedModel: String? = null
     @Volatile private var modelFallbackTried = false
+    @Volatile private var enhancedSetupFallback = false
+    @Volatile private var enhancedSetupModel: String? = null
+    @Volatile private var enhancedSetupUsed = false
     @Volatile private var droppingReply = false
     @Volatile private var interruptedByVoice = false
     @Volatile private var droppedAtMs = 0L
@@ -262,6 +279,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     private var reconnectJob: Job? = null
     private var offlineGraceJob: Job? = null
     private var micRetryJob: Job? = null
+    private var personaReconnectJob: Job? = null
 
     // Holds opening speech spoken while the WebSocket finishes SetupComplete so it isn't lost
     // or sent prematurely before Gemini is ready.
@@ -566,8 +584,11 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         readyAtMs = 0L
         micRetryJob?.cancel()
         micRetryJob = null
+        personaReconnectJob?.cancel()
+        personaReconnectJob = null
         wave.watch(false)
         screenShare.stop()
+        liveCameraStream.stop()
         FloatingOrb.sync(app)
         musicPause.resume()
         tools.reset()
@@ -673,25 +694,78 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         client.send(LiveProtocol.appNoteMessage(note))
     }
 
-    /** Applies updated assistant category, name, or voice to an active Gemini session immediately. */
-    fun notifyPersonaChanged(category: AssistantCategory, name: String, voice: String, voiceChanged: Boolean) {
+    /** Applies updated assistant category, name, voice, or personality to an active Gemini session. */
+    fun notifyPersonaChanged(
+        category: AssistantCategory,
+        name: String,
+        voice: String,
+        voiceChanged: Boolean,
+        personalityMode: app.shilex.android.data.PersonalityMode? = null,
+        fromTool: Boolean = false,
+    ) {
         if (!wanted) return
         if (voiceChanged) {
-            Diag.i("session: reconnecting to apply new voice $voice (${category.label})")
-            resumeHandle = null
-            socketReady = false
-            client.close()
-            connect()
+            personaReconnectJob?.cancel()
+            val delayMs = if (fromTool) 1_600L else 0L
+            personaReconnectJob = scope.launch {
+                if (delayMs > 0L) delay(delayMs)
+                if (!wanted) return@launch
+                Diag.i("session: reconnecting to apply new voice $voice (${category.label}, name=$name)")
+                resumeHandle = null
+                socketReady = false
+                client.close()
+                connect()
+            }
             return
         }
-        if (socketReady) {
-            val grammar = if (category == AssistantCategory.Female) "feminine Hindi/English grammar (e.g. kar rahi hoon)" else "masculine Hindi/English grammar (e.g. kar raha hoon)"
-            client.send(
-                LiveProtocol.appNoteMessage(
-                    "The user updated your settings: your name is now \"$name\" and your persona category is ${category.label}. " +
-                        "Adopt this identity right away and use $grammar.",
-                ),
-            )
+        val sendUpdate = {
+            if (wanted && socketReady) {
+                val grammar = if (category == AssistantCategory.Female) {
+                    "feminine Hindi/English/Marathi grammar (e.g. kar rahi hoon, boltey)"
+                } else {
+                    "masculine Hindi/English/Marathi grammar (e.g. kar raha hoon, boltoy)"
+                }
+                val moodLine = personalityMode?.let {
+                    " Personality mode is now ${it.label}: ${it.summary}"
+                }.orEmpty()
+                client.send(
+                    LiveProtocol.appNoteMessage(
+                        "The user updated your settings: your name is now \"$name\", your persona category is ${category.label}, and your voice is $voice. " +
+                            "Adopt this identity right away and use $grammar.$moodLine",
+                    ),
+                )
+            }
+        }
+        if (fromTool) {
+            scope.launch {
+                delay(350L)
+                sendUpdate()
+            }
+        } else {
+            sendUpdate()
+        }
+    }
+
+    /** Updates an already-running Gemini session immediately when personality/attitude mode changes. */
+    fun notifyPersonalityChanged(mode: app.shilex.android.data.PersonalityMode, fromTool: Boolean = false) {
+        if (!wanted || !socketReady) return
+        val sendUpdate = {
+            if (wanted && socketReady) {
+                client.send(
+                    LiveProtocol.appNoteMessage(
+                        "The user changed your personality mode to ${mode.label}: ${mode.summary} " +
+                            "Adapt your conversational attitude right away while keeping all core safety boundaries intact.",
+                    ),
+                )
+            }
+        }
+        if (fromTool) {
+            scope.launch {
+                delay(350L)
+                sendUpdate()
+            }
+        } else {
+            sendUpdate()
         }
     }
 
@@ -1192,15 +1266,35 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 memoryContext = memoryContext,
                 isDeveloper = settings.isDeveloperVerified && !otherOrUnknownActive,
                 speakerContext = SpeakerContextBuilder.buildPromptSection(match, enrolledCount, recOn),
+                personalityMode = settings.personalityMode,
             )
         }
+        val activeModel = settings.model
+        if (enhancedSetupModel != activeModel) {
+            enhancedSetupModel = activeModel
+            enhancedSetupFallback = false
+        }
+        val wantEnhanced = !enhancedSetupFallback && !busyCallActive
+        enhancedSetupUsed = wantEnhanced && (
+            settings.geminiGoogleSearch ||
+                settings.geminiCodeExecution ||
+                settings.geminiAffectiveDialog ||
+                settings.geminiProactiveAudio ||
+                settings.geminiThinkingLevel.apiValue != null
+            )
         return LiveProtocol.Setup(
-            model = settings.model,
+            model = activeModel,
             systemInstruction = systemInstruction,
             voice = settings.voice,
             languages = settings.speechLanguages,
             resumeHandle = resumeHandle,
             tools = tools.declarations(),
+            googleSearch = wantEnhanced && settings.geminiGoogleSearch,
+            codeExecution = wantEnhanced && settings.geminiCodeExecution,
+            enableAffectiveDialog = wantEnhanced && settings.geminiAffectiveDialog,
+            proactiveAudio = wantEnhanced && settings.geminiProactiveAudio,
+            thinkingLevel = if (wantEnhanced) settings.geminiThinkingLevel.apiValue else null,
+            includeThoughts = wantEnhanced && settings.geminiThinkingLevel.apiValue != null,
         )
     }
 
@@ -1369,6 +1463,19 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             }
             is LiveEvent.ToolCancelled -> tools.cancel(event.ids)
             is LiveEvent.ResumeHandle -> resumeHandle = event.handle
+            is LiveEvent.GroundingSources -> {
+                Diag.i("grounding: ${event.urls.size} web source(s)")
+                _state.update { it.copy(groundingTitles = event.titles.take(4)) }
+            }
+            is LiveEvent.Usage -> {
+                _state.update { it.copy(lastTotalTokens = event.totalTokens) }
+            }
+            is LiveEvent.ThoughtText -> {
+                Diag.i("thinking: ${event.text.take(80)}")
+            }
+            is LiveEvent.CodeActivity -> {
+                Diag.i("codeExec: ${event.summary.take(120)}")
+            }
             LiveEvent.GoAway -> scope.launch {
                 if (wanted && socketReady) {
                     Diag.i("socket: server asked to reconnect (goAway, resume=${resumeHandle != null})")
@@ -1410,6 +1517,15 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 Diag.w("socket: resume handle rejected before ready, opening fresh session")
                 resumeHandle = null
                 attemptedResumeHandle = null
+            }
+            // If this Live model rejected optional enhanced setup fields (search/codeExec/affective/thinking/proactivity),
+            // automatically retry once with the classic compatible setup so voice chat never breaks.
+            if (!wasReady && enhancedSetupUsed && !enhancedSetupFallback && code in setOf(400, 1007, 1008)) {
+                Diag.w("socket: model rejected enhanced Live features (code=$code), retrying compatible setup")
+                enhancedSetupFallback = true
+                retries = 0
+                connect()
+                return@launch
             }
             // If the selected model was rejected/not found and LiveModels switched to another fallback model,
             // retry once seamlessly instead of terminating the user's conversation.

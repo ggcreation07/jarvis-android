@@ -96,6 +96,11 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     /** Keeps the anime companion playfully roaming over other apps even when voice chat is idle. */
     val companionRoamEnabled: StateFlow<Boolean> = _companionRoamEnabled.asStateFlow()
 
+    private val _personalityMode = MutableStateFlow(settings.personalityMode)
+
+    /** Conversational attitude mode (Human default, Bold banter, or Polite calm), live across screens. */
+    val personalityMode: StateFlow<app.shilex.android.data.PersonalityMode> = _personalityMode.asStateFlow()
+
     private val _busyCallMode = MutableStateFlow(settings.busyCallMode)
     val busyCallMode: StateFlow<Boolean> = _busyCallMode.asStateFlow()
 
@@ -122,6 +127,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         _avatarCharacterId.value = settings.activeAvatarCharacterId()
         _assistantAvatarSize.value = settings.assistantAvatarSize
         _companionRoamEnabled.value = settings.companionRoamEnabled
+        _personalityMode.value = settings.personalityMode
         _busyCallMode.value = settings.busyCallMode
         _busyAutoAnswer.value = settings.busyAutoAnswer
         _busyCallReason.value = settings.busyCallReason
@@ -302,6 +308,12 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         settings.companionRoamEnabled = enabled
         _companionRoamEnabled.value = enabled
         app.shilex.android.orb.FloatingOrb.sync(getApplication())
+    }
+
+    fun setPersonalityMode(mode: app.shilex.android.data.PersonalityMode) {
+        settings.personalityMode = mode
+        _personalityMode.value = mode
+        session.notifyPersonalityChanged(mode)
     }
 
     fun setBusyCallMode(on: Boolean) {

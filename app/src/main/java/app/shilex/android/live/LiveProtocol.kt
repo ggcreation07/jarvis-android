@@ -21,6 +21,17 @@ object LiveProtocol {
         val resumeHandle: String?,
         /** Function declarations (name, description, parameters) the model may call. */
         val tools: JSONArray = JSONArray(),
+        /** Built-in Gemini Live Google Search grounding for real-time answers by voice. */
+        val googleSearch: Boolean = false,
+        /** Built-in Gemini Live backend code execution for accurate math/data analysis. */
+        val codeExecution: Boolean = false,
+        /** Emotional tone-adaptive voice replies (supported on native-audio Live models). */
+        val enableAffectiveDialog: Boolean = false,
+        /** Proactive audio listening so Gemini replies only when addressed. */
+        val proactiveAudio: Boolean = false,
+        /** Optional extended thinking level: "LOW", "MEDIUM", or "HIGH". */
+        val thinkingLevel: String? = null,
+        val includeThoughts: Boolean = false,
     )
 
     fun setupMessage(setup: Setup): String {
@@ -34,12 +45,33 @@ object LiveProtocol {
                 ),
             )
         }
+        val normalizedThinking = setup.thinkingLevel?.trim()?.uppercase()?.takeIf { it in THINKING_LEVELS }
+        if (normalizedThinking != null) {
+            generation.put(
+                "thinkingConfig",
+                JSONObject()
+                    .put("thinkingLevel", normalizedThinking)
+                    .apply { if (setup.includeThoughts) put("includeThoughts", true) },
+            )
+        }
         val inputTranscription = JSONObject()
         if (setup.languages.isNotEmpty()) {
             inputTranscription.put("languageCodes", JSONArray(setup.languages))
         }
         val resumption = JSONObject()
         if (!setup.resumeHandle.isNullOrBlank()) resumption.put("handle", setup.resumeHandle)
+
+        val toolsArray = JSONArray().apply {
+            if (setup.tools.length() > 0) {
+                put(JSONObject().put("functionDeclarations", setup.tools))
+            }
+            if (setup.googleSearch) {
+                put(JSONObject().put("googleSearch", JSONObject()))
+            }
+            if (setup.codeExecution) {
+                put(JSONObject().put("codeExecution", JSONObject()))
+            }
+        }
 
         val body = JSONObject()
             .put("model", "models/${setup.model}")
@@ -50,8 +82,14 @@ object LiveProtocol {
             )
             .put("inputAudioTranscription", inputTranscription)
             .apply {
-                if (setup.tools.length() > 0) {
-                    put("tools", JSONArray().put(JSONObject().put("functionDeclarations", setup.tools)))
+                if (toolsArray.length() > 0) {
+                    put("tools", toolsArray)
+                }
+                if (setup.enableAffectiveDialog) {
+                    put("enableAffectiveDialog", true)
+                }
+                if (setup.proactiveAudio) {
+                    put("proactivity", JSONObject().put("proactiveAudio", true))
                 }
             }
             .put("outputAudioTranscription", JSONObject())
@@ -141,6 +179,12 @@ object LiveProtocol {
             events += LiveEvent.ToolCancelled((0 until ids.length()).map { ids.optString(it) })
         }
         if (message.has("goAway")) events += LiveEvent.GoAway
+        message.optJSONObject("usageMetadata")?.let { usage ->
+            val prompt = usage.optInt("promptTokenCount", 0)
+            val response = usage.optInt("responseTokenCount", 0)
+            val total = usage.optInt("totalTokenCount", prompt + response)
+            if (total > 0) events += LiveEvent.Usage(prompt, response, total)
+        }
         return events
     }
 
@@ -151,11 +195,48 @@ object LiveProtocol {
             ?.takeIf { it.isNotEmpty() }?.let { events += LiveEvent.UserText(it) }
         val parts = content.optJSONObject("modelTurn")?.optJSONArray("parts")
         for (i in 0 until (parts?.length() ?: 0)) {
-            val blob = parts!!.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
-            val mime = blob.optString("mimeType")
-            val data = blob.optString("data")
-            if (mime.startsWith("audio/") && data.isNotEmpty()) {
-                events += LiveEvent.Audio(Base64.getDecoder().decode(data), sampleRate(mime))
+            val part = parts!!.optJSONObject(i) ?: continue
+            part.optJSONObject("inlineData")?.let { blob ->
+                val mime = blob.optString("mimeType")
+                val data = blob.optString("data")
+                if (mime.startsWith("audio/") && data.isNotEmpty()) {
+                    runCatching { Base64.getDecoder().decode(data) }.getOrNull()?.let { pcm ->
+                        events += LiveEvent.Audio(pcm, sampleRate(mime))
+                    }
+                }
+            }
+            if (part.optBoolean("thought", false)) {
+                part.optString("text").takeIf { it.isNotBlank() }?.let { events += LiveEvent.ThoughtText(it.trim()) }
+            }
+            part.optJSONObject("executableCode")?.let { codeObj ->
+                val lang = codeObj.optString("language", "CODE")
+                if (codeObj.optString("code").isNotBlank()) {
+                    events += LiveEvent.CodeActivity("Running $lang calculation")
+                }
+            }
+            part.optJSONObject("codeExecutionResult")?.let { resObj ->
+                val outcome = resObj.optString("outcome", "")
+                val output = resObj.optString("output").trim().take(120)
+                if (outcome.isNotEmpty() || output.isNotEmpty()) {
+                    events += LiveEvent.CodeActivity(listOf(outcome, output).filter { it.isNotBlank() }.joinToString(": "))
+                }
+            }
+        }
+        content.optJSONObject("groundingMetadata")?.let { meta ->
+            val chunks = meta.optJSONArray("groundingChunks")
+            if (chunks != null && chunks.length() > 0) {
+                val titles = mutableListOf<String>()
+                val urls = mutableListOf<String>()
+                for (i in 0 until minOf(chunks.length(), 8)) {
+                    val web = chunks.optJSONObject(i)?.optJSONObject("web") ?: continue
+                    val title = web.optString("title").trim()
+                    val uri = web.optString("uri").trim()
+                    if (uri.startsWith("https://", ignoreCase = true) || uri.startsWith("http://", ignoreCase = true)) {
+                        titles += title.ifEmpty { uri }
+                        urls += uri
+                    }
+                }
+                if (urls.isNotEmpty()) events += LiveEvent.GroundingSources(titles, urls)
             }
         }
         content.optJSONObject("outputTranscription")?.optString("text")
@@ -163,6 +244,8 @@ object LiveProtocol {
         if (content.optBoolean("turnComplete")) events += LiveEvent.TurnComplete
         return events
     }
+
+    private val THINKING_LEVELS = setOf("LOW", "MEDIUM", "HIGH")
 
     private fun sampleRate(mime: String): Int =
         RATE.find(mime)?.groupValues?.get(1)?.toIntOrNull() ?: DEFAULT_OUTPUT_RATE

@@ -10,10 +10,13 @@ import app.shilex.android.assistant.Languages
 import app.shilex.android.assistant.VoiceService
 import app.shilex.android.assistant.VoiceSession
 import app.shilex.android.control.ControlService
+import app.shilex.android.data.AssistantAvatarSize
 import app.shilex.android.data.AssistantCatalog
 import app.shilex.android.data.AssistantCategory
 import app.shilex.android.data.AvatarStyle
+import app.shilex.android.data.PersonalityMode
 import app.shilex.android.data.Settings
+import app.shilex.android.data.ThinkingLevel
 import app.shilex.android.local.ListenWindow
 import app.shilex.android.notify.NotificationWatch
 import app.shilex.android.orb.FloatingOrb
@@ -39,23 +42,32 @@ object JarvisSettingsNavigator {
  * Supports natural English, Hindi, Hinglish, and Marathi aliases without any Android dependency.
  */
 object JarvisSettingsResolver {
-    data class CharacterEntry(val id: String, val name: String, val category: AssistantCategory, val style: String)
+    data class CharacterEntry(
+        val id: String,
+        val name: String,
+        val category: AssistantCategory,
+        val style: String,
+        val aliases: List<String> = emptyList(),
+    )
 
     /** Mirrors all 12 built-in anime avatars in [app.shilex.android.ui.AnimeCharacterCatalog]. */
     val CHARACTERS: List<CharacterEntry> = listOf(
-        CharacterEntry("f_cyber", "Nova", AssistantCategory.Female, "Cyber"),
-        CharacterEntry("f_sakura", "Sakura", AssistantCategory.Female, "Classic"),
-        CharacterEntry("f_cloud", "Mina", AssistantCategory.Female, "Street"),
-        CharacterEntry("f_star", "Astra", AssistantCategory.Female, "Celestial"),
-        CharacterEntry("f_diya", "Diya", AssistantCategory.Female, "Desi"),
-        CharacterEntry("f_yuki", "Yuki", AssistantCategory.Female, "Hoodie"),
-        CharacterEntry("m_cyber", "Kai", AssistantCategory.Male, "Cyber"),
-        CharacterEntry("m_kaze", "Kaze", AssistantCategory.Male, "Street"),
-        CharacterEntry("m_haru", "Haru", AssistantCategory.Male, "Academy"),
-        CharacterEntry("m_ren", "Ren", AssistantCategory.Male, "Fantasy"),
-        CharacterEntry("m_aarav", "Aarav", AssistantCategory.Male, "Desi"),
-        CharacterEntry("m_dev", "Dev", AssistantCategory.Male, "Varsity"),
+        CharacterEntry("f_cyber", "Nova", AssistantCategory.Female, "Cyber", listOf("cyber girl", "neon girl", "sci fi girl")),
+        CharacterEntry("f_sakura", "Sakura", AssistantCategory.Female, "Classic", listOf("classic girl", "pink girl", "sakura anime")),
+        CharacterEntry("f_cloud", "Mina", AssistantCategory.Female, "Street", listOf("street girl", "jade", "green girl", "meena", "r6")),
+        CharacterEntry("f_star", "Astra", AssistantCategory.Female, "Celestial", listOf("star girl", "celestial girl", "space girl")),
+        CharacterEntry("f_diya", "Diya", AssistantCategory.Female, "Desi", listOf("desi girl", "indian girl", "traditional girl")),
+        CharacterEntry("f_yuki", "Yuki", AssistantCategory.Female, "Hoodie", listOf("hoodie girl", "cute hoodie", "winter girl")),
+        CharacterEntry("m_cyber", "Kai", AssistantCategory.Male, "Cyber", listOf("cyber boy", "neon boy", "sci fi boy")),
+        CharacterEntry("m_kaze", "Kaze", AssistantCategory.Male, "Street", listOf("street boy", "cool boy")),
+        CharacterEntry("m_haru", "Haru", AssistantCategory.Male, "Academy", listOf("academy boy", "school boy", "student boy")),
+        CharacterEntry("m_ren", "Ren", AssistantCategory.Male, "Fantasy", listOf("fantasy boy", "anime hero")),
+        CharacterEntry("m_aarav", "Aarav", AssistantCategory.Male, "Desi", listOf("desi boy", "indian boy", "arav")),
+        CharacterEntry("m_dev", "Dev", AssistantCategory.Male, "Varsity", listOf("varsity boy", "jacket boy", "sporty boy")),
     )
+
+    private fun stripDecorations(raw: String): String =
+        raw.substringBefore('(').substringBefore(" - ").substringBefore(',').trim()
 
     fun parseCategory(raw: String): AssistantCategory? = when (raw.trim().lowercase()) {
         "male", "boy", "man", "ladka", "purush", "m" -> AssistantCategory.Male
@@ -65,28 +77,86 @@ object JarvisSettingsResolver {
 
     fun parseAvatarStyle(raw: String): AvatarStyle? = when (raw.trim().lowercase()) {
         "orb", "ball", "circle", "sphere", "gola", "4:4", "4x4" -> AvatarStyle.Orb
-        "anime", "avatar", "character", "3d", "cartoon", "anime_avatar" -> AvatarStyle.Anime
+        "anime", "avatar", "character", "3d", "cartoon", "anime_avatar", "anime avatar" -> AvatarStyle.Anime
         else -> null
     }
 
-    /** Matches a voice ID across both Male and Female catalogs (e.g. "Aoede", "fenrir", "puck"). */
-    fun resolveVoice(raw: String): Pair<AssistantCategory, String>? {
-        val wanted = raw.trim()
-        if (wanted.isEmpty()) return null
-        val allVoices = AssistantCatalog.maleVoices + AssistantCatalog.femaleVoices
-        val match = allVoices.firstOrNull {
-            it.id.equals(wanted, ignoreCase = true) || it.label.equals(wanted, ignoreCase = true)
-        } ?: return null
-        return match.category to match.id
+    fun parseAvatarSize(raw: String): AssistantAvatarSize? = when (raw.trim().lowercase()) {
+        "small", "compact", "chota", "chhota", "mini", "tiny" -> AssistantAvatarSize.Compact
+        "medium", "normal", "default", "mid", "middle" -> AssistantAvatarSize.Medium
+        "large", "big", "bada", "full", "huge" -> AssistantAvatarSize.Large
+        else -> null
     }
 
-    /** Matches any of the 12 built-in anime avatars by ID (f_sakura) or friendly name (Sakura, Kai). */
-    fun resolveCharacter(raw: String): CharacterEntry? {
-        val wanted = raw.trim().lowercase()
+    fun parsePersonalityMode(raw: String): PersonalityMode? = when (raw.trim().lowercase()) {
+        "human", "normal", "natural", "default", "insaan", "real", "friendly" -> PersonalityMode.Human
+        "bold", "savage", "attitude", "roast", "spicy", "sass", "sassy", "gussa", "angry", "cheeky", "flirty", "bold_savage" ->
+            PersonalityMode.Bold
+        "polite", "calm", "soft", "gentle", "sweet", "respectful", "formal", "quiet" -> PersonalityMode.Polite
+        else -> null
+    }
+
+    fun parseThinkingLevel(raw: String): ThinkingLevel? = when (raw.trim().lowercase()) {
+        "off", "fast", "none", "disable", "disabled" -> ThinkingLevel.Off
+        "low", "light" -> ThinkingLevel.Low
+        "medium", "mid", "balanced" -> ThinkingLevel.Medium
+        "high", "deep", "max" -> ThinkingLevel.High
+        else -> null
+    }
+
+    /** Matches a voice ID across both Male and Female catalogs plus natural aliases ("Aoede (Warm)", "deep voice", "ladki ki awaaz"). */
+    fun resolveVoice(raw: String): Pair<AssistantCategory, String>? {
+        val cleaned = stripDecorations(raw)
+        val wanted = cleaned.lowercase()
         if (wanted.isEmpty()) return null
-        return CHARACTERS.firstOrNull {
-            it.id.lowercase() == wanted || it.name.lowercase() == wanted
+        val allVoices = AssistantCatalog.maleVoices + AssistantCatalog.femaleVoices
+        allVoices.firstOrNull {
+            it.id.equals(wanted, ignoreCase = true) || it.label.equals(wanted, ignoreCase = true)
+        }?.let { return it.category to it.id }
+
+        // Prefix / token match when the model includes extra descriptor text (e.g. "Aoede warm female").
+        val tokens = wanted.split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
+        allVoices.firstOrNull { v ->
+            val vid = v.id.lowercase()
+            vid in tokens || wanted.startsWith("$vid ")
+        }?.let { return it.category to it.id }
+
+        return when {
+            wanted in setOf("female", "girl", "woman", "ladki", "female voice", "girl voice", "ladki ki awaaz", "ladki voice") ->
+                AssistantCategory.Female to AssistantCategory.Female.defaultVoice
+            wanted in setOf("male", "boy", "man", "ladka", "male voice", "boy voice", "ladka ki awaaz", "ladka voice") ->
+                AssistantCategory.Male to AssistantCategory.Male.defaultVoice
+            "deep" in tokens || "heavy" in tokens || "bhaari" in tokens -> AssistantCategory.Male to "Fenrir"
+            "calm" in tokens || "steady" in tokens -> AssistantCategory.Male to "Charon"
+            "sweet" in tokens || "soft" in tokens && ("girl" in tokens || "female" in tokens) -> AssistantCategory.Female to "Leda"
+            "bubbly" in tokens || "cute" in tokens -> AssistantCategory.Female to "Laomedeia"
+            "playful" in tokens -> AssistantCategory.Female to "Autonoe"
+            else -> null
         }
+    }
+
+    /** Matches any of the 12 built-in anime avatars by ID (f_sakura), name (Sakura, Kai), stripped label ("Mina (Street)"), or style alias. */
+    fun resolveCharacter(raw: String): CharacterEntry? {
+        val rawLower = raw.trim().lowercase()
+        val wanted = stripDecorations(raw).lowercase()
+        if (wanted.isEmpty()) return null
+
+        CHARACTERS.firstOrNull { it.id.lowercase() == rawLower || it.id.lowercase() == wanted }?.let { return it }
+        CHARACTERS.firstOrNull { it.name.lowercase() == wanted }?.let { return it }
+        CHARACTERS.firstOrNull { entry ->
+            entry.aliases.any { it.lowercase() == wanted || it.lowercase() == rawLower }
+        }?.let { return it }
+
+        val tokens = rawLower.split(Regex("[^a-z0-9_]+")).filter { it.isNotEmpty() }
+        CHARACTERS.firstOrNull { entry ->
+            entry.id.lowercase() in tokens || entry.name.lowercase() in tokens
+        }?.let { return it }
+
+        CHARACTERS.firstOrNull { entry ->
+            entry.aliases.any { alias -> rawLower.contains(alias) }
+        }?.let { return it }
+
+        return null
     }
 
     /** Matches 99+ Gemini Live languages plus natural Hindi/Hinglish/Gavthi aliases. */
@@ -165,6 +235,9 @@ object JarvisSettingsTools {
                 .put("voice", s.voice)
                 .put("available_voices", JSONArray(AssistantCatalog.voicesFor(cat).map { "${it.id} (${it.style})" }))
                 .put("avatar_style", s.avatarStyle.id)
+                .put("avatar_size", s.assistantAvatarSize.id)
+                .put("companion_roam_enabled", s.companionRoamEnabled)
+                .put("personality_mode", s.personalityMode.id)
                 .put("avatar_character", activeChar?.let { "${it.name} (${it.id}, ${it.style})" } ?: activeCharId)
                 .put("available_characters", JSONArray(JarvisSettingsResolver.CHARACTERS.filter { it.category == cat }.map { "${it.name} (${it.style})" }))
                 .put("reply_language", s.replyLanguage)
@@ -189,6 +262,11 @@ object JarvisSettingsTools {
                 .put("busy_call_reason", s.busyCallReason)
                 .put("busy_aec_safe_mode", s.busyAecSafeMode)
                 .put("floating_orb", s.floatingOrb)
+                .put("gemini_google_search", s.geminiGoogleSearch)
+                .put("gemini_code_execution", s.geminiCodeExecution)
+                .put("gemini_affective_dialog", s.geminiAffectiveDialog)
+                .put("gemini_proactive_audio", s.geminiProactiveAudio)
+                .put("gemini_thinking_level", s.geminiThinkingLevel.id)
                 .put("permissions", JSONObject()
                     .put("accessibility_on", ControlService.instance != null)
                     .put("default_assistant_on", PermissionManager.isDefaultAssistant(ctx))
@@ -212,6 +290,9 @@ object JarvisSettingsTools {
             Schema.string("voice", "Voice ID (Male: Puck, Achird, Sadachbia, Zubenelgenubi, Enceladus, Charon, Fenrir, Orus. Female: Aoede, Leda, Zephyr, Autonoe, Callirrhoe, Laomedeia, Achernar, Kore).", required = false),
             Schema.string("avatar_style", "Avatar style: orb or anime.", required = false, choices = listOf("orb", "anime")),
             Schema.string("avatar_character", "Anime character name or ID (Female: Nova, Sakura, Mina, Astra, Diya, Yuki. Male: Kai, Kaze, Haru, Ren, Aarav, Dev).", required = false),
+            Schema.string("avatar_size", "Anime avatar size: small, medium, or large.", required = false, choices = listOf("small", "medium", "large")),
+            Schema.boolean("companion_roam_enabled", "Keep anime companion roaming over other apps even when voice chat is idle."),
+            Schema.string("personality_mode", "Attitude/personality style: human (natural witty default), bold (savage/attitude banter), or polite (calm & gentle).", required = false, choices = listOf("human", "bold", "polite")),
             Schema.string("reply_language", "Language code or name: auto, hinglish, mr-gavthi (Deshi/Gavthi Marathi), en, hi, mr, gu, pa, bn, ta, te, kn, ml, ur, etc.", required = false),
             Schema.string("user_name", "User's own name to remember and greet by (pass empty string only if user explicitly wants it cleared).", required = false),
             Schema.boolean("wake_word", "Turn 'Hey Jarvis' wake word listening on or off."),
@@ -233,6 +314,11 @@ object JarvisSettingsTools {
             Schema.string("busy_call_reason", "Custom reason spoken to callers when user is busy (e.g. 'meeting mein hain', 'driving kar rahe hain').", required = false),
             Schema.boolean("busy_aec_safe_mode", "Guarded speakerphone volume for echo-safe busy calls."),
             Schema.boolean("floating_orb", "Enable or disable the floating orb overlay preference."),
+            Schema.boolean("gemini_google_search", "Turn Gemini Live Google Search grounding on or off."),
+            Schema.boolean("gemini_code_execution", "Turn Gemini Live backend code execution on or off."),
+            Schema.boolean("gemini_affective_dialog", "Turn Gemini Live emotional affective voice on or off."),
+            Schema.boolean("gemini_proactive_audio", "Turn Gemini Live proactive audio on or off."),
+            Schema.string("gemini_thinking_level", "Extended thinking level: off, low, medium, or high.", required = false, choices = listOf("off", "low", "medium", "high")),
             Schema.string(
                 "open_screen",
                 "Optional: open Jarvis's Settings screen or a specific Android permission screen that Android requires the user to toggle manually.",
@@ -277,12 +363,15 @@ object JarvisSettingsTools {
                 }
             }
 
-            // 2. Anime character (auto-switches category & sets avatar_style = Anime)
+            var overlayDirty = false
+            var personalityChanged: PersonalityMode? = null
+
+            // 2. Anime character (auto-switches category & sets avatar_style = Anime unless orb explicitly requested)
             if (args.has("avatar_character") && !args.isNull("avatar_character")) {
                 val raw = args.text("avatar_character")
                 val entry = JarvisSettingsResolver.resolveCharacter(raw)
                 if (entry == null) {
-                    val choices = JarvisSettingsResolver.CHARACTERS.joinToString { "${it.name} (${it.category.label})" }
+                    val choices = JarvisSettingsResolver.CHARACTERS.joinToString { "${it.name} (${it.category.label}, ${it.style})" }
                     return Results.failed("invalid_character", "Unknown character '$raw'. Available characters: $choices.")
                 }
                 if (entry.category != targetCategory) {
@@ -295,7 +384,10 @@ object JarvisSettingsTools {
                     personaDirty = true
                 }
                 s.setActiveAvatarCharacterId(entry.id, entry.category)
-                s.avatarStyle = AvatarStyle.Anime
+                if (!args.has("avatar_style")) {
+                    s.avatarStyle = AvatarStyle.Anime
+                }
+                overlayDirty = true
                 changes += "avatar character set to ${entry.name} (${entry.style}, Anime mode)"
             }
 
@@ -307,7 +399,44 @@ object JarvisSettingsTools {
                     return Results.failed("invalid_avatar_style", "Unknown avatar style '$raw'. Choose orb or anime.")
                 }
                 s.avatarStyle = parsed
+                overlayDirty = true
                 changes += "avatar style set to ${parsed.label}"
+            }
+
+            // 3b. Avatar size (small / medium / large)
+            if (args.has("avatar_size") && !args.isNull("avatar_size")) {
+                val raw = args.text("avatar_size")
+                val parsed = JarvisSettingsResolver.parseAvatarSize(raw)
+                if (parsed == null) {
+                    return Results.failed("invalid_avatar_size", "Unknown avatar size '$raw'. Choose small, medium, or large.")
+                }
+                s.assistantAvatarSize = parsed
+                overlayDirty = true
+                changes += "avatar size set to ${parsed.label}"
+            }
+
+            // 3c. Roaming companion over other apps
+            if (args.has("companion_roam_enabled") && !args.isNull("companion_roam_enabled")) {
+                val on = args.optBoolean("companion_roam_enabled")
+                s.companionRoamEnabled = on
+                if (on) s.avatarStyle = AvatarStyle.Anime
+                overlayDirty = true
+                changes += "roaming companion turned ${if (on) "ON" else "OFF"}"
+                if (on && !FloatingOrb.allowed(ctx)) {
+                    notes += "Display over other apps permission is not granted yet — offer to open it with open_screen='overlay'."
+                }
+            }
+
+            // 3d. Personality / attitude mode
+            if (args.has("personality_mode") && !args.isNull("personality_mode")) {
+                val raw = args.text("personality_mode")
+                val parsed = JarvisSettingsResolver.parsePersonalityMode(raw)
+                if (parsed == null) {
+                    return Results.failed("invalid_personality", "Unknown personality '$raw'. Choose human, bold, or polite.")
+                }
+                s.personalityMode = parsed
+                personalityChanged = parsed
+                changes += "personality mode set to ${parsed.label}"
             }
 
             // 4. Voice (auto-matches category if user asked for an opposite-gender voice)
@@ -427,10 +556,27 @@ object JarvisSettingsTools {
             if (args.has("floating_orb") && !args.isNull("floating_orb")) {
                 val on = args.optBoolean("floating_orb")
                 s.floatingOrb = on
+                overlayDirty = true
                 changes += "floating orb turned ${if (on) "ON" else "OFF"}"
                 if (on && !FloatingOrb.allowed(ctx)) {
                     notes += "Display over other apps permission is not granted yet — offer to open it with open_screen='overlay'."
                 }
+            }
+
+            toggle("gemini_google_search", "Google Search grounding") { s.geminiGoogleSearch = it }
+            toggle("gemini_code_execution", "Code Execution") { s.geminiCodeExecution = it }
+            toggle("gemini_affective_dialog", "Affective Dialog") { s.geminiAffectiveDialog = it }
+            toggle("gemini_proactive_audio", "Proactive Audio") { s.geminiProactiveAudio = it }
+
+            if (args.has("gemini_thinking_level") && !args.isNull("gemini_thinking_level")) {
+                val raw = args.text("gemini_thinking_level")
+                val parsed = JarvisSettingsResolver.parseThinkingLevel(raw)
+                if (parsed == null) {
+                    return Results.failed("invalid_thinking_level", "Unknown thinking level '$raw'. Choose off, low, medium, or high.")
+                }
+                s.geminiThinkingLevel = parsed
+                notes += "New thinking level applies cleanly on the next reconnect."
+                changes += "thinking level set to ${parsed.label}"
             }
 
             // 11. Optional navigation to Jarvis Settings or Android permission page
@@ -457,14 +603,28 @@ object JarvisSettingsTools {
             if (newLanguage != null) {
                 main.post { VoiceSession.get(app).notifyLanguageChanged(newLanguage) }
             }
+            if (overlayDirty) {
+                main.post { FloatingOrb.sync(app) }
+            }
             if (personaDirty) {
                 val voiceChanged = !oldVoice.equals(s.voice, ignoreCase = true)
                 val cat = s.assistantCategory
                 val name = s.assistantName
                 val voice = s.voice
+                val mood = s.personalityMode
                 main.post {
-                    VoiceSession.get(app).notifyPersonaChanged(cat, name, voice, voiceChanged)
+                    VoiceSession.get(app).notifyPersonaChanged(
+                        category = cat,
+                        name = name,
+                        voice = voice,
+                        voiceChanged = voiceChanged,
+                        personalityMode = mood,
+                        fromTool = true,
+                    )
                 }
+            } else if (personalityChanged != null) {
+                val mood = personalityChanged
+                main.post { VoiceSession.get(app).notifyPersonalityChanged(mood, fromTool = true) }
             }
             if (openScreen != null) {
                 main.post {

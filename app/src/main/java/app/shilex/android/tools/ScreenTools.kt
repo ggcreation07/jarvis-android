@@ -18,7 +18,7 @@ import org.json.JSONObject
  * Allow on JARVIS's own card; money, password and settings apps are never touched.
  */
 object ScreenTools {
-    fun all(): List<PhoneTool> = listOf(UiRead, UiSee, ScreenShareTool, UiClick, UiLongPress, UiTapSeen, UiType, UiScroll, UiSwipe, UiKey, HandToUser)
+    fun all(): List<PhoneTool> = listOf(UiRead, UiSee, ScreenShareTool, UiClick, UiLongPress, UiTapSeen, UiType, UiScroll, UiSwipe, UiGesture, UiKey, HandToUser)
 
     /** The control service, or the tool result explaining why it can't be used. */
     private fun control(): Pair<ControlService?, JSONObject?> {
@@ -482,29 +482,94 @@ object ScreenTools {
         }
     }
 
-    private object UiKey : PhoneTool {
-        override val name = "ui_key"
+    private object UiGesture : PhoneTool {
+        override val name = "ui_gesture"
 
         override fun declaration() = Schema.function(
             name,
-            "Presses a phone key: back, home, recents, notifications (pull down the shade).",
-            Schema.string("key", "Which key.", required = true, choices = KEYS.keys.toList()),
+            "Performs multi-touch & precision gestures on screen: double_tap (e.g. like a reel or zoom maps), " +
+                "pinch_in (zoom out), pinch_out (zoom in), or drag (normalized 0.0-1.0 coordinates from x1,y1 to x2,y2).",
+            Schema.string("gesture", "Gesture to run.", required = true, choices = listOf("double_tap", "pinch_in", "pinch_out", "drag")),
+            Schema.string("x1", "Optional start X fraction 0.0-1.0 (default 0.5)."),
+            Schema.string("y1", "Optional start Y fraction 0.0-1.0 (default 0.5)."),
+            Schema.string("x2", "Optional end X fraction 0.0-1.0 for drag."),
+            Schema.string("y2", "Optional end Y fraction 0.0-1.0 for drag."),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
             val (service, problem) = control()
             service ?: return problem!!
-            val action = KEYS[args.text("key")] ?: return Results.failed("bad_key", "Use back, home, recents or notifications.")
+            if (ControlRules.blocked(service.foregroundPackage())) return blocked("this app")
+            val gesture = args.text("gesture").lowercase()
+            val x1 = args.text("x1").toFloatOrNull() ?: 0.5f
+            val y1 = args.text("y1").toFloatOrNull() ?: 0.5f
+            val x2 = args.text("x2").toFloatOrNull() ?: 0.5f
+            val y2 = args.text("y2").toFloatOrNull() ?: 0.5f
             val since = service.lastUiEventAt
-            if (service.globalAction(action).verdict != ActionGate.Verdict.Allow) return Results.failed("key_failed", "The phone didn't take that key.")
-            return afterAction(service, "Pressed ${args.text("key")}.", since)
+            val ok = when (gesture) {
+                "double_tap" -> service.doubleTapNormalized(x1, y1)
+                "pinch_in" -> service.pinchZoom(zoomIn = false)
+                "pinch_out" -> service.pinchZoom(zoomIn = true)
+                "drag" -> service.dragNormalized(x1, y1, x2, y2)
+                else -> return Results.failed("bad_gesture", "Use double_tap, pinch_in, pinch_out, or drag.")
+            }
+            if (!ok) return Results.failed("gesture_failed", "The phone didn't perform $gesture.")
+            return afterAction(service, "Performed $gesture.", since)
+        }
+    }
+
+    private object UiKey : PhoneTool {
+        override val name = "ui_key"
+
+        override fun declaration() = Schema.function(
+            name,
+            "Presses a system navigation/hardware key: back, home, recents, notifications, quick_settings, " +
+                "dismiss_shade, all_apps, split_screen, screenshot, lock_screen, or power_dialog.",
+            Schema.string("key", "Which key.", required = true, choices = allKeys()),
+        )
+
+        override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
+            val (service, problem) = control()
+            service ?: return problem!!
+            val key = args.text("key").lowercase()
+            val action = keyAction(key)
+                ?: return Results.failed("unsupported_key", "Key '$key' isn't supported on this Android version.")
+            val since = service.lastUiEventAt
+            if (service.globalAction(action).verdict != ActionGate.Verdict.Allow) {
+                return Results.failed("key_failed", "The phone didn't take the $key key.")
+            }
+            if (key == "lock_screen") return Results.done("Screen locked.")
+            if (key == "screenshot") return Results.done("Screenshot taken.")
+            return afterAction(service, "Pressed $key.", since)
         }
 
-        private val KEYS = mapOf(
-            "back" to AccessibilityService.GLOBAL_ACTION_BACK,
-            "home" to AccessibilityService.GLOBAL_ACTION_HOME,
-            "recents" to AccessibilityService.GLOBAL_ACTION_RECENTS,
-            "notifications" to AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS,
+        private fun allKeys(): List<String> = listOf(
+            "back", "home", "recents", "notifications", "quick_settings",
+            "power_dialog", "split_screen", "screenshot", "lock_screen",
+            "dismiss_shade", "all_apps",
         )
+
+        private fun keyAction(key: String): Int? = when (key) {
+            "back" -> AccessibilityService.GLOBAL_ACTION_BACK
+            "home" -> AccessibilityService.GLOBAL_ACTION_HOME
+            "recents" -> AccessibilityService.GLOBAL_ACTION_RECENTS
+            "notifications" -> AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS
+            "quick_settings" -> AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS
+            "power_dialog" -> AccessibilityService.GLOBAL_ACTION_POWER_DIALOG
+            "split_screen" -> AccessibilityService.GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN
+            "screenshot" -> if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT
+            } else null
+            "lock_screen" -> if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN
+            } else null
+            "dismiss_shade" -> if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                AccessibilityService.GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE
+            } else null
+            "all_apps" -> if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                AccessibilityService.GLOBAL_ACTION_ACCESSIBILITY_ALL_APPS
+            } else null
+            else -> null
+        }
     }
 }

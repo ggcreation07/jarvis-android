@@ -134,8 +134,17 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
     var overlayOn by remember { mutableStateOf(FloatingOrb.allowed(context)) }
     var notifyOn by remember { mutableStateOf(NotificationWatch.allowed(context)) }
     var writeSettingsGranted by remember { mutableStateOf(AndroidSettings.System.canWrite(context)) }
+    var dndAccessGranted by remember {
+        mutableStateOf(context.getSystemService(android.app.NotificationManager::class.java)?.isNotificationPolicyAccessGranted == true)
+    }
     var accessibilityRunning by remember { mutableStateOf(isAccessibilityControlRunning(context)) }
     var isDefaultAssistant by remember { mutableStateOf(PermissionManager.isDefaultAssistant(context)) }
+    var geminiSearchOn by remember { mutableStateOf(settings.geminiGoogleSearch) }
+    var geminiAffectiveOn by remember { mutableStateOf(settings.geminiAffectiveDialog) }
+    var geminiProactiveOn by remember { mutableStateOf(settings.geminiProactiveAudio) }
+    var geminiCodeExecOn by remember { mutableStateOf(settings.geminiCodeExecution) }
+    var geminiThinkingLevel by remember { mutableStateOf(settings.geminiThinkingLevel) }
+    val personalityMode by assistant.personalityMode.collectAsStateWithLifecycle()
 
     val callAlertPermissions = remember {
         arrayOf(
@@ -171,12 +180,18 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
         overlayOn = FloatingOrb.allowed(context)
         notifyOn = NotificationWatch.allowed(context)
         writeSettingsGranted = AndroidSettings.System.canWrite(context)
+        dndAccessGranted = context.getSystemService(android.app.NotificationManager::class.java)?.isNotificationPolicyAccessGranted == true
         accessibilityRunning = isAccessibilityControlRunning(context)
         callAlertsGranted = hasCallAlerts()
         missingRuntimePerms = OnboardingPermissions.missingPermissions(
             OnboardingPermissions.grantedPermissions(context),
         )
         isDefaultAssistant = PermissionManager.isDefaultAssistant(context)
+        geminiSearchOn = settings.geminiGoogleSearch
+        geminiAffectiveOn = settings.geminiAffectiveDialog
+        geminiProactiveOn = settings.geminiProactiveAudio
+        geminiCodeExecOn = settings.geminiCodeExecution
+        geminiThinkingLevel = settings.geminiThinkingLevel
         selectedLang = assistant.replyLanguage
         talkOn = assistant.talkOver
         waveOn = assistant.waveToStop
@@ -367,6 +382,35 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
                                 waveOn = it
                                 assistant.waveToStop = it
                             },
+                            geminiSearchOn = geminiSearchOn,
+                            onGeminiSearchChange = {
+                                geminiSearchOn = it
+                                settings.geminiGoogleSearch = it
+                            },
+                            geminiAffectiveOn = geminiAffectiveOn,
+                            onGeminiAffectiveChange = {
+                                geminiAffectiveOn = it
+                                settings.geminiAffectiveDialog = it
+                            },
+                            geminiProactiveOn = geminiProactiveOn,
+                            onGeminiProactiveChange = {
+                                geminiProactiveOn = it
+                                settings.geminiProactiveAudio = it
+                            },
+                            geminiCodeExecOn = geminiCodeExecOn,
+                            onGeminiCodeExecChange = {
+                                geminiCodeExecOn = it
+                                settings.geminiCodeExecution = it
+                            },
+                            geminiThinkingLevel = geminiThinkingLevel,
+                            onGeminiThinkingChange = {
+                                geminiThinkingLevel = it
+                                settings.geminiThinkingLevel = it
+                            },
+                            personalityMode = personalityMode,
+                            onPersonalityChange = { assistant.setPersonalityMode(it) },
+                            groundingTitles = state.groundingTitles,
+                            lastTotalTokens = state.lastTotalTokens,
                         )
                     }
                 }
@@ -482,6 +526,7 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
                             assistantName = assistantName,
                             isDefaultAssistant = isDefaultAssistant,
                             writeSettingsGranted = writeSettingsGranted,
+                            dndAccessGranted = dndAccessGranted,
                             batteryExempt = batteryExempt,
                             autoRevokeExempt = autoRevokeExempt,
                             onSetDefaultAssistant = launchDefaultAssistantPicker,
@@ -492,6 +537,14 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
                                             AndroidSettings.ACTION_MANAGE_WRITE_SETTINGS,
                                             Uri.parse("package:${context.packageName}"),
                                         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }.onFailure { PermissionManager.openAppInfo(context) }
+                            },
+                            onOpenDndAccess = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(AndroidSettings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                                     )
                                 }.onFailure { PermissionManager.openAppInfo(context) }
                             },
@@ -717,6 +770,7 @@ private fun SettingsScreenContent(assistant: AssistantViewModel, colors: Setting
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GeminiAndConversationContent(
     assistant: AssistantViewModel,
@@ -732,6 +786,20 @@ private fun GeminiAndConversationContent(
     onTalkChange: (Boolean) -> Unit,
     waveOn: Boolean,
     onWaveChange: (Boolean) -> Unit,
+    geminiSearchOn: Boolean,
+    onGeminiSearchChange: (Boolean) -> Unit,
+    geminiAffectiveOn: Boolean,
+    onGeminiAffectiveChange: (Boolean) -> Unit,
+    geminiProactiveOn: Boolean,
+    onGeminiProactiveChange: (Boolean) -> Unit,
+    geminiCodeExecOn: Boolean,
+    onGeminiCodeExecChange: (Boolean) -> Unit,
+    geminiThinkingLevel: app.shilex.android.data.ThinkingLevel,
+    onGeminiThinkingChange: (app.shilex.android.data.ThinkingLevel) -> Unit,
+    personalityMode: app.shilex.android.data.PersonalityMode,
+    onPersonalityChange: (app.shilex.android.data.PersonalityMode) -> Unit,
+    groundingTitles: List<String>,
+    lastTotalTokens: Int,
 ) {
     if (hasKey) {
         InfoRow(
@@ -771,6 +839,108 @@ private fun GeminiAndConversationContent(
         waveOn,
         onChange = onWaveChange,
     )
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    Text(
+        text = "Gemini Live API Features",
+        fontSize = 14.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+    )
+    SwitchRow(
+        "Live Google Search grounding",
+        "Answer real-time news, scores, prices, and facts directly in voice without opening a browser.",
+        geminiSearchOn,
+        onChange = onGeminiSearchChange,
+    )
+    SwitchRow(
+        "Affective voice tone",
+        "Adapts voice emotion and warmth to match how you speak (auto-falls back on older models).",
+        geminiAffectiveOn,
+        onChange = onGeminiAffectiveChange,
+    )
+    SwitchRow(
+        "Proactive listening",
+        "Reply intelligently only when directly addressed, staying quiet on background chatter.",
+        geminiProactiveOn,
+        onChange = onGeminiProactiveChange,
+    )
+    SwitchRow(
+        "Backend code execution",
+        "Lets Gemini run Python calculations on Google's server for exact math and data answers.",
+        geminiCodeExecOn,
+        onChange = onGeminiCodeExecChange,
+    )
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Text(
+            text = "Thinking depth (applies next voice session)",
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = "Fast keeps instant replies; higher levels improve complex reasoning.",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            app.shilex.android.data.ThinkingLevel.entries.forEach { level ->
+                androidx.compose.material3.FilterChip(
+                    selected = geminiThinkingLevel == level,
+                    onClick = { onGeminiThinkingChange(level) },
+                    label = { Text(level.label) },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("gemini_thinking_${level.id}"),
+                )
+            }
+        }
+    }
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp)) {
+        Text(
+            text = "Personality & attitude",
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = personalityMode.summary,
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            app.shilex.android.data.PersonalityMode.entries.forEach { mode ->
+                androidx.compose.material3.FilterChip(
+                    selected = personalityMode == mode,
+                    onClick = { onPersonalityChange(mode) },
+                    label = { Text(mode.label) },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("personality_mode_${mode.id}"),
+                )
+            }
+        }
+    }
+    if (groundingTitles.isNotEmpty() || lastTotalTokens > 0) {
+        val statusParts = buildList {
+            if (lastTotalTokens > 0) add("Last turn: $lastTotalTokens tokens")
+            if (groundingTitles.isNotEmpty()) add("Web sources: ${groundingTitles.joinToString(", ")}")
+        }
+        Text(
+            text = statusParts.joinToString(" · "),
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
+        )
+    }
 }
 
 @Composable
@@ -841,10 +1011,12 @@ private fun VoiceControlContent(
     assistantName: String,
     isDefaultAssistant: Boolean,
     writeSettingsGranted: Boolean,
+    dndAccessGranted: Boolean,
     batteryExempt: Boolean,
     autoRevokeExempt: Boolean,
     onSetDefaultAssistant: () -> Unit,
     onOpenWriteSettings: () -> Unit,
+    onOpenDndAccess: () -> Unit,
     onOpenBattery: () -> Unit,
     onOpenAutoRevoke: () -> Unit,
 ) {
@@ -875,17 +1047,34 @@ private fun VoiceControlContent(
         ) { Text(if (isDefaultAssistant) "Change" else "Set default") }
     }
     InfoRow(
-        "Screen brightness control",
+        "Screen brightness, rotate & timeout",
         if (writeSettingsGranted) {
-            "Allowed. $assistantName can set screen brightness directly (e.g. \"brightness full karo\" or \"50%\")."
+            "Allowed. $assistantName can directly set brightness, auto-rotate, and screen timeout."
         } else {
-            "Allow Modify system settings so $assistantName can change screen brightness directly anytime."
+            "Allow Modify system settings so $assistantName can directly control brightness, auto-rotate, and screen timeout."
         },
     ) {
         TextButton(
-            modifier = Modifier.testTag("brightness_permission_button"),
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("brightness_permission_button"),
             onClick = onOpenWriteSettings,
         ) { Text(if (writeSettingsGranted) "Change" else "Allow") }
+    }
+    InfoRow(
+        "Do Not Disturb & Silent control",
+        if (dndAccessGranted) {
+            "Allowed. $assistantName can switch Silent mode and Do Not Disturb on/off automatically."
+        } else {
+            "Allow Do Not Disturb access so $assistantName can turn Silent mode, Priority, and DND on or off by voice."
+        },
+    ) {
+        TextButton(
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("dnd_permission_button"),
+            onClick = onOpenDndAccess,
+        ) { Text(if (dndAccessGranted) "Change" else "Allow") }
     }
     InfoRow(
         "Background running",

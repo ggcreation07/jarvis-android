@@ -98,6 +98,12 @@ object Capabilities {
         Capability("jarvis_settings_get", "Read Jarvis settings", Risk.Low),
         Capability("jarvis_settings_set", "Change Jarvis settings", Risk.Low),
         Capability("avatar_express", "Express live anime gesture", Risk.Low),
+        Capability("live_camera_share", "Live camera video stream", Risk.Medium),
+        Capability("phone_status", "Read phone status snapshot", Risk.Low),
+        Capability("clipboard_control", "Clipboard read/write/clear", Risk.Medium),
+        Capability("audio_control", "Advanced audio & DND control", Risk.Low),
+        Capability("system_control", "System controls & Quick Panels", Risk.Medium),
+        Capability("ui_gesture", "Multi-touch screen gesture", Risk.Medium),
     ).associateBy { it.tool }
 
     fun of(tool: String): Capability? = all[tool]

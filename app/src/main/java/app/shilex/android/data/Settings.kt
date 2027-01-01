@@ -236,6 +236,36 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("speaker_recognition_enabled", false)
         set(value) = prefs.edit().putBoolean("speaker_recognition_enabled", value).apply()
 
+    /** Gemini Live API built-in Google Search grounding for live real-time answers by voice. */
+    var geminiGoogleSearch: Boolean
+        get() = prefs.getBoolean("gemini_google_search", true)
+        set(value) = prefs.edit().putBoolean("gemini_google_search", value).apply()
+
+    /** Gemini Live API emotional tone-adaptive voice replies (auto-falls back if unsupported). */
+    var geminiAffectiveDialog: Boolean
+        get() = prefs.getBoolean("gemini_affective_dialog", true)
+        set(value) = prefs.edit().putBoolean("gemini_affective_dialog", value).apply()
+
+    /** Gemini Live API proactive audio: replies intelligently only when directly addressed. */
+    var geminiProactiveAudio: Boolean
+        get() = prefs.getBoolean("gemini_proactive_audio", false)
+        set(value) = prefs.edit().putBoolean("gemini_proactive_audio", value).apply()
+
+    /** Gemini Live API backend code execution for exact math and data calculations. */
+    var geminiCodeExecution: Boolean
+        get() = prefs.getBoolean("gemini_code_execution", false)
+        set(value) = prefs.edit().putBoolean("gemini_code_execution", value).apply()
+
+    /** Gemini Live extended reasoning depth (Off keeps lowest voice latency). */
+    var geminiThinkingLevel: ThinkingLevel
+        get() = ThinkingLevel.fromId(prefs.getString("gemini_thinking_level", null))
+        set(value) = prefs.edit().putString("gemini_thinking_level", value.id).apply()
+
+    /** Conversational attitude/personality style (Human default pushes back naturally instead of robotic apologies). */
+    var personalityMode: PersonalityMode
+        get() = PersonalityMode.fromId(prefs.getString("personality_mode", null))
+        set(value) = prefs.edit().putString("personality_mode", value.id).apply()
+
     /** Calls [onChange] after any setting changes, from any screen or the notification. */
     fun watch(onChange: () -> Unit): SharedPreferences.OnSharedPreferenceChangeListener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> onChange() }
@@ -272,5 +302,30 @@ enum class AssistantAvatarSize(val id: String, val label: String, val scaleFacto
     companion object {
         fun fromId(id: String?): AssistantAvatarSize =
             entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: Medium
+    }
+}
+
+/** Reasoning depth for Gemini Live extended-thinking models. */
+enum class ThinkingLevel(val id: String, val label: String, val apiValue: String?) {
+    Off("off", "Fast (Off)", null),
+    Low("low", "Low", "LOW"),
+    Medium("medium", "Medium", "MEDIUM"),
+    High("high", "Deep", "HIGH");
+
+    companion object {
+        fun fromId(id: String?): ThinkingLevel =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: Off
+    }
+}
+
+/** Conversational tone & attitude for Jarvis while keeping core safety boundaries intact. */
+enum class PersonalityMode(val id: String, val label: String, val summary: String) {
+    Human("human", "Human", "Natural & witty — pushes back playfully instead of robotic apologies."),
+    Bold("bold", "Bold", "Extra attitude, sharp comebacks, cheeky banter & playful roasts."),
+    Polite("polite", "Polite", "Calm, warm, and consistently gentle.");
+
+    companion object {
+        fun fromId(id: String?): PersonalityMode =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: Human
     }
 }

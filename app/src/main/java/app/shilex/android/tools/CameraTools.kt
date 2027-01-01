@@ -15,7 +15,35 @@ import org.json.JSONObject
  * what is seen.
  */
 object CameraTools {
-    fun all(): List<PhoneTool> = listOf(CameraSeeTool)
+    fun all(): List<PhoneTool> = listOf(CameraSeeTool, LiveCameraShareTool)
+
+    private object LiveCameraShareTool : PhoneTool {
+        override val name = "live_camera_share"
+
+        override fun declaration() = Schema.function(
+            name,
+            "Starts, switches, or stops continuous live camera streaming directly into this Gemini Live voice session (silently, no viewfinder on screen). " +
+                "Use action=\"start\" when the user says 'live camera dekho', 'camera share karo', 'watch through my camera', or 'guide me live'. " +
+                "Use action=\"stop\" when they say 'camera band karo' or 'stop camera stream'. Switch between \"back\" and \"front\" anytime.",
+            Schema.string("action", "start or stop live camera video streaming.", required = true, choices = listOf("start", "stop")),
+            Schema.string("lens", "Camera lens to stream: back or front (default: back).", choices = listOf("back", "front")),
+        )
+
+        override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
+            val stop = args.text("action").equals("stop", ignoreCase = true)
+            if (stop) {
+                val res = host.setLiveCameraSharing(false, CameraLens.Back)
+                return if (res.ok) Results.done(res.message) else Results.failed(res.code, res.message)
+            }
+            if (!host.hasPermission(Manifest.permission.CAMERA)) {
+                host.requestPermission(Manifest.permission.CAMERA)
+                return Results.needsPermission("Camera")
+            }
+            val lens = CameraLensRouter.inferLens(args.text("lens"), host.recentUserSpeech())
+            val res = host.setLiveCameraSharing(true, lens)
+            return if (res.ok) Results.done(res.message) else Results.failed(res.code, res.message)
+        }
+    }
 
     private object CameraSeeTool : PhoneTool {
         override val name = "camera_see"

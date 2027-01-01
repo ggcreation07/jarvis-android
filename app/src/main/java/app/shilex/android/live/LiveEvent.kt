@@ -17,6 +17,14 @@ sealed interface LiveEvent {
     /** The model wants tools run; answer every id with LiveProtocol.toolResponseMessage. */
     data class ToolCall(val calls: List<FunctionCall>) : LiveEvent
     data class ToolCancelled(val ids: List<String>) : LiveEvent
+    /** Live Google Search grounding citations returned with the spoken turn. */
+    data class GroundingSources(val titles: List<String>, val urls: List<String>) : LiveEvent
+    /** Token usage reported by Gemini Live for the turn/session. */
+    data class Usage(val promptTokens: Int, val responseTokens: Int, val totalTokens: Int) : LiveEvent
+    /** Model reasoning summary emitted when extended thinking is enabled. */
+    data class ThoughtText(val text: String) : LiveEvent
+    /** Summary of backend code execution emitted when codeExecution tool runs. */
+    data class CodeActivity(val summary: String) : LiveEvent
 }
 
 class FunctionCall(val id: String, val name: String, val args: JSONObject)
